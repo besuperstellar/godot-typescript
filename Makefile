@@ -26,6 +26,7 @@ build:
 	    $(HOST)|web) ;; \
 	    macos) echo "make: macos is built on a Mac" >&2; exit 1 ;; \
 	    linux) echo "make: linux is built on a Linux computer" >&2; exit 1 ;; \
+	    android) python3 tools/godot_android_settings.py check ANDROID_NDK_ROOT || exit 1 ;; \
 	    *) echo "make: PLATFORMS names $$platform, which is none of macos, linux, android, web" >&2; exit 1 ;; \
 	  esac; \
 	done
@@ -71,6 +72,7 @@ node_modules: package-lock.json
 test: node_modules
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
+	python3 -m unittest discover -s tools/tests
 	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
 
