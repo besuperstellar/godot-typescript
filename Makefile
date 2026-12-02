@@ -47,6 +47,7 @@ help:
 	@echo "make install ADDON_DIR=<game>/addons/typescript [PLATFORMS=…]"
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
+	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make clean                   delete build/ (the downloads in $(TYPESCRIPT_CACHE_DIR) stay)"
 
 # Prints only the installed paths on standard output, relative to ADDON_DIR, one per line: a game marks exactly those.
@@ -60,6 +61,15 @@ install:
 	  awk -v prefix="$$addon/" 'index($$0, prefix) == 1 { print substr($$0, length(prefix) + 1) }' \
 	    "$$build/install_manifest_$$component.txt"; \
 	done
+
+node_modules: package-lock.json
+	npm ci --registry https://registry.npmjs.org --no-audit --no-fund
+	@touch node_modules
+
+test: node_modules
+	node_modules/.bin/tsc -p generator/tsconfig.json
+	node_modules/.bin/tsc -p test/tsconfig.json
+	GODOT=$(GODOT) test/run.sh
 
 clean:
 	rm -rf build

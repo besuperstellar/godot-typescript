@@ -1,0 +1,38 @@
+import { AABB, Basis, Color, inspect, int, Plane, Projection, Quaternion, Rect2, Rect2i, Resource, script, Transform2D, Transform3D, Vector2, Vector2i, Vector3, Vector3i, Vector4, Vector4i } from 'godot';
+
+// A default of each kind a script's declarations entry encodes: the suite reads each back through the script
+// (TypeScript::compile decodes the entry it encoded) and compares it in GDScript, type included.
+export default class EncodedDefaults extends script(Resource, {
+	vector2: inspect(new Vector2(1.5, -2)),
+	vector2i: inspect(new Vector2i(3, -4)),
+	rect2: inspect(new Rect2(1, 2, 3, 4.5)),
+	rect2i: inspect(new Rect2i(1, 2, 3, 4)),
+	vector3: inspect(new Vector3(1, 2.25, 3)),
+	vector3i: inspect(new Vector3i(1, 2, 3)),
+	transform2d: inspect(new Transform2D(1, 2, 3, 4, 5, 6)),
+	vector4: inspect(new Vector4(1, 2, 3, 4.5)),
+	vector4i: inspect(new Vector4i(1, 2, 3, 4)),
+	plane: inspect(new Plane(0, 1, 0, 2.5)),
+	quaternion: inspect(new Quaternion(0, 0, 0.5, 0.5)),
+	aabb: inspect(new AABB(1, 2, 3, 4, 5, 6)),
+	basis: inspect(new Basis(1, 2, 3, 4, 5, 6, 7, 8, 9)),
+	transform3d: inspect(new Transform3D(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)),
+	projection: inspect(new Projection(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)),
+	color: inspect(new Color(0.25, 0.5, 0.75, 1)),
+	bytes: inspect(new Uint8Array([1, 2, 255])),
+	ints32: inspect(new Int32Array([-1, 2])),
+	ints64: inspect(new BigInt64Array([1n, 2n ** 60n])),
+	floats32: inspect(new Float32Array([0.5, -1])),
+	floats64: inspect(new Float64Array([0.1, 2])),
+	count: inspect(int(7)),
+	big: inspect(2n ** 60n),
+	ratio: inspect(0.1),
+	nested_ints: inspect([1, [2, 3.5]]),
+	keyed: inspect(new Map<number | string, number>([[1, 2], ['a', 3]])),
+	plain: inspect({ a: 1, b: [2] }),
+	infinite: inspect(Infinity),
+	negative_infinite: inspect(-Infinity),
+	not_a_number: inspect(NaN),
+	infinite_vector: inspect(new Vector2(Infinity, -Infinity)),
+	nan_vector: inspect(new Vector2(NaN, 1)),
+}) {}
