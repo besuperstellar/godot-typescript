@@ -1,6 +1,7 @@
 #include "runtime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <libplatform/libplatform.h>
 
@@ -35,6 +36,8 @@ Runtime* instance = nullptr;
 bool shut = false;
 // Eternal handles are never freed, so names past this many (made at run time, say) get a key each call instead.
 constexpr uint32_t PROPERTY_KEYS_KEPT = 16384;
+constexpr int64_t DEFAULT_YOUNG_GENERATION_MB = 8;
+constexpr const char* V8_FLAGS_ARGUMENT = "--v8-flags=";
 constexpr const char* LAYER_CODE_CACHE_PREFIX = "layer-";
 constexpr int LAYER_CODE_CACHE_DELAY_FRAMES = 30;
 constexpr int LAYER_CODE_CACHES_KEPT = 3;
@@ -42,8 +45,33 @@ constexpr uint64_t LAYER_CODE_CACHE_STALE_TEMPORARY_SECONDS = 60;
 // Every flag string given to V8, in order. The layer's code cache is only valid for the same flags.
 std::string applied_v8_flags;
 
+void set_v8_flags(const String& flags) {
+	if (flags.strip_edges().is_empty()) return;
+	godot::CharString text = flags.utf8();
+	applied_v8_flags += std::string(" ") + text.get_data();
+	v8::V8::SetFlagsFromString(text.get_data(), static_cast<size_t>(text.length()));
+}
+
 bool is_code_cache_enabled() {
 	return godot::ProjectSettings::get_singleton()->get_setting("typescript/v8/code_cache", true);
+}
+
+void set_configured_v8_flags() {
+	// Release builds of V8 skip the checksum, and a damaged code cache that passes the header checks aborts the process.
+	if (is_code_cache_enabled()) set_v8_flags("--verify-snapshot-checksum");
+	godot::ProjectSettings* settings = godot::ProjectSettings::get_singleton();
+	int64_t young_generation_mb = settings->get_setting("typescript/v8/young_generation_mb", DEFAULT_YOUNG_GENERATION_MB);
+	if (young_generation_mb > 0) {
+		String size = String::num_int64(young_generation_mb);
+		set_v8_flags("--min-semi-space-size=" + size + " --max-semi-space-size=" + size);
+	}
+	set_v8_flags(settings->get_setting("typescript/v8/flags", String()));
+	godot::OS* os = godot::OS::get_singleton();
+	for (const String& argument : os->get_cmdline_user_args()) {
+		if (!argument.begins_with(V8_FLAGS_ARGUMENT)) continue;
+		if (os->is_debug_build()) set_v8_flags(argument.trim_prefix(V8_FLAGS_ARGUMENT));
+		else godot::UtilityFunctions::push_warning("TypeScript: ", V8_FLAGS_ARGUMENT, " is ignored in a release build; the project setting typescript/v8/flags applies in every build");
+	}
 }
 
 // V8 checks its own version and flags in a code cache, and only the length of the source, so the name holds a hash
@@ -363,12 +391,84 @@ void Runtime::shut_down() {
 	free_bindings();
 }
 
+namespace {
+
+constexpr size_t COLLECTIONS_KEPT = 100000;
+const char* const COLLECTION_TYPE_NAMES[5] = {"scavenge", "minor_mark_sweep", "mark_sweep_compact", "incremental_marking", "process_weak_callbacks"};
+
+int collection_type_index(v8::GCType type) {
+	for (int index = 0; index < 5; index++) {
+		if (type == (1 << index)) return index;
+	}
+	return -1;
+}
+
+void collection_started(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags, void* data) {
+	Runtime* runtime = static_cast<Runtime*>(data);
+	runtime->collections_started.emplace_back(collection_type_index(type), static_cast<int64_t>(godot::Time::get_singleton()->get_ticks_usec()));
+}
+
+void collection_finished(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags, void* data) {
+	Runtime* runtime = static_cast<Runtime*>(data);
+	int index = collection_type_index(type);
+	if (runtime->collections_started.empty() || index < 0) return;
+	auto started = runtime->collections_started.back();
+	runtime->collections_started.pop_back();
+	int64_t duration = static_cast<int64_t>(godot::Time::get_singleton()->get_ticks_usec()) - started.second;
+	GarbageCollectionTotals& totals = runtime->collection_totals[index];
+	totals.count += 1;
+	totals.total_usec += duration;
+	if (duration > totals.max_usec) totals.max_usec = duration;
+	if (runtime->collections.size() < COLLECTIONS_KEPT) runtime->collections.push_back({index, started.second, duration});
+}
+
+}
+
 void Runtime::add_engine_statistics(godot::Dictionary& result, bool drain) {
 	result["engine"] = "v8";
 	result["function_callables"] = function_callable_count();
+	v8::HeapStatistics statistics;
+	isolate->GetHeapStatistics(&statistics);
+	godot::Dictionary heap;
+	heap["used"] = static_cast<int64_t>(statistics.used_heap_size());
+	heap["total"] = static_cast<int64_t>(statistics.total_heap_size());
+	heap["limit"] = static_cast<int64_t>(statistics.heap_size_limit());
+	result["heap"] = heap;
+	godot::Dictionary collections_result;
+	int64_t count = 0;
+	int64_t total = 0;
+	int64_t longest = 0;
+	godot::Dictionary by_type;
+	for (int index = 0; index < 5; index++) {
+		const GarbageCollectionTotals& totals = collection_totals[index];
+		godot::Dictionary entry;
+		entry["count"] = totals.count;
+		entry["total_usec"] = totals.total_usec;
+		entry["max_usec"] = totals.max_usec;
+		by_type[COLLECTION_TYPE_NAMES[index]] = entry;
+		count += totals.count;
+		total += totals.total_usec;
+		if (totals.max_usec > longest) longest = totals.max_usec;
+	}
+	collections_result["count"] = count;
+	collections_result["total_usec"] = total;
+	collections_result["max_usec"] = longest;
+	collections_result["by_type"] = by_type;
+	godot::Array events;
+	for (const GarbageCollection& collection : collections) {
+		godot::Array event;
+		event.push_back(COLLECTION_TYPE_NAMES[collection.type]);
+		event.push_back(collection.start_usec);
+		event.push_back(collection.duration_usec);
+		events.push_back(event);
+	}
+	collections_result["events"] = events;
+	result["collections"] = collections_result;
+	if (drain) collections.clear();
 }
 
 Runtime::Runtime() {
+	set_configured_v8_flags();
 	start_bindings();
 	platform = v8::platform::NewDefaultPlatform();
 	initialize_unicode();
@@ -398,6 +498,8 @@ Runtime::Runtime() {
 	created->Enter();
 	context.Reset(isolate, created);
 	isolate->SetPromiseRejectCallback(promise_rejected);
+	isolate->AddGCPrologueCallback(collection_started, this);
+	isolate->AddGCEpilogueCallback(collection_finished, this);
 	isolate->SetHostImportModuleDynamicallyCallback(import_dynamically);
 	isolate->SetHostInitializeImportMetaObjectCallback(initialize_import_meta);
 	install_layer();

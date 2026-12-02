@@ -694,6 +694,11 @@ export default class Suite extends Node {
 		equal('runtime_statistics names the engine', statistics.engine, onWeb() ? 'browser' : 'v8');
 		check('runtime_statistics reports the release queue', typeof statistics.release.released === 'number' && typeof statistics.release.release_usec === 'number' && typeof statistics.release.queue === 'number' && typeof statistics.release.queue_max === 'number');
 		check('runtime_statistics counts the Callables held', typeof statistics.function_callables === 'number' && statistics.function_callables >= 0);
+		check('runtime_statistics reports V8\'s heap', statistics.heap !== undefined && statistics.heap.used > 0 && statistics.heap.total >= statistics.heap.used && statistics.heap.limit > 0);
+		onTarget('runtime_statistics reports V8\'s collections by type', {
+			native: () => equal('runtime_statistics reports V8\'s collections by type', Object.keys(statistics.collections?.by_type ?? {}).sort(), ['incremental_marking', 'mark_sweep_compact', 'minor_mark_sweep', 'process_weak_callbacks', 'scavenge']),
+			web: () => check('runtime_statistics reports no collections in the browser, which reports none to a page', statistics.collections === undefined),
+		});
 		const fromClassDB = ClassDB.class_call_static('TypeScript', 'runtime_statistics', false);
 		check('runtime_statistics answers through ClassDB, as GDScript calls it', isRecord(fromClassDB) && fromClassDB.engine === statistics.engine && isRecord(fromClassDB.release ?? null));
 		onTarget('scripts see no gc global', {

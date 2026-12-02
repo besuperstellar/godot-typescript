@@ -49,6 +49,18 @@ struct ScriptClass {
 	godot::HashSet<godot::StringName> accessor_setters;
 };
 
+struct GarbageCollection {
+	int type = 0;
+	int64_t start_usec = 0;
+	int64_t duration_usec = 0;
+};
+
+struct GarbageCollectionTotals {
+	int64_t count = 0;
+	int64_t total_usec = 0;
+	int64_t max_usec = 0;
+};
+
 struct ClassState {
 	v8::Global<v8::FunctionTemplate> template_;
 	v8::Global<v8::ObjectTemplate> instance_template;
@@ -107,6 +119,9 @@ public:
 	const MethodData* set_script_method = nullptr;
 	const MethodData* notification_method = nullptr;
 	std::unique_ptr<TypeStripper> type_stripper;
+	std::vector<std::pair<int, int64_t>> collections_started;
+	std::vector<GarbageCollection> collections;
+	GarbageCollectionTotals collection_totals[5];
 	std::vector<std::unique_ptr<ScriptClass>> script_classes; // indexed by ClassRef; null: free
 	std::vector<int> free_script_classes;
 	// Paths whose module a run evaluated when Godot first needed it, warned about once each.
