@@ -1,0 +1,15 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://hello-run.ts" id="1"]
+
+[node name="HelloRun" type="Node"]
+script = ExtResource("1")
+
+[node name="Screen" type="SubViewportContainer" parent="."]
+offset_right = 320.0
+offset_bottom = 180.0
+
+[node name="Viewport" type="SubViewport" parent="Screen"]
+handle_input_locally = false
+size = Vector2i(320, 180)
+render_target_update_mode = 4

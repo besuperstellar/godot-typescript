@@ -4,3 +4,5 @@ __pycache__/
 /test/.godot/
 /test/export_presets.cfg
 /test/threads/generated/
+/examples/hello/.godot/
+/examples/hello/addons/

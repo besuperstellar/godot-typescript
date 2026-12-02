@@ -1,0 +1,33 @@
+; The hello game: a small game set up as any game that uses the extension is, with addons/typescript/ installed from
+; this repository's build (make hello), its types from that addon (tsconfig.json), and its exports checked by that
+; addon's checks/. main.tscn starts the game, or with `-- --scripted` (`?scripted` on the web) hello-run.tscn, which
+; plays it with scripted keys and prints what it observes.
+config_version=5
+
+[application]
+
+config/name="hello"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7")
+
+[display]
+
+window/size/viewport_width=320
+window/size/viewport_height=180
+window/size/window_width_override=1280
+window/size/window_height_override=720
+window/stretch/mode="canvas_items"
+
+[editor]
+
+export/convert_text_resources_to_binary=false
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+
+[typescript]
+
+modules/evaluate_at_start=PackedStringArray("res://main.ts")

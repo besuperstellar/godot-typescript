@@ -14,6 +14,7 @@ PLATFORMS ?= $(HOST)
 BUILDS = $(strip $(HOST) $(filter-out $(HOST),$(sort $(PLATFORMS))))
 CMAKE_BUILDS := build/intermediate/cmake
 ADDON := build/addon
+HELLO_ADDON := examples/hello/addons/typescript
 
 # On a device: DEVICE=usb (the default), emulator, or a serial number.
 DEVICE ?= usb
@@ -55,6 +56,7 @@ help:
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
 	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
+	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's APK, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
 	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
 	@echo "make test-device [RUN=suite|bench|debugger] [DEVICE=usb|emulator|<serial>]  on an Android device"
@@ -78,12 +80,23 @@ node_modules: package-lock.json
 	@touch node_modules
 
 test: node_modules
+	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
+	node_modules/.bin/tsc -p examples/hello
 	python3 -m unittest discover -s tools/tests
 	python3 -m unittest discover -s test/android
 	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
+	GODOT=$(GODOT) python3 test/export/run_export.py --target headless
+	@echo "make test: passed; the hello game's run in build/test-results/headless/"
+
+# The hello game's addon holds this computer's files too: its editor exports every platform.
+test-export:
+	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
+	GODOT=$(GODOT) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
+	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
+	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"
 
 test-debugger: node_modules
 	@$(MAKE) --no-print-directory build PLATFORMS=$(HOST)

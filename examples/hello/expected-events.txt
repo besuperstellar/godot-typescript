@@ -1,0 +1,20 @@
+[hello] modules evaluated: grid.ts, hello.ts, player.ts
+[hello] modules failed: none
+[hello] ready: player at 1,4, goal at 4,6, a step takes 0.1 s
+[hello] key right
+[hello] moved to 2,4
+[hello] key right
+[hello] moved to 3,4
+[hello] key right
+[hello] moved to 4,4
+[hello] key down
+[hello] moved to 4,5
+[hello] key down
+[hello] moved to 4,6
+[hello] won in 5 moves
+[hello] the player made 5 moves and rests at 4,6; the goal is at 4,6
+[hello] the scene's step_seconds reached the declared field: 0.1
+[hello] moved delivered 10 arguments of types number
+[hello] won delivered number 5
+[hello] the goal changed colour when reached: true
+[hello] end
