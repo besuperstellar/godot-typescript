@@ -1,0 +1,246 @@
+# A release: tag the commit to ship (git tag v<N> <commit>; git push origin v<N>). The tag's run builds the macOS
+# arm64 (no newer than macOS 12.0, or it fails), Linux x86_64 (tested, as CI tests it) and Android arm64 libraries and
+# the web side module, and publishes v<N> with godot-typescript.zip (the addon under addons/typescript/, to unzip into
+# a project), every file of the addon under its asset name (its path with "/" made "-"), release-files.txt (each
+# file's path and asset name) and SHA256SUMS (tools/release.py). Actions > Release > Run workflow builds and assembles
+# everything as an artifact, publishing nothing.
+#
+# Each build job uploads its `make install` into a fresh folder: the files every platform shares and its own
+# platform's, as CMake's install rules declare them. tools/release.py takes each file once, and fails when a file's
+# bytes differ between jobs or a library typescript.gdextension names is missing. Every job builds this computer's
+# library too (Godot's editor loads it to export); only its own platform's is installed. The libraries build cold
+# (no ccache, and macOS no libnode cache): releases run weeks apart, and GitHub evicts a cache nobody reads for 7 days.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CC: gcc-12
+      CXX: g++-12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: ninja
+        run: which ninja || (sudo apt-get update -q && sudo apt-get install -y -q ninja-build)
+
+      # ci.yml saves this cache; the key is the same (a copy of its "The libnode zip's key": change both).
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - name: Build
+        run: make install ADDON_DIR=staged PLATFORMS=linux
+
+      - name: What was built
+        run: |
+          lib=staged/bin/libtypescript.linux.x64.so
+          ls -la "$lib"
+          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
+            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
+            exit 1
+          fi
+
+      - uses: ./.github/actions/godot-editor
+        with:
+          os: linux
+
+      # Before the upload, so a release publishes a library that passed them.
+      - name: The tests
+        run: make test GODOT="$GODOT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typescript-linux-x64
+          path: staged/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: ninja
+        run: which ninja || brew install ninja
+
+      - name: Build
+        run: make install ADDON_DIR=staged PLATFORMS=macos
+
+      - name: What was built
+        run: |
+          lib=staged/bin/libtypescript.macos.arm64.dylib
+          ls -la "$lib"
+          otool -L "$lib"
+          minos="$(otool -l "$lib" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')"
+          echo "the oldest macOS it loads on: ${minos:-unknown}"
+          # CMakeLists.txt's CMAKE_OSX_DEPLOYMENT_TARGET.
+          python3 -c 'import sys; sys.exit(not sys.argv[1] or tuple(map(int, sys.argv[1].split("."))) > (12, 0))' "$minos" || {
+            echo "the library needs a macOS newer than 12.0"
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typescript-macos-arm64
+          path: staged/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "ndk;27.1.12297006" >/dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: ninja
+        run: which ninja || (sudo apt-get update -q && sudo apt-get install -y -q ninja-build)
+
+      # The same key as the Linux job's (a copy: change both).
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - name: Build
+        run: make install ADDON_DIR=staged PLATFORMS=android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typescript-android-arm64
+          path: staged/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  web-wasm32:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: ninja
+        run: which ninja || (sudo apt-get update -q && sudo apt-get install -y -q ninja-build)
+
+      # The same key as the Linux job's (a copy: change both): this job builds the Linux library too.
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      # tools/install-emscripten.sh installs the pinned Emscripten into ~/.cache/godot-typescript/emsdk.
+      - name: Build
+        run: make install ADDON_DIR=staged PLATFORMS=web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typescript-web-wasm32
+          path: staged/
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    needs: [linux-x64, macos-arm64, android-arm64, web-wasm32]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # One folder per artifact, artifacts/<name>/, each a job's addon folder.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: typescript-*
+          path: artifacts
+
+      - name: Assemble
+        run: python3 tools/release.py dist artifacts/* && cat dist/SHA256SUMS
+
+      # Not typescript-*: a re-run of this job downloads that pattern into artifacts/.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish ${{ github.ref_name }}
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          {
+            echo "The TypeScript script language for Godot, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo
+            echo "To install it, unzip godot-typescript.zip into a Godot project: it holds addons/typescript/."
+            echo
+            echo "release-files.txt names each file's place in a game's addons/typescript/ and its asset name here."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$tag" --verify-tag --title "TypeScript for Godot ${tag}" --notes-file notes.md dist/*
