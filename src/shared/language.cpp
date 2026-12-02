@@ -927,6 +927,7 @@ TypeScriptLanguage::~TypeScriptLanguage() {
 String TypeScriptLanguage::_get_name() const { return "TypeScript"; }
 void TypeScriptLanguage::_init() {}
 String TypeScriptLanguage::_get_type() const { return "TypeScript"; }
+String TypeScriptLanguage::_get_extension() const { return "ts"; }
 void TypeScriptLanguage::_finish() { jsb::script_engine::finish(); }
 
 PackedStringArray TypeScriptLanguage::_get_reserved_words() const {
@@ -960,6 +961,72 @@ PackedStringArray TypeScriptLanguage::_get_string_delimiters() const {
 	return delimiters;
 }
 
+namespace {
+
+struct BuiltInTemplate {
+	const char* inherit;
+	const char* name;
+	const char* description;
+	const char* content;
+};
+
+const BuiltInTemplate BUILT_IN_TEMPLATES[] = {
+	{"Object", "Empty", "An empty script class.", "_BASE_IMPORT_\n\nexport default class _CLASS_ extends _BASE_ {\n}\n"},
+	{"Node", "Default", "Ready and process.", "_BASE_IMPORT_\n\nexport default class _CLASS_ extends _BASE_ {\n_TS_override _ready(): void {}\n\n_TS_override _process(delta: number): void {}\n}\n"},
+};
+
+// A file name as a class name: player-ship -> PlayerShip. Godot's to_pascal_case splits on '_' but not on '-'.
+String class_name_of_file(const String& name) {
+	String pascal = name.replace("-", "_").replace(".", "_").to_pascal_case();
+	return pascal.is_valid_ascii_identifier() ? pascal : String("Script");
+}
+
+}
+
+// The language has no named classes, so Godot passes the file's base name as class_name. The base is a class name,
+// or an editor custom type's script path in quotes: a TypeScript one is imported, and a script of another language,
+// which no import can load, gives way to its native base class.
+Ref<Script> TypeScriptLanguage::_make_template(const String& p_template, const String& class_name, const String& base_class_name) const {
+	String base = base_class_name;
+	String unquoted = base.trim_prefix("\"").trim_suffix("\"");
+	String base_import;
+	if (unquoted.begins_with("res://") && jsb::script_file_kind(unquoted) == jsb::ScriptFileKind::TypeScript) {
+		base = class_name_of_file(unquoted.get_file().get_basename());
+		base_import = String("import ") + base + " from '" + unquoted + "';";
+	} else {
+		if (unquoted.begins_with("res://")) {
+			Ref<Script> base_script = ResourceLoader::get_singleton()->load(unquoted);
+			base = base_script.is_valid() ? String(base_script->get_instance_base_type()) : String("Object");
+		}
+		base_import = String("import { ") + base + " } from 'godot';";
+	}
+	String content = p_template.is_empty() ? String(BUILT_IN_TEMPLATES[0].content) : p_template;
+	content = content.replace("_BASE_IMPORT_", base_import).replace("_BASE_", base).replace("_TS_", "\t").replace("_CLASS_", class_name_of_file(class_name));
+	Ref<TypeScript> script;
+	script.instantiate();
+	script->_set_source_code(content);
+	return script;
+}
+
+TypedArray<Dictionary> TypeScriptLanguage::_get_built_in_templates(const StringName& object) const {
+	TypedArray<Dictionary> templates;
+	for (int64_t id = 0; id < static_cast<int64_t>(std::size(BUILT_IN_TEMPLATES)); ++id) {
+		const BuiltInTemplate& built_in = BUILT_IN_TEMPLATES[id];
+		if (object != StringName(built_in.inherit)) continue;
+		Dictionary entry;
+		entry["inherit"] = built_in.inherit;
+		entry["name"] = built_in.name;
+		entry["description"] = built_in.description;
+		entry["content"] = built_in.content;
+		entry["id"] = id;
+		entry["origin"] = 0;
+		templates.push_back(entry);
+	}
+	return templates;
+}
+
+bool TypeScriptLanguage::_is_using_templates() { return true; }
+
 Dictionary TypeScriptLanguage::_validate(const String&, const String&, bool, bool, bool, bool) const {
 	Dictionary result;
 	result["valid"] = true;
@@ -969,6 +1036,9 @@ Dictionary TypeScriptLanguage::_validate(const String&, const String&, bool, boo
 	return result;
 }
 
+String TypeScriptLanguage::_validate_path(const String& path) const {
+	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeDeclaration ? String("A .d.ts file declares types; a script needs another name.") : String();
+}
 bool TypeScriptLanguage::_has_named_classes() const { return false; }
 bool TypeScriptLanguage::_supports_builtin_mode() const { return false; }
 bool TypeScriptLanguage::_supports_documentation() const { return false; }
@@ -978,6 +1048,7 @@ String TypeScriptLanguage::_make_function(const String&, const String& function_
 bool TypeScriptLanguage::_can_make_function() const { return false; }
 Error TypeScriptLanguage::_open_in_external_editor(const Ref<Script>&, int32_t, int32_t) { return ERR_UNAVAILABLE; }
 bool TypeScriptLanguage::_overrides_external_editor() { return false; }
+ScriptLanguage::ScriptNameCasing TypeScriptLanguage::_preferred_file_name_casing() const { return ScriptLanguage::SCRIPT_NAME_CASING_KEBAB_CASE; }
 Dictionary TypeScriptLanguage::_complete_code(const String&, const String&, Object*) const { return Dictionary(); }
 Dictionary TypeScriptLanguage::_lookup_code(const String&, const String&, const String&, Object*) const { return Dictionary(); }
 String TypeScriptLanguage::_auto_indent_code(const String& code, int32_t, int32_t) const { return code; }
@@ -1030,6 +1101,7 @@ Dictionary TypeScriptLanguage::_get_global_class_name(const String&) const { ret
 
 PackedStringArray TypeScriptLoader::_get_recognized_extensions() const { return script_extensions(); }
 
+// Godot's own rule reads the extension, and a .d.ts's is ts. The type hint is kept as the base class keeps it.
 bool TypeScriptLoader::_recognize_path(const String& path, const StringName& type) const {
 	return is_script_file(path) && (type == StringName() || _handles_type(type));
 }

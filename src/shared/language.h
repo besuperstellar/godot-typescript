@@ -36,13 +36,18 @@ public:
 	String _get_name() const override;
 	void _init() override;
 	String _get_type() const override;
+	String _get_extension() const override;
 	void _finish() override;
 	PackedStringArray _get_reserved_words() const override;
 	bool _is_control_flow_keyword(const String& keyword) const override;
 	PackedStringArray _get_comment_delimiters() const override;
 	PackedStringArray _get_doc_comment_delimiters() const override;
 	PackedStringArray _get_string_delimiters() const override;
+	Ref<Script> _make_template(const String& p_template, const String& class_name, const String& base_class_name) const override;
+	TypedArray<Dictionary> _get_built_in_templates(const StringName& object) const override;
+	bool _is_using_templates() override;
 	Dictionary _validate(const String& script, const String& path, bool validate_functions, bool validate_errors, bool validate_warnings, bool validate_safe_lines) const override;
+	String _validate_path(const String& path) const override;
 	bool _has_named_classes() const override;
 	bool _supports_builtin_mode() const override;
 	bool _supports_documentation() const override;
@@ -52,6 +57,7 @@ public:
 	bool _can_make_function() const override;
 	Error _open_in_external_editor(const Ref<Script>& script, int32_t line, int32_t column) override;
 	bool _overrides_external_editor() override;
+	ScriptLanguage::ScriptNameCasing _preferred_file_name_casing() const override;
 	Dictionary _complete_code(const String& code, const String& path, Object* owner) const override;
 	Dictionary _lookup_code(const String& code, const String& symbol, const String& path, Object* owner) const override;
 	String _auto_indent_code(const String& code, int32_t from_line, int32_t to_line) const override;

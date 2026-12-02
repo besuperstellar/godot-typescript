@@ -14,6 +14,7 @@
 #include "bindings.h"
 #include "marshal.h"
 #include "script_files.h"
+#include "type_stripper.h"
 
 namespace godot {
 class TypeScript;
@@ -105,6 +106,7 @@ public:
 	const MethodData* init_ref_method = nullptr;
 	const MethodData* set_script_method = nullptr;
 	const MethodData* notification_method = nullptr;
+	std::unique_ptr<TypeStripper> type_stripper;
 	std::vector<std::unique_ptr<ScriptClass>> script_classes; // indexed by ClassRef; null: free
 	std::vector<int> free_script_classes;
 	// Paths whose module a run evaluated when Godot first needed it, warned about once each.
@@ -138,6 +140,8 @@ public:
 	godot::String path_of_module(v8::Local<v8::Module> module) const;
 	v8::Local<v8::Module> godot_module_local();
 	void write_layer_code_cache();
+	bool strip_types(const godot::String& source, const godot::String& path, godot::String& stripped, godot::String& error);
+	// error is "<path>:<line>:<column>: SyntaxError: ..." for a file V8 cannot parse.
 	v8::MaybeLocal<v8::Module> compile_module(const godot::String& source, const godot::String& path, godot::String& error);
 	v8::MaybeLocal<v8::Module> module_at(const godot::String& path, godot::String& error);
 	v8::MaybeLocal<v8::Object> evaluate_now(v8::Local<v8::Module> module, godot::String& error);

@@ -113,6 +113,9 @@ v8::MaybeLocal<v8::Module> Runtime::compiled_module(TypeScript& script, String& 
 	ScriptClass& slot = script_class_of(script);
 	if (!slot.module.IsEmpty()) return slot.module.Get(isolate);
 	String javascript = script.source;
+	// A marked pack's res:// scripts are its own, stripped already; a .ts from elsewhere (user://) is not.
+	bool stripped_at_export = path.begins_with("res://") && godot::scripts_stripped_at_export();
+	if (script_file_kind(path) == ScriptFileKind::TypeScript && !stripped_at_export && !strip_types(script.source, path, javascript, problem)) return {};
 	v8::Local<v8::Module> compiled_local;
 	if (!compile_module(javascript, path, problem).ToLocal(&compiled_local)) return {};
 	slot.module.Reset(isolate, compiled_local);

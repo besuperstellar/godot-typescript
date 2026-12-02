@@ -353,6 +353,7 @@ void Runtime::shut_down() {
 		instance->loaded_scripts.clear();
 		instance->module_paths.clear();
 		instance->godot_module.Reset();
+		instance->type_stripper.reset(); // its v8::Globals must go before the isolate does
 		v8::HandleScope scope(instance->isolate);
 		shut_down_bindings();
 	}
@@ -384,6 +385,7 @@ Runtime::Runtime() {
 	instance = this;
 	running = this;
 	script_engine::running = true;
+	type_stripper = std::make_unique<TypeStripper>(this);
 	string_cache = new StringCache<String>();
 	string_name_cache = new StringCache<StringName>();
 	node_path_cache = new StringCache<godot::NodePath>();
@@ -788,6 +790,14 @@ v8::MaybeLocal<v8::Module> Runtime::compile_module(const String& source, const S
 	}
 	module_paths.emplace(module->GetIdentityHash(), std::make_pair(v8::Global<v8::Module>(isolate, module), path));
 	return scope.Escape(module);
+}
+
+bool Runtime::strip_types(const String& source, const String& path, String& stripped, String& error) {
+	if (type_stripper == nullptr) {
+		error = path + String(": the JavaScript runtime has shut down");
+		return false;
+	}
+	return type_stripper->strip(source, path, stripped, error);
 }
 
 v8::MaybeLocal<v8::Module> Runtime::module_at(const String& path, String& error) {

@@ -40,6 +40,39 @@ if(NOT EXISTS "${V8_LIBRARY}" OR NOT EXISTS "${V8_INCLUDE_DIR}/v8.h")
   message(FATAL_ERROR "No V8 for ${TARGET_PLATFORM}/${TARGET_ARCH}: ${V8_LIBRARY}, ${V8_INCLUDE_DIR}")
 endif()
 
+# The type stripper (src/v8/type_stripper.cpp) reads amaro's files from the addon's amaro/, beside the library's bin/.
+set(AMARO_VERSION "1.1.9") # process.versions.amaro of Node 24.18: the stripper Node runs, byte for byte
+set(AMARO_SHA512 "431e7e8878b798a5b3f795cdc7f58f165f3244c64418da1164368e9287a3ef6931028db415b0d5c7b8c02dcbf23a7fcddfe87e19ba0a8a9e3dc9b6bbc6a2e528")
+set(AMARO_URL "https://registry.npmjs.org/amaro/-/amaro-${AMARO_VERSION}.tgz"
+  CACHE STRING "Where amaro's npm package is downloaded from; its SHA-512 must be AMARO_SHA512")
+set(AMARO_TGZ "${TYPESCRIPT_CACHE_DIR}/amaro/amaro-${AMARO_VERSION}.tgz")
+set(AMARO_PACKAGE "${CMAKE_BINARY_DIR}/amaro-${AMARO_VERSION}/package")
+if(NOT EXISTS "${AMARO_TGZ}")
+  message(STATUS "Downloading amaro ${AMARO_VERSION} (the type stripper) from ${AMARO_URL}")
+  string(RANDOM LENGTH 8 AMARO_DOWNLOAD_SUFFIX)
+  set(AMARO_DOWNLOAD "${AMARO_TGZ}.${AMARO_DOWNLOAD_SUFFIX}.part")
+  file(DOWNLOAD "${AMARO_URL}" "${AMARO_DOWNLOAD}" EXPECTED_HASH SHA512=${AMARO_SHA512})
+  file(RENAME "${AMARO_DOWNLOAD}" "${AMARO_TGZ}")
+endif()
+if(NOT EXISTS "${AMARO_PACKAGE}/dist/index.js")
+  file(ARCHIVE_EXTRACT INPUT "${AMARO_TGZ}" DESTINATION "${CMAKE_BINARY_DIR}/amaro-${AMARO_VERSION}")
+endif()
+
+set(AMARO_FILES
+  "${CMAKE_BINARY_DIR}/amaro/amaro.js"
+  "${CMAKE_BINARY_DIR}/amaro/amaro.wasm"
+  "${CMAKE_BINARY_DIR}/amaro/LICENSE"
+  "${CMAKE_BINARY_DIR}/amaro/LICENSE-swc"
+  "${CMAKE_BINARY_DIR}/amaro/.gdignore")
+add_custom_command(
+  OUTPUT ${AMARO_FILES}
+  COMMAND "${NODE_EXECUTABLE}" generator/split-amaro.ts "${AMARO_PACKAGE}" "${CMAKE_BINARY_DIR}/amaro"
+  DEPENDS generator/split-amaro.ts "${AMARO_PACKAGE}/dist/index.js"
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "Splitting amaro ${AMARO_VERSION} into its glue and its wasm")
+add_custom_target(amaro DEPENDS ${AMARO_FILES})
+install(FILES ${AMARO_FILES} DESTINATION amaro COMPONENT common)
+
 # The shared sources as their own object library, whose include path holds only src/shared and godot-cpp: a shared
 # file that includes a file of src/v8/ or a V8 header fails to compile here.
 add_library(typescript_shared OBJECT ${TYPESCRIPT_SHARED_SOURCES})
@@ -48,6 +81,7 @@ target_link_libraries(typescript_shared PRIVATE godot::cpp)
 
 file(GLOB TYPESCRIPT_V8_SOURCES CONFIGURE_DEPENDS src/v8/*.cpp)
 add_library(typescript SHARED $<TARGET_OBJECTS:typescript_shared> ${TYPESCRIPT_V8_SOURCES} ${TYPESCRIPT_GENERATED})
+add_dependencies(typescript amaro)
 target_include_directories(typescript PRIVATE src/shared src/v8 "${V8_INCLUDE_DIR}")
 target_link_libraries(typescript PRIVATE godot::cpp "${V8_LIBRARY}")
 if(V8_ICU)
