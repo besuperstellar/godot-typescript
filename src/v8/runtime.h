@@ -13,6 +13,7 @@
 
 #include "bindings.h"
 #include "marshal.h"
+#include "script_files.h"
 
 namespace godot {
 class TypeScript;
@@ -85,6 +86,9 @@ public:
 	std::vector<v8::Global<v8::String>> godot_export_names;
 	v8::Global<v8::Module> godot_module;
 	v8::Global<v8::Function> namespace_after;
+	// src/js/script.js's $declaration_entry(class) (src/js/declarations.js) and resolveOnready(object, class, name).
+	v8::Global<v8::Function> declaration_entry_function;
+	v8::Global<v8::Function> resolve_onready_function;
 	v8::Global<v8::UnboundScript> layer_script;
 	godot::String layer_code_cache_to_write;
 	int layer_code_cache_frames_left = 0;

@@ -13,6 +13,7 @@
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/time.hpp>
 
+#include "declarations.h"
 #include "language.h"
 #include "placeholders.h"
 #include "script_engine.h"
@@ -179,6 +180,7 @@ void promise_rejected(v8::PromiseRejectMessage message) {
 }
 
 void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
+void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info);
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
@@ -288,6 +290,7 @@ Runtime* Runtime::on_owning_thread() {
 Runtime* Runtime::get() {
 	if (shut) return nullptr;
 	if (!on_main_thread()) {
+		godot::count(godot::thread_counters.runtime_refused_off_main_thread);
 		godot::UtilityFunctions::push_error("TypeScript: the runtime was asked for off the main thread; this is a bug in the extension");
 		return nullptr;
 	}
@@ -529,6 +532,7 @@ void Runtime::install_layer() {
 	}
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_method"), v8::Function::New(local, value_method).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
 	scratch_data = static_cast<double*>(buffer->Data());
@@ -557,6 +561,10 @@ void Runtime::install_layer() {
 		report(caught, "the JS layer");
 		return;
 	}
+	v8::Local<v8::Value> declaration_entry = namespace_local->Get(local, v8::String::NewFromUtf8Literal(isolate, "$declaration_entry")).ToLocalChecked();
+	v8::Local<v8::Value> resolve_onready = namespace_local->Get(local, v8::String::NewFromUtf8Literal(isolate, "$resolve_onready")).ToLocalChecked();
+	if (declaration_entry->IsFunction()) declaration_entry_function.Reset(isolate, declaration_entry.As<v8::Function>());
+	if (resolve_onready->IsFunction()) resolve_onready_function.Reset(isolate, resolve_onready.As<v8::Function>());
 	const char* value_names[] = {"Vector2", "Vector2i", "Rect2", "Rect2i", "Vector3", "Vector3i", "Transform2D", "Vector4", "Vector4i", "Plane", "Quaternion", "AABB", "Basis", "Transform3D", "Projection", "Color", "RID"};
 	const Variant::Type value_types[] = {Variant::VECTOR2, Variant::VECTOR2I, Variant::RECT2, Variant::RECT2I, Variant::VECTOR3, Variant::VECTOR3I, Variant::TRANSFORM2D, Variant::VECTOR4, Variant::VECTOR4I, Variant::PLANE, Variant::QUATERNION, Variant::AABB, Variant::BASIS, Variant::TRANSFORM3D, Variant::PROJECTION, Variant::COLOR, Variant::RID};
 	for (size_t at = 0; at < sizeof(value_types) / sizeof(value_types[0]); ++at) {
@@ -662,6 +670,11 @@ v8::Local<v8::Value> Runtime::wrap(GDExtensionObjectPtr owner, bool owns_referen
 		if (owns_reference) unreference(owner);
 		return binding->wrapper.Get(isolate);
 	}
+	// A placeholder's owner gets the script's own object: its first handing to JavaScript sets it up.
+	if (godot::thread_counters.placeholders_waiting.load(std::memory_order_relaxed) > 0 && godot::set_up_placeholder_of_owner(owner) && !binding->wrapper.IsEmpty()) {
+		if (owns_reference) unreference(owner);
+		return binding->wrapper.Get(isolate);
+	}
 	int index = class_index_of(owner);
 	ensure_class(index);
 	v8::Local<v8::Object> object = classes[index].instance_template.Get(isolate)->NewInstance(local_context()).ToLocalChecked();
@@ -737,6 +750,11 @@ v8::MaybeLocal<v8::Module> Runtime::compile_module(const String& source, const S
 	v8::ScriptCompiler::Source compiled_source(string_to_js(isolate, source), origin);
 	v8::Local<v8::Module> module;
 	if (!v8::ScriptCompiler::CompileModule(isolate, &compiled_source).ToLocal(&module)) {
+		v8::Local<v8::Message> message = caught.Message();
+		v8::Local<v8::Context> local = local_context();
+		int line = message.IsEmpty() ? 0 : message->GetLineNumber(local).FromMaybe(0);
+		if (line > 0) error = compile_error_text(path, line, message->GetStartColumn(local).FromMaybe(0) + 1, string_from_js(isolate, caught.Exception()));
+		else error = path + String(": ") + exception_text(caught);
 		return {};
 	}
 	module_paths.emplace(module->GetIdentityHash(), std::make_pair(v8::Global<v8::Module>(isolate, module), path));
@@ -868,6 +886,15 @@ void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 		runtime->constructing_owner = nullptr;
 		runtime->constructing_object.Reset();
 	}
+}
+
+// G.$default_resource(constructor, name): a script's resource default, which TypeScript::default_of loads once and
+// holds. src/js/script.js asks for it as it installs an instance's defaults.
+void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	Runtime* runtime = Runtime::existing();
+	godot::TypeScript* script = static_cast<godot::TypeScript*>(runtime->script_of_constructor(info[0]));
+	if (script == nullptr || info.Length() < 2) return info.GetReturnValue().SetNull();
+	info.GetReturnValue().Set(to_js(script->default_of(StringName(string_from_js(info.GetIsolate(), info[1])))));
 }
 
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
