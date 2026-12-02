@@ -7,6 +7,64 @@ const fposmod = (v, mod) => { let r = v % mod; if ((r < 0 && mod > 0) || (r > 0 
 const clampNumber = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
 const isZeroApprox = (v) => Math.abs(v) < EPSILON;
 
+// The keys of new C() are in the order C's constructor takes them, which holds while every constructor assigns its
+// fields in parameter order. copyWith passes them back to the constructor in that order.
+const storedFieldsByClass = new Map();
+const storedFields = (C) => {
+	let fields = storedFieldsByClass.get(C);
+	if (fields === undefined) storedFieldsByClass.set(C, fields = Object.keys(new C()));
+	return fields;
+};
+const readableFields = (C) => [...storedFields(C), ...Object.entries(Object.getOwnPropertyDescriptors(C.prototype)).filter(([, descriptor]) => descriptor.get).map(([name]) => name)];
+
+// A copy of value with changes applied. Keys apply in the order written, as consecutive GDScript assignments would, so
+// a derived field's setter (derivedSetters: { [field]: (stored, newValue) => void }) sees the fields set before it. A key
+// whose value is undefined is skipped, as in Temporal's with(). The result goes through the constructor: integer types
+// truncate there, and an object built any other way can get another hidden class in V8 and slow every field read.
+const copyWith = (value, changes, derivedSetters) => {
+	const C = value.constructor, fields = storedFields(C);
+	let stored;
+	for (const key of Object.keys(changes)) {
+		const isStored = fields.includes(key);
+		if (!isStored && !Object.hasOwn(derivedSetters, key)) throw new TypeError(`${C.name}.with() got '${key}', which isn't one of its fields: ${readableFields(C).join(', ')}`);
+		const change = changes[key];
+		if (change === undefined) continue;
+		if (stored === undefined) {
+			stored = {};
+			for (const field of fields) stored[field] = value[field];
+		}
+		if (isStored) stored[key] = change;
+		else derivedSetters[key](stored, change);
+	}
+	return stored === undefined ? value : new C(...fields.map((field) => stored[field]));
+};
+
+const NO_DERIVED_FIELDS = {};
+const VECTOR_AXES = ['x', 'y', 'z'];
+// The setters below do what assigning the derived field does in Godot 4.7.2.
+const setFromVector = (...fields) => (stored, vector) => { fields.forEach((field, at) => { stored[field] = vector[VECTOR_AXES[at]]; }); };
+// As in Godot, a fraction truncates before the clamp: c.r8 = 127.6 sets r to 127 / 255.
+const setChannel8 = (channel) => (stored, value) => { stored[channel] = clampNumber(Math.trunc(value), 0, 255) / 255; };
+const setHsv = (component) => (stored, value) => {
+	const current = new Color(stored.r, stored.g, stored.b, stored.a), hsv = { h: current.h, s: current.s, v: current.v, [component]: value };
+	const changed = Color.from_hsv(hsv.h, hsv.s, hsv.v, stored.a);
+	stored.r = changed.r; stored.g = changed.g; stored.b = changed.b;
+};
+const COLOR_SETTERS = { r8: setChannel8('r'), g8: setChannel8('g'), b8: setChannel8('b'), a8: setChannel8('a'), h: setHsv('h'), s: setHsv('s'), v: setHsv('v') };
+const RECT_SETTERS = {
+	position: setFromVector('x', 'y'),
+	size: setFromVector('width', 'height'),
+	end: (stored, end) => { stored.width = end.x - stored.x; stored.height = end.y - stored.y; },
+};
+const AABB_SETTERS = { position: setFromVector('x', 'y', 'z'), size: setFromVector('width', 'height', 'depth') };
+const PLANE_SETTERS = { normal: setFromVector('x', 'y', 'z') };
+const TRANSFORM2D_SETTERS = { x: setFromVector('xx', 'xy'), y: setFromVector('yx', 'yy'), origin: setFromVector('ox', 'oy') };
+const BASIS_SETTERS = { x: setFromVector('xx', 'yx', 'zx'), y: setFromVector('xy', 'yy', 'zy'), z: setFromVector('xz', 'yz', 'zz') };
+const TRANSFORM3D_SETTERS = {
+	basis: (stored, basis) => { for (const field of storedFields(Basis)) stored[field] = basis[field]; },
+	origin: setFromVector('ox', 'oy', 'oz'),
+};
+
 const Vector2 = G.Vector2 = class Vector2 {
 	constructor(x = 0, y = 0) { this.x = x; this.y = y; }
 	static from_angle(angle) { return new Vector2(Math.cos(angle), Math.sin(angle)); }
@@ -57,6 +115,13 @@ const Vector2 = G.Vector2 = class Vector2 {
 	is_finite() { return Number.isFinite(this.x) && Number.isFinite(this.y); }
 	is_equal_approx(v) { return approx(this.x, v.x) && approx(this.y, v.y); }
 	is_zero_approx() { return Math.abs(this.x) < EPSILON && Math.abs(this.y) < EPSILON; }
+	// Written out, since a game calls it every frame and copyWith takes about 30 times as long as new Vector2(). Vector3's
+	// and Color's are written out too. A key this doesn't name goes to copyWith, which applies a derived field or throws.
+	with(changes) {
+		for (const key in changes) if (key !== 'x' && key !== 'y') return copyWith(this, changes, NO_DERIVED_FIELDS);
+		const { x = this.x, y = this.y } = changes;
+		return x === this.x && y === this.y ? this : new Vector2(x, y);
+	}
 	equals(v) { return this.x === v.x && this.y === v.y; }
 	toString() { return `(${this.x}, ${this.y})`; }
 };
@@ -91,6 +156,7 @@ const Vector2i = G.Vector2i = class Vector2i {
 	mini(v) { return new Vector2i(Math.min(this.x, v), Math.min(this.y, v)); }
 	max(v) { return new Vector2i(Math.max(this.x, v.x), Math.max(this.y, v.y)); }
 	maxi(v) { return new Vector2i(Math.max(this.x, v), Math.max(this.y, v)); }
+	with(changes) { return copyWith(this, changes, NO_DERIVED_FIELDS); }
 	equals(v) { return this.x === v.x && this.y === v.y; }
 	toString() { return `(${this.x}, ${this.y})`; }
 };
@@ -151,6 +217,11 @@ const Vector3 = G.Vector3 = class Vector3 {
 	is_equal_approx(v) { return approx(this.x, v.x) && approx(this.y, v.y) && approx(this.z, v.z); }
 	is_zero_approx() { return isZeroApprox(this.x) && isZeroApprox(this.y) && isZeroApprox(this.z); }
 	is_finite() { return Number.isFinite(this.x) && Number.isFinite(this.y) && Number.isFinite(this.z); }
+	with(changes) {
+		for (const key in changes) if (key !== 'x' && key !== 'y' && key !== 'z') return copyWith(this, changes, NO_DERIVED_FIELDS);
+		const { x = this.x, y = this.y, z = this.z } = changes;
+		return x === this.x && y === this.y && z === this.z ? this : new Vector3(x, y, z);
+	}
 	equals(v) { return this.x === v.x && this.y === v.y && this.z === v.z; }
 	toString() { return `(${this.x}, ${this.y}, ${this.z})`; }
 };
@@ -184,17 +255,20 @@ const Vector3i = G.Vector3i = class Vector3i {
 	mini(v) { return new Vector3i(Math.min(this.x, v), Math.min(this.y, v), Math.min(this.z, v)); }
 	max(v) { return new Vector3i(Math.max(this.x, v.x), Math.max(this.y, v.y), Math.max(this.z, v.z)); }
 	maxi(v) { return new Vector3i(Math.max(this.x, v), Math.max(this.y, v), Math.max(this.z, v)); }
+	with(changes) { return copyWith(this, changes, NO_DERIVED_FIELDS); }
 	equals(v) { return this.x === v.x && this.y === v.y && this.z === v.z; }
 	toString() { return `(${this.x}, ${this.y}, ${this.z})`; }
 };
 
 const Vector4 = G.Vector4 = class Vector4 {
 	constructor(x = 0, y = 0, z = 0, w = 0) { this.x = x; this.y = y; this.z = z; this.w = w; }
+	with(changes) { return copyWith(this, changes, NO_DERIVED_FIELDS); }
 	equals(v) { return this.x === v.x && this.y === v.y && this.z === v.z && this.w === v.w; }
 };
 
 const Vector4i = G.Vector4i = class Vector4i {
 	constructor(x = 0, y = 0, z = 0, w = 0) { this.x = x | 0; this.y = y | 0; this.z = z | 0; this.w = w | 0; }
+	with(changes) { return copyWith(this, changes, NO_DERIVED_FIELDS); }
 	equals(v) { return this.x === v.x && this.y === v.y && this.z === v.z && this.w === v.w; }
 };
 
@@ -233,6 +307,11 @@ const Color = G.Color = class Color {
 	lightened(amount) { return new Color(this.r + (1 - this.r) * amount, this.g + (1 - this.g) * amount, this.b + (1 - this.b) * amount, this.a); }
 	inverted() { return new Color(1 - this.r, 1 - this.g, 1 - this.b, this.a); }
 	is_equal_approx(c) { return approx(this.r, c.r) && approx(this.g, c.g) && approx(this.b, c.b) && approx(this.a, c.a); }
+	with(changes) {
+		for (const key in changes) if (key !== 'r' && key !== 'g' && key !== 'b' && key !== 'a') return copyWith(this, changes, COLOR_SETTERS);
+		const { r = this.r, g = this.g, b = this.b, a = this.a } = changes;
+		return r === this.r && g === this.g && b === this.b && a === this.a ? this : new Color(r, g, b, a);
+	}
 	equals(c) { return this.r === c.r && this.g === c.g && this.b === c.b && this.a === c.a; }
 	toString() { return `(${this.r}, ${this.g}, ${this.b}, ${this.a})`; }
 };
@@ -311,6 +390,7 @@ const Quaternion = G.Quaternion = class Quaternion {
 	get_angle() { return 2 * Math.acos(this.w); }
 	is_equal_approx(q) { return approx(this.x, q.x) && approx(this.y, q.y) && approx(this.z, q.z) && approx(this.w, q.w); }
 	is_finite() { return Number.isFinite(this.x) && Number.isFinite(this.y) && Number.isFinite(this.z) && Number.isFinite(this.w); }
+	with(changes) { return copyWith(this, changes, NO_DERIVED_FIELDS); }
 	equals(q) { return this.x === q.x && this.y === q.y && this.z === q.z && this.w === q.w; }
 	toString() { return `(${this.x}, ${this.y}, ${this.z}, ${this.w})`; }
 };
@@ -342,6 +422,7 @@ const Rect2 = G.Rect2 = class Rect2 {
 	encloses(r) { return r.x >= this.x && r.y >= this.y && r.x + r.width <= this.x + this.width && r.y + r.height <= this.y + this.height; }
 	grow(by) { return new Rect2(this.x - by, this.y - by, this.width + by * 2, this.height + by * 2); }
 	merge(r) { const x = Math.min(this.x, r.x), y = Math.min(this.y, r.y); return new Rect2(x, y, Math.max(this.x + this.width, r.x + r.width) - x, Math.max(this.y + this.height, r.y + r.height) - y); }
+	with(changes) { return copyWith(this, changes, RECT_SETTERS); }
 	equals(r) { return this.x === r.x && this.y === r.y && this.width === r.width && this.height === r.height; }
 };
 
@@ -370,6 +451,7 @@ const Rect2i = G.Rect2i = class Rect2i {
 	grow_individual(left, top, right, bottom) { return new Rect2i(this.x - left, this.y - top, this.width + left + right, this.height + top + bottom); }
 	grow_side(side, amount) { return this.grow_individual(side === 0 ? amount : 0, side === 1 ? amount : 0, side === 2 ? amount : 0, side === 3 ? amount : 0); }
 	abs() { return new Rect2i(this.x + Math.min(this.width, 0), this.y + Math.min(this.height, 0), Math.abs(this.width), Math.abs(this.height)); }
+	with(changes) { return copyWith(this, changes, RECT_SETTERS); }
 	equals(r) { return this.x === r.x && this.y === r.y && this.width === r.width && this.height === r.height; }
 };
 
@@ -402,6 +484,7 @@ const Plane = G.Plane = class Plane {
 		return distance < -EPSILON || distance > 1 + EPSILON ? null : from.subtract(segment.multiply(distance));
 	}
 	is_equal_approx(p) { return approx(this.x, p.x) && approx(this.y, p.y) && approx(this.z, p.z) && approx(this.d, p.d); }
+	with(changes) { return copyWith(this, changes, PLANE_SETTERS); }
 	equals(p) { return this.x === p.x && this.y === p.y && this.z === p.z && this.d === p.d; }
 };
 
@@ -409,6 +492,7 @@ const AABB = G.AABB = class AABB {
 	constructor(x = 0, y = 0, z = 0, width = 0, height = 0, depth = 0) { this.x = x; this.y = y; this.z = z; this.width = width; this.height = height; this.depth = depth; }
 	get position() { return new Vector3(this.x, this.y, this.z); }
 	get size() { return new Vector3(this.width, this.height, this.depth); }
+	with(changes) { return copyWith(this, changes, AABB_SETTERS); }
 };
 
 const Transform2D = G.Transform2D = class Transform2D {
@@ -430,6 +514,7 @@ const Transform2D = G.Transform2D = class Transform2D {
 	rotated(angle) { return Transform2D.from_rotation(angle).multiply(this); }
 	scaled(scale) { return new Transform2D(this.xx * scale.x, this.xy * scale.y, this.yx * scale.x, this.yy * scale.y, this.ox * scale.x, this.oy * scale.y); }
 	affine_inverse() { const det = this.xx * this.yy - this.xy * this.yx, i = 1 / det; const xx = this.yy * i, xy = -this.xy * i, yx = -this.yx * i, yy = this.xx * i; return new Transform2D(xx, xy, yx, yy, -(xx * this.ox + yx * this.oy), -(xy * this.ox + yy * this.oy)); }
+	with(changes) { return copyWith(this, changes, TRANSFORM2D_SETTERS); }
 	equals(t) { return this.xx === t.xx && this.xy === t.xy && this.yx === t.yx && this.yy === t.yy && this.ox === t.ox && this.oy === t.oy; }
 };
 Transform2D.IDENTITY = new Transform2D();
@@ -536,6 +621,7 @@ const Basis = G.Basis = class Basis {
 	}
 	get_rotation_quaternion() { const m = this.orthonormalized(); return (m.determinant() < 0 ? m.multiply(-1) : m).get_quaternion(); }
 	is_equal_approx(b) { return approx(this.xx, b.xx) && approx(this.xy, b.xy) && approx(this.xz, b.xz) && approx(this.yx, b.yx) && approx(this.yy, b.yy) && approx(this.yz, b.yz) && approx(this.zx, b.zx) && approx(this.zy, b.zy) && approx(this.zz, b.zz); }
+	with(changes) { return copyWith(this, changes, BASIS_SETTERS); }
 	equals(b) { return this.xx === b.xx && this.xy === b.xy && this.xz === b.xz && this.yx === b.yx && this.yy === b.yy && this.yz === b.yz && this.zx === b.zx && this.zy === b.zy && this.zz === b.zz; }
 };
 Basis.IDENTITY = new Basis();
@@ -573,6 +659,7 @@ const Transform3D = G.Transform3D = class Transform3D {
 		return Transform3D.from_basis(Basis.from_quaternion(rotation).scaled_local(from.get_scale().lerp(end.get_scale(), weight)), this.origin.lerp(to.origin, weight));
 	}
 	is_equal_approx(t) { return this.basis.is_equal_approx(t.basis) && this.origin.is_equal_approx(t.origin); }
+	with(changes) { return copyWith(this, changes, TRANSFORM3D_SETTERS); }
 	equals(t) { return this.basis.equals(t.basis) && this.ox === t.ox && this.oy === t.oy && this.oz === t.oz; }
 };
 Transform3D.IDENTITY = new Transform3D();

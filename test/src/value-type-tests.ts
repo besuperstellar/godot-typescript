@@ -1,4 +1,4 @@
-import { Basis, Color, GDScript, Plane, Quaternion, Rect2, Rect2i, RefCounted, Transform3D, Vector2, Vector2i, Vector3, Vector3i, type Variant } from 'godot';
+import { Basis, Color, GDScript, Plane, Quaternion, Rect2, Rect2i, RefCounted, Transform2D, Transform3D, Vector2, Vector2i, Vector3, Vector3i, type Variant } from 'godot';
 import { check } from './check.ts';
 
 interface Case {
@@ -6,9 +6,11 @@ interface Case {
 	readonly gdscript: string;
 	readonly inputs: readonly Variant[];
 	readonly typescript: () => Variant;
+	// GDScript statements run before the return, one per line: a case assigns fields to its parameter here.
+	readonly statements?: readonly string[];
 }
 
-function sameValue(actual: Variant, expected: Variant): boolean {
+export function sameValue(actual: Variant, expected: Variant): boolean {
 	if (typeof actual === 'number' && typeof expected === 'number') return Math.abs(actual - expected) <= 1e-4 * Math.max(1, Math.abs(expected));
 	if (actual === null || expected === null || typeof actual !== 'object' || typeof expected !== 'object') return actual === expected;
 	if (Object.getPrototypeOf(actual) !== Object.getPrototypeOf(expected)) return false;
@@ -36,6 +38,8 @@ const floor = new Plane(new Vector3(0, 1, 0), 2);
 const area = new Rect2i(1, 2, 5, 3);
 const across = new Rect2i(3, 1, 6, 6);
 const tint = new Color(0.9, 0.4, 0.1, 0.8);
+const placedRect = new Rect2(1.5, -2, 4, 3);
+const sheared = new Transform2D(1.5, 0.3, -0.4, 2, 5, -3);
 
 const CASES: readonly Case[] = [
 	{ name: 'Vector3.direction_to', gdscript: 'a.direction_to(b)', inputs: [v, w], typescript: () => v.direction_to(w) },
@@ -125,11 +129,23 @@ const CASES: readonly Case[] = [
 	{ name: 'Color.h', gdscript: 'a.h', inputs: [tint], typescript: () => tint.h },
 	{ name: 'Color.s', gdscript: 'a.s', inputs: [tint], typescript: () => tint.s },
 	{ name: 'Color.r8', gdscript: 'a.r8', inputs: [tint], typescript: () => tint.r8 },
+	{ name: 'Color.with({ h })', statements: ['a.h = 0.55'], gdscript: 'a', inputs: [tint], typescript: () => tint.with({ h: 0.55 }) },
+	{ name: 'Color.with({ s })', statements: ['a.s = 0.2'], gdscript: 'a', inputs: [tint], typescript: () => tint.with({ s: 0.2 }) },
+	{ name: 'Color.with({ v })', statements: ['a.v = 0.3'], gdscript: 'a', inputs: [tint], typescript: () => tint.with({ v: 0.3 }) },
+	{ name: 'Color.with({ r8 }) truncates a fraction', statements: ['a.r8 = 127.6'], gdscript: 'a', inputs: [tint], typescript: () => tint.with({ r8: 127.6 }) },
+	{ name: 'Color.with({ a8 }) clamps', statements: ['a.a8 = 300'], gdscript: 'a', inputs: [tint], typescript: () => tint.with({ a8: 300 }) },
+	{ name: 'Rect2.with({ end })', statements: ['a.end = b'], gdscript: 'a', inputs: [placedRect, new Vector2(10, 0.5)], typescript: () => placedRect.with({ end: new Vector2(10, 0.5) }) },
+	{ name: 'Rect2i.with({ end })', statements: ['a.end = b'], gdscript: 'a', inputs: [area, new Vector2i(9, -1)], typescript: () => area.with({ end: new Vector2i(9, -1) }) },
+	{ name: 'Rect2.with({ position, end }) sets position first', statements: ['a.position = b', 'a.end = c'], gdscript: 'a', inputs: [placedRect, new Vector2(-1, 0), new Vector2(6, 7)], typescript: () => placedRect.with({ position: new Vector2(-1, 0), end: new Vector2(6, 7) }) },
+	{ name: 'Rect2.with({ end, position }) sets end first', statements: ['a.end = c', 'a.position = b'], gdscript: 'a', inputs: [placedRect, new Vector2(-1, 0), new Vector2(6, 7)], typescript: () => placedRect.with({ end: new Vector2(6, 7), position: new Vector2(-1, 0) }) },
+	{ name: 'Transform2D.with({ x })', statements: ['a.x = b'], gdscript: 'a', inputs: [sheared, new Vector2(7, -8)], typescript: () => sheared.with({ x: new Vector2(7, -8) }) },
+	{ name: 'Basis.with({ y })', statements: ['a.y = b'], gdscript: 'a', inputs: [skewed, w], typescript: () => skewed.with({ y: w }) },
+	{ name: 'Vector2i.with({ x }) truncates', statements: ['a.x = 1.5'], gdscript: 'a', inputs: [new Vector2i(3, 4)], typescript: () => new Vector2i(3, 4).with({ x: 1.5 }) },
 ];
 
 export function valueTypeMethodTests(): void {
 	const script = new GDScript();
-	script.source_code = ['extends RefCounted', ...CASES.map((entry, at) => `func case_${at}(a = null, b = null, c = null):\n\treturn ${entry.gdscript}`)].join('\n');
+	script.source_code = ['extends RefCounted', ...CASES.map((entry, at) => `func case_${at}(a = null, b = null, c = null):\n${(entry.statements ?? []).map((statement) => `\t${statement}\n`).join('')}\treturn ${entry.gdscript}`)].join('\n');
 	script.reload();
 	const runner = script.new();
 	if (!(runner instanceof RefCounted)) {

@@ -81,6 +81,7 @@ export default class Player extends script(Node2D, {
 | `button.pressed.connect(_on_pressed)` | `button.pressed.connect(() => this.on_pressed())` |
 | `await button.pressed` | `await to_signal(button.pressed)` |
 | `position.x += 10` | `this.position = this.position.add(new Vector2(10, 0))` |
+| `modulate.a = 0.5` | `this.modulate = this.modulate.with({ a: 0.5 })` |
 | `a + b`, `v * 2` | `a.add(b)`, `v.multiply(2)` |
 | `if node is Label:` | `if (node instanceof Label)` |
 | `Object`, `Object.CONNECT_ONE_SHOT` | `GodotObject`, `GodotObject.CONNECT_ONE_SHOT` (JavaScript has its own `Object`) |
@@ -298,8 +299,8 @@ export function examples(node: Node2D): void {
   // Value types are immutable: each method returns a new value.
   node.position = node.position.add(new Vector2(10, 0)).rotated(Math.PI / 2);
   node.modulate = Color.from_string("#ff8800", Color.WHITE);
-  // To change one field, make a new value.
-  const moved = new Vector2(0, node.position.y);
+  // with() returns a copy with the fields you name changed.
+  const moved = node.position.with({ x: 0 });
 
   // Arrays, dictionaries and packed arrays are JavaScript's own.
   node.set_meta("path", [moved, Vector2.ZERO]);
@@ -324,6 +325,9 @@ export function examples(node: Node2D): void {
   console.log(id, uid, tree.current_scene, maybe);
 }
 ```
+
+- **`with()` takes any field you can read,** such as a `Rect2`'s `end` or a `Color`'s `h` and `r8`. It sets them in the order you write them, as GDScript's assignments would.
+- **Godot's node helpers move a node** without writing its property twice. Use `translate()`, `rotate()` and `global_translate()`.
 
 ### What each type becomes
 
@@ -514,7 +518,7 @@ You debug scripts in VS Code or Zed as you would a Node program. You get breakpo
 
 ## Know what works differently
 
-- **Value types are immutable.** `node.position.x += 1` is a type error. Assign a new value instead.
+- **Vectors and colors are values, like numbers.** `node.position.x += 1` is a type error, because `position` gives you a copy. Assign a new value instead: `node.position = node.position.add(new Vector2(1, 0))`. To set one field, use `with()`: `node.position = node.position.with({ y: 0 })`.
 - **There's one number type.** An inspector property that must be an `int` says `inspect(int(3))`.
 - **There's no top-level `await`** in a script or anything it imports statically. Godot needs the script's class as soon as it loads it. Await inside a method, or load the module with `import()`.
 - **JavaScript runs on the main thread only.** A JavaScript function called from another thread, such as a `WorkerThreadPool` task, doesn't run, and the runtime prints an error. On the web, a `WorkerThreadPool` task runs on the main thread.

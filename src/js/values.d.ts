@@ -1,3 +1,5 @@
+/** The fields of T you can read, each optional and writable: what a value type's with() takes. */
+export type FieldChanges<T> = { -readonly [K in keyof T as T[K] extends (...args: never[]) => unknown ? never : K]?: T[K] };
 export class Vector2 {
 	constructor(x?: number, y?: number);
 	readonly x: number;
@@ -44,6 +46,8 @@ export class Vector2 {
 	aspect(): number;
 	is_equal_approx(v: Vector2): boolean;
 	is_zero_approx(): boolean;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector2>): Vector2;
 	equals(v: Vector2): boolean;
 }
 export class Vector2i {
@@ -55,6 +59,8 @@ export class Vector2i {
 	multiply(by: number | Vector2i): Vector2i;
 	divide(by: number | Vector2i): Vector2i;
 	negate(): Vector2i;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector2i>): Vector2i;
 	equals(v: Vector2i): boolean;
 }
 export class Vector3 {
@@ -82,6 +88,8 @@ export class Vector3 {
 	lerp(v: Vector3, weight: number): Vector3;
 	abs(): Vector3;
 	is_equal_approx(v: Vector3): boolean;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector3>): Vector3;
 	equals(v: Vector3): boolean;
 }
 export class Vector3i {
@@ -94,6 +102,8 @@ export class Vector3i {
 	multiply(by: number | Vector3i): Vector3i;
 	divide(by: number | Vector3i): Vector3i;
 	negate(): Vector3i;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector3i>): Vector3i;
 	equals(v: Vector3i): boolean;
 }
 export class Vector4 {
@@ -102,6 +112,8 @@ export class Vector4 {
 	readonly y: number;
 	readonly z: number;
 	readonly w: number;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector4>): Vector4;
 	equals(v: Vector4): boolean;
 }
 export class Vector4i {
@@ -110,6 +122,8 @@ export class Vector4i {
 	readonly y: number;
 	readonly z: number;
 	readonly w: number;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Vector4i>): Vector4i;
 	equals(v: Vector4i): boolean;
 }
 export class Color {
@@ -144,6 +158,8 @@ export class Color {
 	divide(by: number | Color): Color;
 	negate(): Color;
 	is_equal_approx(to: Color): boolean;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Color>): Color;
 	equals(to: Color): boolean;
 }
 export class Quaternion {
@@ -165,6 +181,8 @@ export class Quaternion {
 	multiply(by: Vector3): Vector3;
 	multiply(by: number): Quaternion;
 	xform(v: Vector3): Vector3;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Quaternion>): Quaternion;
 	equals(q: Quaternion): boolean;
 }
 export class Rect2 {
@@ -184,6 +202,8 @@ export class Rect2 {
 	encloses(rect: Rect2): boolean;
 	grow(amount: number): Rect2;
 	merge(rect: Rect2): Rect2;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Rect2>): Rect2;
 	equals(rect: Rect2): boolean;
 }
 export class Rect2i {
@@ -196,6 +216,8 @@ export class Rect2i {
 	readonly position: Vector2i;
 	readonly size: Vector2i;
 	readonly end: Vector2i;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Rect2i>): Rect2i;
 	equals(rect: Rect2i): boolean;
 }
 export class Plane {
@@ -211,6 +233,8 @@ export class Plane {
 	negate(): Plane;
 	intersects_ray(from: Vector3, dir: Vector3): Vector3 | null;
 	intersects_segment(from: Vector3, to: Vector3): Vector3 | null;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Plane>): Plane;
 	equals(plane: Plane): boolean;
 }
 export class AABB {
@@ -223,6 +247,8 @@ export class AABB {
 	readonly depth: number;
 	readonly position: Vector3;
 	readonly size: Vector3;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<AABB>): AABB;
 }
 export class Transform2D {
 	constructor(xx?: number, xy?: number, yx?: number, yy?: number, ox?: number, oy?: number);
@@ -247,6 +273,8 @@ export class Transform2D {
 	rotated(angle: number): Transform2D;
 	scaled(scale: Vector2): Transform2D;
 	affine_inverse(): Transform2D;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Transform2D>): Transform2D;
 	equals(t: Transform2D): boolean;
 }
 export class Basis {
@@ -269,6 +297,8 @@ export class Basis {
 	xform(v: Vector3): Vector3;
 	xform_inv(v: Vector3): Vector3;
 	get_quaternion(): Quaternion;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Basis>): Basis;
 	equals(b: Basis): boolean;
 }
 export class Transform3D {
@@ -288,6 +318,8 @@ export class Transform3D {
 	multiply(by: number): Transform3D;
 	xform(v: Vector3): Vector3;
 	xform_inv(v: Vector3): Vector3;
+	/** A copy with these fields changed, set in the order written. */
+	with(changes: FieldChanges<Transform3D>): Transform3D;
 	equals(t: Transform3D): boolean;
 }
 export class Projection {

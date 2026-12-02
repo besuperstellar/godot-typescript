@@ -35,10 +35,12 @@ import {
 	OS,
 	PackedScene,
 	Performance,
+	Plane,
 	ProgressBar,
 	Quaternion,
 	RandomNumberGenerator,
 	Rect2,
+	Rect2i,
 	RefCounted,
 	Resource,
 	ResourceLoader,
@@ -58,7 +60,11 @@ import {
 	Tween,
 	TypeScript,
 	Vector2,
+	Vector2i,
 	Vector3,
+	Vector3i,
+	Vector4,
+	Vector4i,
 	VerticalAlignment,
 	VERTICAL_ALIGNMENT_CENTER,
 	Window,
@@ -105,7 +111,7 @@ import { announceExpectedError, check, inExport, onTarget, onWeb, equal, near, N
 import { moduleTests } from './module-tests.ts';
 import { typeStrippingTests } from './type-stripping-tests.ts';
 import { unicodeTests } from './unicode-tests.ts';
-import { valueTypeMethodTests } from './value-type-tests.ts';
+import { sameValue, valueTypeMethodTests } from './value-type-tests.ts';
 
 function nextFrame(tree: SceneTree): Promise<void> {
 	return new Promise((resolve) => {
@@ -118,6 +124,15 @@ const BEYOND_DOUBLE = 2n ** 53n + 1n;
 
 async function frames(tree: SceneTree, count: number): Promise<void> {
 	for (let frame = 0; frame < count; frame++) await nextFrame(tree);
+}
+
+function thrownBy(action: () => unknown): unknown {
+	try {
+		action();
+	} catch (error) {
+		return error;
+	}
+	return null;
 }
 
 function isRecord(value: Variant): value is { [key: string]: Variant } {
@@ -381,7 +396,36 @@ export default class Suite extends Node {
 		const b = a.add(new Vector2(3, 4)).multiply(2);
 		equal('Vector2 math', [b.x, b.y], [8, 12]);
 		near('Vector2 length', new Vector2(3, 4).length(), 5);
-		check('Vector2 is immutable', Object.isFrozen(a) || Object.getOwnPropertyDescriptor(a, 'x')?.writable !== true || a.x === 1);
+		const vectors = [new Vector2(7.5, -3.25), new Vector2i(7.5, -3.25), new Vector3(7.5, -3.25, 9.5), new Vector3i(7.5, -3.25, 9.5), new Vector4(7.5, -3.25, 9.5, 2.75), new Vector4i(7.5, -3.25, 9.5, 2.75)];
+		const lowered = a.with({ y: 5 });
+		equal('Vector2.with() changes only the named field', [lowered.x, lowered.y], [1, 5]);
+		equal('Vector2.with() leaves the original as it was', [a.x, a.y], [1, 2]);
+		check('with({}) returns the same value', a.with({}) === a);
+		equal('with() skips a key whose value is undefined', a.with({ x: undefined }), a);
+		const unknown = thrownBy(() => Reflect.apply(a.with, a, [{ a: 0 }]));
+		check("with() of a key that isn't a field throws a TypeError naming it", unknown instanceof TypeError && /'a'/.test(unknown.message), String(unknown));
+		// Not symmetric, so a setter that wrote a row in place of a column would fail. Color.from_rgba8 because r8 to a8
+		// round each channel to a multiple of 1/255, in GDScript too.
+		const skewedBasis = Basis.from_euler(new Vector3(0.3, -0.7, 1.1)).scaled(new Vector3(1.5, 0.8, 2));
+		const fielded = [
+			...vectors,
+			Color.from_rgba8(230, 102, 25, 204),
+			Quaternion.from_euler(new Vector3(0.2, 0.9, -0.4)),
+			new Rect2(1.5, -2, 4, 3),
+			new Rect2i(1, 2, 5, 3),
+			new Plane(0.6, 0, 0.8, 2),
+			new AABB(1, -2, 3, 4, 5, 6),
+			new Transform2D(1.5, 0.3, -0.4, 2, 5, -3),
+			skewedBasis,
+			new Transform3D(skewedBasis, new Vector3(4, -1, 2)),
+		];
+		for (const value of fielded) {
+			const getters = Object.entries(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(value))).filter(([, descriptor]) => descriptor.get !== undefined);
+			for (const field of [...Object.keys(value), ...getters.map(([name]) => name)]) {
+				const copy: Variant = Reflect.apply(value.with, value, [{ [field]: Reflect.get(value, field) }]);
+				check(`${value.constructor.name}.with() of its own ${field} gives the same value`, sameValue(copy, value), `${JSON.stringify(copy)} from ${JSON.stringify(value)}`);
+			}
+		}
 		const node = new Node2D();
 		node.transform = new Transform2D(1, 0, 0, 1, 10, 20);
 		equal('Transform2D round-trips through the engine', [node.transform.ox, node.transform.oy], [10, 20]);

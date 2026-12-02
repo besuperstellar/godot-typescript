@@ -93,7 +93,8 @@ Godot leaves methods starting with `_` out of `extension_api.json`. So `Control.
 - **Why immutable.** Godot copies a value type on every read. With mutable objects, `node.position.x += 1` would silently change a copy. GDScript special-cases that, and a binding can't.
 - **Methods in JavaScript.** The methods a frame calls often are written in `src/js/values.js`, from Godot's `core/math/`. They're vector math, `Basis` and `Transform3D` products, `Quaternion.slerp` and `Color` channels. A call into the engine costs about 100 ns on the tablet, where `Vector3.add` inlines to a few.
 - **Methods through the engine.** Every other method is generated as a call to `$value_method` or `$value_static`, which uses Godot's own Variant call. The exceptions file lists each as `value … engine`. A method added to `values.js` leaves that list.
-- **Checked against GDScript.** `test/src/value-type-tests.ts` runs sampled methods in both languages and compares the results.
+- **`with()` has no Godot counterpart.** It's the layer's own, and stands in for GDScript's field assignment, which JavaScript has no syntax for. It follows the idiom of JavaScript's Temporal dates, `date.with({ day: 1 })`, which returns a copy with the named fields replaced.
+- **Checked against GDScript.** `test/src/value-type-tests.ts` runs sampled methods and field changes in both languages and compares the results.
 
 ## Enums
 

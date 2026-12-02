@@ -1,4 +1,4 @@
-import { float, GradientTexture2D, inspect, inspect_enum, inspect_range, Node, Node2D, type Rpcs, script, signal, string, Texture2D, type ToolButtons } from 'godot';
+import { Color, float, GradientTexture2D, inspect, inspect_enum, inspect_range, Node, Node2D, Rect2, type Rpcs, script, signal, string, Texture2D, type ToolButtons, Vector2 } from 'godot';
 
 // tsc must report each line below @ts-expect-error, each in its own builder or script() call so that one failing
 // overload can't hide another. The export strips this file too; nothing loads it.
@@ -55,4 +55,17 @@ export function refusedDeclarations(): void {
 	inspect(Texture2D, { default: new GradientTexture2D() });
 	// @ts-expect-error a name as the default of names with values, whose property is an int
 	inspect_enum('Walk:0', 'Run:1', { default: 'Run:1' });
+}
+
+export function refusedValueShortcuts(v: Vector2, rect: Rect2, color: Color): void {
+	// @ts-expect-error with() of a field the type doesn't have
+	v.with({ a: 0 });
+	// @ts-expect-error with() of a field given the wrong type
+	v.with({ x: '1' });
+	// @ts-expect-error with() of a method
+	v.with({ add: 1 });
+	// @ts-expect-error with() of a derived field given the wrong type
+	rect.with({ end: 3 });
+	// @ts-expect-error a Color's with() of a vector's field
+	color.with({ x: 1 });
 }
