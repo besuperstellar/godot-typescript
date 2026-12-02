@@ -4,40 +4,28 @@
     python3 tools/release.py <dist> <folder>...
 
 Each <folder> is one job's `make install ADDON_DIR=<folder> PLATFORMS=<platform>`, a fresh folder, so it holds only
-the files CMake's install rules declare. Every file goes into <dist> once, under its asset name (its path with "/"
-made "-"), with release-files.txt (`<path> <asset name>` lines, which a game reads to lock and install a release) and
-SHA256SUMS. A file in several folders must have the same bytes in each. Prints every problem and exits 1 when there is
-one, writing nothing. Standard library only.
-
-The same files go into godot-typescript.zip under addons/typescript/, which a person unzips into a project to install
-the addon; the per-file assets are for tooling that pins and checks each file. SHA256SUMS lists the zip with the
-other assets.
+the files CMake's install rules declare. Every file goes once into <dist>/godot-typescript.zip under
+addons/typescript/, which a person unzips into a project, and the zip's SHA-256 into <dist>/SHA256SUMS. A file in
+several folders must have the same bytes in each. Prints every problem and exits 1 when there is one, writing nothing.
+Standard library only.
 """
 from __future__ import annotations
 
 import hashlib
-import re
-import shutil
 import sys
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-MANIFEST_ASSET = "release-files.txt"
 SUMS_ASSET = "SHA256SUMS"
 ZIP_ASSET = "godot-typescript.zip"
 ZIP_ROOT = "addons/typescript"
 GDEXTENSION = "typescript.gdextension"
-# An empty file's SHA-256: GitHub refuses an empty asset ("HTTP 400: Bad Content-Length").
-EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-# GitHub renames an asset whose name holds another character or starts with a dot.
-ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 @dataclass(frozen=True)
 class ReleaseFile:
     path: str  # its place in the addon, e.g. "bin/web/page.js"
-    asset: str  # its asset name: the path with "/" made "-", e.g. "bin-web-page.js"
     folder: str  # the job's folder it is copied from
 
 
@@ -51,10 +39,6 @@ class ReleasePlan:
 class ZipEntry:
     archive_path: str  # its path in the zip, e.g. "addons/typescript/bin/web/page.js"
     source_file: str  # the file in its job's folder
-
-
-def asset_name(path: str) -> str:
-    return path.replace("/", "-")
 
 
 def gdextension_libraries(gdextension_text: str) -> list[str]:
@@ -80,20 +64,7 @@ def plan_release(folders: dict[str, dict[str, str]], gdextension_text: str) -> R
         holders = [folder for folder in sorted(folders) if path in folders[folder]]
         if len({folders[folder][path] for folder in holders}) > 1:
             problems.append(f"{path}: its bytes differ between {', '.join(holders)}")
-        if any(folders[folder][path] == EMPTY_SHA256 for folder in holders):
-            problems.append(f"{path}: it's empty, and GitHub refuses an empty release asset")
-        files.append(ReleaseFile(path, asset_name(path), holders[0]))
-    assets: dict[str, str] = {}
-    for file in files:
-        if file.asset in assets:
-            problems.append(f"{file.path}: its asset name {file.asset} is also {assets[file.asset]}'s")
-        assets.setdefault(file.asset, file.path)
-        if not ASSET_NAME.fullmatch(file.asset):
-            problems.append(f"{file.path}: its asset name {file.asset} holds a character outside A-Z, a-z, 0-9, ., _ and -")
-        if file.asset.startswith("."):
-            problems.append(f"{file.path}: its asset name {file.asset} starts with a dot")
-        if file.asset in (MANIFEST_ASSET, SUMS_ASSET, ZIP_ASSET):
-            problems.append(f"{file.path}: its asset name {file.asset} is the release's own")
+        files.append(ReleaseFile(path, holders[0]))
     paths = {file.path for file in files}
     for library in gdextension_libraries(gdextension_text):
         if library not in paths:
@@ -132,15 +103,9 @@ def release(dist: Path, folders: list[Path]) -> list[str]:
     if plan.problems:
         raise SystemExit("\n".join(f"release.py: {problem}" for problem in plan.problems))
     dist.mkdir(parents=True, exist_ok=True)
-    for file in plan.files:
-        shutil.copyfile(Path(file.folder) / file.path, dist / file.asset)
-    width = max(len(file.path) for file in plan.files)
-    (dist / MANIFEST_ASSET).write_text("".join(f"{file.path.ljust(width)}  {file.asset}\n" for file in plan.files))
     write_zip(dist / ZIP_ASSET, zip_entries(plan))
-    names = sorted([file.asset for file in plan.files] + [MANIFEST_ASSET, ZIP_ASSET])
-    (dist / SUMS_ASSET).write_text(
-        "".join(f"{hashlib.sha256((dist / name).read_bytes()).hexdigest()}  {name}\n" for name in names))
-    return names + [SUMS_ASSET]
+    (dist / SUMS_ASSET).write_text(f"{hashlib.sha256((dist / ZIP_ASSET).read_bytes()).hexdigest()}  {ZIP_ASSET}\n")
+    return [ZIP_ASSET, SUMS_ASSET]
 
 
 def main(argv: list[str]) -> int:

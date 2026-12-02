@@ -74,7 +74,7 @@ The install rules are the list of the addon's files. Each rule in `CMakeLists.tx
 
 ### What games rely on
 
-Some things can't change without breaking every game: the checks' command lines and exit codes, `make install`'s variables and output (one installed path per line), the zip's name `godot-typescript.zip` and its `addons/typescript/` root, and `release-files.txt`'s format. If your change touches one, say so in its description, so the release's notes can warn games.
+Some things can't change without breaking every game: the checks' command lines and exit codes, `make install`'s variables and output (one installed path per line), the zip's name `godot-typescript.zip` and its `addons/typescript/` root, and `SHA256SUMS`'s format. If your change touches one, say so in its description, so the release's notes can warn games.
 
 ## Submitting a change
 
@@ -224,15 +224,16 @@ git tag v2 <commit>
 git push origin v2
 ```
 
-`.github/workflows/release.yml` builds the macOS, Linux and Android libraries and the web side module, and tests the Linux one. Then it publishes `v2` with:
+`.github/workflows/release.yml` builds the macOS, Linux and Android libraries and the web side module, and tests the Linux one. Then it publishes `v2` with two assets:
 
 - `godot-typescript.zip`, the addon under `addons/typescript/`, which a person unzips into a project
-- every file of the addon, under its asset name
-- `release-files.txt` and `SHA256SUMS`.
+- `SHA256SUMS`, the zip's SHA-256.
 
 Running the workflow by hand builds the same files as an artifact, and publishes nothing.
 
-`tools/release.py` puts every file in once, under its path with `/` made `-` (`bin-web-page.js`), and writes `release-files.txt`. Then it puts the same files into `godot-typescript.zip`, so the zip and the per-file assets hold the same bytes. It refuses a file whose bytes differ between jobs, and a library `typescript.gdextension` names that no job built.
+`tools/release.py` merges the jobs' folders and puts every file into the zip once. It refuses a file whose bytes differ between jobs, and a library `typescript.gdextension` names that no job built.
+
+`tools/release_notes.py` writes the release's notes: the install commands for that tag, the titles of the commits since the previous tag, and `SHA256SUMS`. Each commit's title is a line in them ([Describing a change](#describing-a-change)).
 
 ## Known issues
 

@@ -1,9 +1,9 @@
 # A release: tag the commit to ship (git tag v<N> <commit>; git push origin v<N>). The tag's run builds the macOS
 # arm64 (no newer than macOS 12.0, or it fails), Linux x86_64 (tested, as CI tests it) and Android arm64 libraries and
-# the web side module, and publishes v<N> with godot-typescript.zip (the addon under addons/typescript/, to unzip into
-# a project), every file of the addon under its asset name (its path with "/" made "-"), release-files.txt (each
-# file's path and asset name) and SHA256SUMS (tools/release.py). Actions > Release > Run workflow builds and assembles
-# everything as an artifact, publishing nothing.
+# the web side module, and publishes v<N> with two assets: godot-typescript.zip (the addon under addons/typescript/, to
+# unzip into a project) and SHA256SUMS (tools/release.py). Its notes (tools/release_notes.py) list the titles of the
+# commits since the previous tag. Actions > Release > Run workflow builds and assembles everything as an artifact,
+# publishing nothing.
 #
 # Each build job uploads its `make install` into a fresh folder: the files every platform shares and its own
 # platform's, as CMake's install rules declare them. tools/release.py takes each file once, and fails when a file's
@@ -209,7 +209,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Every commit and tag: the notes list the commits since the previous tag.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # One folder per artifact, artifacts/<name>/, each a job's addon folder.
       - uses: actions/download-artifact@v8
@@ -232,15 +235,12 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          {
-            echo "The TypeScript script language for Godot, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-            echo
-            echo "To install it, unzip godot-typescript.zip into a Godot project: it holds addons/typescript/."
-            echo
-            echo "release-files.txt names each file's place in a game's addons/typescript/ and its asset name here."
-            echo
-            echo '```'
-            cat dist/SHA256SUMS
-            echo '```'
-          } > notes.md
+          # None before the first release.
+          previous="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
+          if [ -n "$previous" ]; then
+            git log --no-merges --format=%s "$previous..$tag" > titles.txt
+          else
+            : > titles.txt
+          fi
+          python3 tools/release_notes.py "$GITHUB_REPOSITORY" "$tag" "$previous" titles.txt dist/SHA256SUMS > notes.md
           gh release create "$tag" --verify-tag --title "TypeScript for Godot ${tag}" --notes-file notes.md dist/*

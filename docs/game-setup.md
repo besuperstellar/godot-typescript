@@ -14,7 +14,9 @@ Install the release as in the README's [Try it](../README.md#try-it), step 2: fr
 
 To pin a release instead of taking the latest, download it from its tag, `https://github.com/besuperstellar/godot-typescript/releases/download/<tag>/godot-typescript.zip`.
 
-When you choose a release, record the zip's SHA-256 from that release's `SHA256SUMS` in your game's repository. Check each later download against it with `shasum -a 256 -c`. A hash you recorded earlier catches a changed file. One downloaded beside the zip can't.
+When you choose a release, record the zip's SHA-256 from that release's `SHA256SUMS` (or its notes) in your game's repository. Check each later download against it with `shasum -a 256 -c`. A hash you recorded earlier catches a changed file. One downloaded beside the zip can't.
+
+`SHA256SUMS` has one line, `<SHA-256>  godot-typescript.zip`, in the format `shasum -a 256 -c` reads.
 
 ### What the addon holds
 
@@ -43,14 +45,6 @@ make install ADDON_DIR=../my-game/addons/typescript PLATFORMS="macos web android
 List the extension and write the project's module list as in the README's [Try it](../README.md#try-it), step 5. Listing the extension first avoids a crash in Godot 4.7.2's first import ([contributing.md](contributing.md#godot-472s-first-import-crash)). Write the list again after you add or rename a script. Exports write it themselves.
 
 Note that `godot --headless --path . --import` imports too, but doesn't write a new script into the list.
-
-### Check each file from tooling
-
-A release also holds each file of the addon as its own asset. That's for tooling that pins and checks each file, such as a game's lock.
-
-- **An asset's name** is its path with `/` made `-`. For example, `bin/web/page.js` is the asset `bin-web-page.js`.
-- **`release-files.txt`** names each file's place in `addons/typescript/`. Each line is `<path> <asset name>`, and a line starting with `#` is a comment.
-- **`SHA256SUMS`** holds the SHA-256 of every asset, `godot-typescript.zip` and `release-files.txt` included, in the format `shasum -a 256 -c` reads.
 
 ## Type-check the game's scripts
 
@@ -227,4 +221,4 @@ Both checks use only Python 3's standard library, so they run wherever Godot exp
   rm -rf addons/typescript && unzip godot-typescript.zip
   ```
 
-- **Some changes break your game's scripts.** A release says so in its notes when it changes any of these: a check's command line or exit codes, `make install`'s variables or output, the zip's name or its `addons/typescript/` root, or `release-files.txt`'s format. Update your game's scripts that use them in the same change that takes the release.
+- **Some changes break your game's scripts.** A release says so in its notes when it changes any of these: a check's command line or exit codes, `make install`'s variables or output, the zip's name or its `addons/typescript/` root, or `SHA256SUMS`'s format. Update your game's scripts that use them in the same change that takes the release.

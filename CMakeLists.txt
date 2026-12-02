@@ -117,8 +117,7 @@ set_target_properties(typescript PROPERTIES
 # Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
 # linked, where install(TARGETS) may rewrite its install name and RPATHs and so the bytes the linker signed.
 install(FILES "$<TARGET_FILE:typescript>" DESTINATION bin COMPONENT ${TARGET_PLATFORM})
-# Every .gdignore the addon holds. Not empty: GitHub refuses an empty release asset, and Godot reads only that the file
-# is there.
+# Every .gdignore the addon holds. Godot reads only that the file is there; its line tells a person why it's there.
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neither imports nor exports this folder.\n")
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
