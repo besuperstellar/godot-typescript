@@ -143,7 +143,7 @@ For a whole small game set up the same way, with export presets for every platfo
 
 ## Avoid the first surprises
 
-- **Value types are immutable.** `this.position.x += 1` is a type error. Write `this.position = this.position.add(new Vector2(1, 0))` instead.
+- **Vectors and colors are values, like numbers.** `this.position.x += 1` is a type error, because `position` gives you a copy. Assign a new value instead: `this.position = this.position.add(new Vector2(1, 0))`.
 - **There's no top-level `await`** in a script or anything it imports. Await inside a method, such as `override async _ready()`.
 - **JavaScript runs on the main thread only.** A `WorkerThreadPool` task that calls a JavaScript function prints an error instead. Use GDScript for work on other threads.
 
