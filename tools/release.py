@@ -28,6 +28,8 @@ SUMS_ASSET = "SHA256SUMS"
 ZIP_ASSET = "godot-typescript.zip"
 ZIP_ROOT = "addons/typescript"
 GDEXTENSION = "typescript.gdextension"
+# An empty file's SHA-256: GitHub refuses an empty asset ("HTTP 400: Bad Content-Length").
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 # GitHub renames an asset whose name holds another character or starts with a dot.
 ASSET_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -78,6 +80,8 @@ def plan_release(folders: dict[str, dict[str, str]], gdextension_text: str) -> R
         holders = [folder for folder in sorted(folders) if path in folders[folder]]
         if len({folders[folder][path] for folder in holders}) > 1:
             problems.append(f"{path}: its bytes differ between {', '.join(holders)}")
+        if any(folders[folder][path] == EMPTY_SHA256 for folder in holders):
+            problems.append(f"{path}: it's empty, and GitHub refuses an empty release asset")
         files.append(ReleaseFile(path, asset_name(path), holders[0]))
     assets: dict[str, str] = {}
     for file in files:

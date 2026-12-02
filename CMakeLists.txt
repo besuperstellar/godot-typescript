@@ -117,14 +117,16 @@ set_target_properties(typescript PROPERTIES
 # Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
 # linked, where install(TARGETS) may rewrite its install name and RPATHs and so the bytes the linker signed.
 install(FILES "$<TARGET_FILE:typescript>" DESTINATION bin COMPONENT ${TARGET_PLATFORM})
-file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/empty.gdignore" CONTENT "")
+# Every .gdignore the addon holds. Not empty: GitHub refuses an empty release asset, and Godot reads only that the file
+# is there.
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neither imports nor exports this folder.\n")
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
   install(FILES addon/checks/godot_export.py addon/checks/apk_typescript.py DESTINATION checks COMPONENT common)
   install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
-  foreach(folder checks types licenses)
-    install(FILES "${CMAKE_BINARY_DIR}/empty.gdignore" DESTINATION ${folder} RENAME .gdignore COMPONENT common)
+  foreach(folder amaro checks types licenses)
+    install(FILES "${CMAKE_BINARY_DIR}/folder.gdignore" DESTINATION ${folder} RENAME .gdignore COMPONENT common)
   endforeach()
 endif()

@@ -62,6 +62,10 @@ class PlanReleaseTest(unittest.TestCase):
         plan = release.plan_release({"one": {"a/b": "1", "a-b": "2"}}, "")
         self.assertEqual(plan.problems, ["a/b: its asset name a-b is also a-b's"])
 
+    def test_an_empty_file_is_a_problem(self):
+        plan = release.plan_release({"one": {"checks/.gdignore": release.EMPTY_SHA256}}, "")
+        self.assertEqual(plan.problems, ["checks/.gdignore: it's empty, and GitHub refuses an empty release asset"])
+
     def test_an_asset_name_starting_with_a_dot_is_a_problem(self):
         plan = release.plan_release({"one": {".gdignore": "1"}}, "")
         self.assertEqual(plan.problems, [".gdignore: its asset name .gdignore starts with a dot"])
@@ -152,7 +156,7 @@ class ReleaseTest(unittest.TestCase):
                                     "bin/libtypescript.macos.arm64.dylib": "m"})
         self.write(root / "android", {"typescript.gdextension": GDEXTENSION, "types/godot.d.ts": "d",
                                       "bin/libtypescript.android.arm64.so": "a"})
-        self.write(root / "web", {"bin/libtypescript.web.wasm32.wasm": "w", "bin/web/.gdignore": ""})
+        self.write(root / "web", {"bin/libtypescript.web.wasm32.wasm": "w", "bin/web/.gdignore": "skipped\n"})
         return [str(root / "macos"), str(root / "android"), str(root / "web")]
 
     def test_the_zip_is_the_same_bytes_when_written_twice(self):

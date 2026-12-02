@@ -13,4 +13,4 @@ set_target_properties(typescript PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBIL
 # scanning the folder. The web export copies them beside index.html.
 install(FILES src/page/js/page.js DESTINATION bin/web COMPONENT web)
 install(FILES "${TYPESCRIPT_GENERATED_DIR}/page/godot.gen.js" DESTINATION bin/web RENAME godot.js COMPONENT web)
-install(FILES "${CMAKE_BINARY_DIR}/empty.gdignore" DESTINATION bin/web RENAME .gdignore COMPONENT web)
+install(FILES "${CMAKE_BINARY_DIR}/folder.gdignore" DESTINATION bin/web RENAME .gdignore COMPONENT web)

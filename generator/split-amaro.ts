@@ -28,5 +28,3 @@ writeFileSync(join(outputFolder, 'amaro.js'), glue.slice(0, start + MARKER.lengt
 writeFileSync(join(outputFolder, 'amaro.wasm'), wasm)
 writeFileSync(join(outputFolder, 'LICENSE'), readFileSync(join(packageFolder, 'LICENSE.md')))
 writeFileSync(join(outputFolder, 'LICENSE-swc'), readFileSync(join(packageFolder, 'dist/LICENSE')))
-// Godot neither scans nor exports the folder.
-writeFileSync(join(outputFolder, '.gdignore'), '')

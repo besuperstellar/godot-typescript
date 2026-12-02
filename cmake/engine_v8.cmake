@@ -62,8 +62,7 @@ set(AMARO_FILES
   "${CMAKE_BINARY_DIR}/amaro/amaro.js"
   "${CMAKE_BINARY_DIR}/amaro/amaro.wasm"
   "${CMAKE_BINARY_DIR}/amaro/LICENSE"
-  "${CMAKE_BINARY_DIR}/amaro/LICENSE-swc"
-  "${CMAKE_BINARY_DIR}/amaro/.gdignore")
+  "${CMAKE_BINARY_DIR}/amaro/LICENSE-swc")
 add_custom_command(
   OUTPUT ${AMARO_FILES}
   COMMAND "${NODE_EXECUTABLE}" generator/split-amaro.ts "${AMARO_PACKAGE}" "${CMAKE_BINARY_DIR}/amaro"
