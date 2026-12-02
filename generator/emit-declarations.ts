@@ -176,6 +176,7 @@ const RUNTIME_DECLARATION = [
   'export interface ThreadStatistics {',
   '\treadonly placeholders_made: number; readonly placeholders_waiting: number;',
   '\treadonly set_up_on_use: number; readonly set_up_by_load: number; readonly set_up_usec: number; readonly set_up_max_usec: number;',
+  '\treadonly freed_before_set_up: number; readonly set_up_failed: number;',
   '\treadonly walks: number; readonly walks_skipped: number; readonly walk_objects: number; readonly walk_usec: number; readonly walk_max_usec: number;',
   '\treadonly recorded_sets: number; readonly late_sets: number;',
   '\treadonly calls_refused_off_main_thread: number; readonly missing_methods_off_main_thread: number; readonly notifications_dropped: number;',

@@ -96,6 +96,10 @@ struct ThreadCounters {
 	std::atomic<int64_t> placeholders_waiting{0};
 	std::atomic<int64_t> set_up_on_use{0};
 	std::atomic<int64_t> set_up_by_load{0};
+	// A placeholder's end other than set-up: its object freed first, or its constructor failed. With the two above and
+	// the waiting count they add up to placeholders_made.
+	std::atomic<int64_t> freed_before_set_up{0};
+	std::atomic<int64_t> set_up_failed{0};
 	std::atomic<int64_t> set_up_usec{0};
 	std::atomic<int64_t> set_up_max_usec{0};
 	std::atomic<int64_t> walks{0};

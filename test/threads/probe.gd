@@ -176,7 +176,7 @@ func run_case() -> void:
 		"ignore-cache": await nested_case(ResourceLoader.CACHE_MODE_IGNORE_DEEP)
 		"dynamic": await dynamic_case()
 		"worker": worker_case()
-		"joined": joined_case()
+		"joined": await joined_case()
 		"early": early_case()
 		"many": await many_case()
 		"default-cycle": await default_cycle_case()
@@ -316,10 +316,16 @@ func joined_case() -> void:
 	make_getter()
 	var scene: PackedScene = getter.call("load_now", NESTED, ResourceLoader.CACHE_MODE_REUSE)
 	var statistics := thread_statistics()
-	# The main thread's load may also take the path over before the loader thread starts it, making no placeholder.
-	check("load of a path loading in the background waits for it and walks it", statistics.placeholders_waiting == 0 and statistics.set_up_on_use == 0 and statistics.set_up_by_load == statistics.placeholders_made, "made %d, waiting %d, by load %d" % [statistics.placeholders_made, statistics.placeholders_waiting, statistics.set_up_by_load])
+	# The main thread's load may also take the path over before the loader thread starts it, making no placeholder. On
+	# a busy machine the race can also make a placeholder whose object is freed before set-up: every placeholder ends
+	# set up by the walk or freed, none waits, none is set up at first use.
+	check("load of a path loading in the background waits for it and walks it", statistics.placeholders_waiting == 0 and statistics.set_up_on_use == 0 and statistics.set_up_failed == 0 and statistics.set_up_by_load + statistics.freed_before_set_up == statistics.placeholders_made, "made %d, waiting %d, by load %d, freed before set-up %d, on use %d, failed %d" % [statistics.placeholders_made, statistics.placeholders_waiting, statistics.set_up_by_load, statistics.freed_before_set_up, statistics.set_up_on_use, statistics.set_up_failed])
 	check("joined: the scene", scene is PackedScene)
 	ResourceLoader.load_threaded_get(NESTED)
+	# Godot 4.7.2 (and 4.8-rc1) can crash on a worker thread when the process quits right after a load the main thread
+	# joined; a few frames first let the loader finish.
+	for frame in 3:
+		await get_tree().process_frame
 
 
 func early_case() -> void:
@@ -409,7 +415,7 @@ func stress_case() -> void:
 		for path in paths:
 			check("round %d: %s loaded" % [round, path], take(path) != null)
 	var statistics := thread_statistics()
-	check("the counters agree", statistics.placeholders_made >= statistics.set_up_by_load + statistics.set_up_on_use, JSON.stringify(statistics))
+	check("the counters agree", statistics.placeholders_made == statistics.placeholders_waiting + statistics.set_up_by_load + statistics.set_up_on_use + statistics.freed_before_set_up + statistics.set_up_failed, JSON.stringify(statistics))
 
 
 func call_describe(made: Resource) -> void:

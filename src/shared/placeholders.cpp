@@ -99,6 +99,7 @@ bool set_up_placeholder(PlaceholderState& state, const SetUpActions& actions, Pl
 				now = state.state;
 			}
 			count(thread_counters.placeholders_waiting, -1);
+			if (!made) count(thread_counters.set_up_failed);
 			constructed = made;
 		}
 		if (plan.apply.empty() && !plan.construct) break;
@@ -130,7 +131,9 @@ void placeholder_made(PlaceholderState& state) {
 }
 
 void placeholder_freed(const PlaceholderState& state) {
-	if (state.state == InstanceState::placeholder) count(thread_counters.placeholders_waiting, -1);
+	if (state.state != InstanceState::placeholder) return;
+	count(thread_counters.placeholders_waiting, -1);
+	count(thread_counters.freed_before_set_up);
 }
 
 namespace {
@@ -307,6 +310,8 @@ Dictionary thread_statistics() {
 		{"placeholders_waiting", &thread_counters.placeholders_waiting},
 		{"set_up_on_use", &thread_counters.set_up_on_use},
 		{"set_up_by_load", &thread_counters.set_up_by_load},
+		{"freed_before_set_up", &thread_counters.freed_before_set_up},
+		{"set_up_failed", &thread_counters.set_up_failed},
 		{"set_up_usec", &thread_counters.set_up_usec},
 		{"set_up_max_usec", &thread_counters.set_up_max_usec},
 		{"walks", &thread_counters.walks},
