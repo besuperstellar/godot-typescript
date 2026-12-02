@@ -21,7 +21,7 @@ runs:
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
 
     - id: cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: |
           ${{ steps.where.outputs.dir }}/${{ inputs.name }}
@@ -35,7 +35,7 @@ runs:
       run: python3 tools/fetch_export_templates.py version.txt "$TEMPLATE"
 
     - if: success() && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: |
           ${{ steps.where.outputs.dir }}/${{ inputs.name }}

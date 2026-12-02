@@ -31,9 +31,9 @@ jobs:
       CC: gcc-12
       CXX: g++-12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -48,7 +48,7 @@ jobs:
           [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
@@ -73,7 +73,7 @@ jobs:
       - name: The tests
         run: make test GODOT="$GODOT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: typescript-linux-x64
           path: staged/
@@ -85,9 +85,9 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -110,7 +110,7 @@ jobs:
             exit 1
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: typescript-macos-arm64
           path: staged/
@@ -122,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: The NDK
         run: |
@@ -131,7 +131,7 @@ jobs:
           "$sdkmanager" "ndk;27.1.12297006" >/dev/null
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -146,7 +146,7 @@ jobs:
           [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
@@ -154,7 +154,7 @@ jobs:
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=android
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: typescript-android-arm64
           path: staged/
@@ -166,9 +166,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -183,7 +183,7 @@ jobs:
           [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
@@ -192,7 +192,7 @@ jobs:
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=web
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: typescript-web-wasm32
           path: staged/
@@ -209,10 +209,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # One folder per artifact, artifacts/<name>/, each a job's addon folder.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: typescript-*
           path: artifacts
@@ -221,7 +221,7 @@ jobs:
         run: python3 tools/release.py dist artifacts/* && cat dist/SHA256SUMS
 
       # Not typescript-*: a re-run of this job downloads that pattern into artifacts/.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: dist/

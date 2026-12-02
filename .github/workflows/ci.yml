@@ -49,9 +49,9 @@ jobs:
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -72,12 +72,12 @@ jobs:
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
       - id: libnode-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-linux-x64-${{ github.sha }}
@@ -92,13 +92,13 @@ jobs:
       # Saved before the tests (success() and not always(): a cancelled job's partial save would win the next
       # restore), so a failing suite still leaves warm caches.
       - if: success() && steps.libnode-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
       - if: success()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-linux-x64-${{ github.sha }}
@@ -137,7 +137,7 @@ jobs:
         run: xvfb-run -a make test-export PLATFORMS=linux GODOT="$GODOT"
 
       - if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: export-linux
           path: build/test-results/linux/
@@ -152,9 +152,9 @@ jobs:
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -174,12 +174,12 @@ jobs:
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
       - id: libnode-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
@@ -192,13 +192,13 @@ jobs:
           ccache -s
 
       - if: success() && steps.libnode-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
       - if: success()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
@@ -215,7 +215,7 @@ jobs:
         run: make test-export PLATFORMS=macos GODOT="$GODOT"
 
       - if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: export-macos
           path: build/test-results/macos/
@@ -233,9 +233,9 @@ jobs:
       CMAKE_C_COMPILER_LAUNCHER: ccache
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
@@ -255,13 +255,13 @@ jobs:
           [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
       # linux-x64 saves the Linux objects; this job saves its own key, which holds the side module's as well.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-web-wasm32-${{ github.sha }}
@@ -270,7 +270,7 @@ jobs:
             typescript-ccache-linux-x64-
 
       - id: emsdk-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/emsdk
           key: typescript-emsdk-4.0.20
@@ -300,19 +300,19 @@ jobs:
           ccache -s
 
       - if: success()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-web-wasm32-${{ github.sha }}
 
       - if: success() && steps.emsdk-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/godot-typescript/emsdk
           key: typescript-emsdk-4.0.20
 
       - if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: export-web
           path: build/test-results/web/
@@ -331,16 +331,16 @@ jobs:
       # The NDK is installed fresh each run, so ccache's default mtime check would never hit.
       CCACHE_COMPILERCHECK: content
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: package-lock.json
 
       # setup-java sets JAVA_HOME.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -367,12 +367,12 @@ jobs:
           [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-android-arm64-${{ github.sha }}
@@ -409,12 +409,12 @@ jobs:
           ccache -s
 
       - if: success()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-android-arm64-${{ github.sha }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: export-apk
           path: build/hello/android/hello.apk
@@ -426,19 +426,19 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: export-linux
           path: export-linux
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: export-macos
           path: export-macos
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: export-web
           path: export-web
