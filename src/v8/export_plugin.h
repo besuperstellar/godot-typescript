@@ -1,0 +1,68 @@
+#pragma once
+
+#include <godot_cpp/classes/editor_export_platform.hpp>
+#include <godot_cpp/classes/editor_export_plugin.hpp>
+#include <godot_cpp/classes/editor_plugin.hpp>
+
+namespace godot {
+
+// Strips each .ts with the editor's own type stripper as it is exported, adding the JavaScript under the .ts's own
+// path, so the export's paths, stacks and imports are the source's. Skips .d.ts and tsconfig.json. Ships the
+// declarations file, completed first and marked stripped_at_export; a module that threw and is not listed in
+// typescript/modules/expected_to_fail fails the export, as a strip error does. On a web export that packs a script or
+// the extension it also writes the page's part beside index.html (web_export.h), or refuses the export; there the
+// pck's .ts are empty, since the page runs each script from scripts/.
+class TypeScriptExportPlugin : public EditorExportPlugin {
+	GDCLASS(TypeScriptExportPlugin, EditorExportPlugin)
+
+	String export_path;                      // _export_begin's path: what a failed export removes
+	String pack_beside_path;                 // <name>.pck beside export_path when the platform writes one, or empty
+	PackedStringArray failures;              // one "<path>:<line>:<column>: <message>" per refused .ts
+	bool command_line_export_failed = false; // read by TypeScriptEditorPlugin when the editor exits
+	int64_t stripped_count = 0;
+	int64_t stripped_usec = 0;
+	bool web = false; // the export's features include "web"
+	void fail(const String& failure);
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	String _get_name() const override; // "TypeScript"
+	bool _supports_platform(const Ref<EditorExportPlatform>& platform) const override; // every platform
+	void _export_begin(const PackedStringArray& features, bool is_debug, const String& path, uint32_t flags) override;
+	void _export_file(const String& path, const String& type, const PackedStringArray& features) override;
+	void _export_end() override;
+	bool failed_on_command_line() const;
+};
+
+// Registers the export plugin while the editor runs, and gives a failed command-line export its exit status. Run as
+// `godot --headless --editor --path <project> -- --write-declarations`, it is the headless declarations writer: after
+// the editor's first file-system scan it completes and writes the declarations file, then quits, with status 1 when
+// a module not listed in typescript/modules/expected_to_fail threw.
+class TypeScriptEditorPlugin : public EditorPlugin {
+	GDCLASS(TypeScriptEditorPlugin, EditorPlugin)
+	Ref<TypeScriptExportPlugin> export_plugin;
+	bool declarations_write_failed = false; // read by _exit_tree, as failed_on_command_line() is
+
+	void write_declarations_and_quit();
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	void _enter_tree() override; // add_export_plugin
+	void _exit_tree() override;  // remove_export_plugin; get_tree()->quit(1) when an export or the writer failed
+};
+
+// The pure decisions, kept apart from the plugin as inspector_request.{h,cpp} is from the inspector.
+enum class TsExportAction { Skip, Strip, Keep };
+// Skip: a .d.ts or a tsconfig.json; Strip: a .ts; Keep: anything else.
+TsExportAction ts_export_action(const String& path);
+struct FailedExportSteps {
+	String message;         // "TypeScript: the export failed: <n> files" and each failure, one per line
+	bool exit_with_failure; // a command-line export: Godot would exit 0
+};
+FailedExportSteps failed_export_steps(const PackedStringArray& failures, bool is_command_line);
+
+}

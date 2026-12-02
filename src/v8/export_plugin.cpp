@@ -1,0 +1,168 @@
+#include "export_plugin.h"
+
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/editor_file_system.hpp>
+#include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/json.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include "declarations.h"
+#include "declarations_writer.h"
+#include "runtime.h"
+
+namespace godot {
+
+namespace {
+
+bool is_command_line_export() {
+	for (const String& argument : OS::get_singleton()->get_cmdline_args())
+		if (argument == "--export-release" || argument == "--export-debug" || argument == "--export-pack" || argument == "--export-patch") return true;
+	return false;
+}
+
+void remove_recursively(const String& path) {
+	if (!DirAccess::dir_exists_absolute(path)) {
+		if (FileAccess::file_exists(path)) DirAccess::remove_absolute(path);
+		return;
+	}
+	Ref<DirAccess> directory = DirAccess::open(path);
+	if (directory.is_null()) return;
+	directory->set_include_hidden(true);
+	for (const String& name : directory->get_files()) DirAccess::remove_absolute(path.path_join(name));
+	// get_directories lists a link to a folder (a framework's Versions/Current) too: remove the link, never what it
+	// points to.
+	for (const String& name : directory->get_directories()) {
+		if (directory->is_link(path.path_join(name))) DirAccess::remove_absolute(path.path_join(name));
+		else remove_recursively(path.path_join(name));
+	}
+	DirAccess::remove_absolute(path);
+}
+
+}
+
+TsExportAction ts_export_action(const String& path) {
+	jsb::ScriptFileKind kind = jsb::script_file_kind(path);
+	if (kind == jsb::ScriptFileKind::TypeDeclaration || path.get_file() == "tsconfig.json") return TsExportAction::Skip;
+	if (kind == jsb::ScriptFileKind::TypeScript) return TsExportAction::Strip;
+	return TsExportAction::Keep;
+}
+
+FailedExportSteps failed_export_steps(const PackedStringArray& failures, bool is_command_line) {
+	FailedExportSteps steps;
+	steps.message = String("TypeScript: the export failed: ") + String::num_int64(failures.size()) + (failures.size() == 1 ? " file" : " files");
+	for (const String& failure : failures) steps.message += String("\n") + failure;
+	steps.exit_with_failure = is_command_line && !failures.is_empty();
+	return steps;
+}
+
+String TypeScriptExportPlugin::_get_name() const { return "TypeScript"; }
+
+bool TypeScriptExportPlugin::_supports_platform(const Ref<EditorExportPlatform>&) const { return true; }
+
+void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bool, const String& path, uint32_t) {
+	export_path = path;
+	web = features.has("web");
+	ProjectSettings* settings = ProjectSettings::get_singleton();
+	// Linux, Windows (unless the pack is embedded) and the web write <name>.pck beside the file at the export path; a
+	// .pck or a .zip at that path is the whole export.
+	Ref<EditorExportPlatform> platform = get_export_platform();
+	bool pack_beside = platform.is_valid() && (platform->is_class("EditorExportPlatformWeb") || (platform->is_class("EditorExportPlatformPC") && !bool(get_option("binary_format/embed_pck"))));
+	String extension = path.get_extension().to_lower();
+	pack_beside_path = pack_beside && extension != "pck" && extension != "zip" ? path.get_basename() + ".pck" : String();
+	failures.clear();
+	stripped_count = 0;
+	stripped_usec = 0;
+	// The declarations file, completed as the headless writer completes it, ships in every export: files added in
+	// _export_end come too late. .godot/ is not exported otherwise. Its stripped_at_export mark says every .ts in the
+	// pack holds the JavaScript this export strips it to.
+	DeclarationsCompletion completion = complete_declarations();
+	for (const String& failure : completion.failures) {
+		failures.push_back(failure);
+		UtilityFunctions::push_error("TypeScript: ", failure);
+		if (platform.is_valid()) platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, "TypeScript", failure);
+	}
+	add_file(DECLARATIONS_FILE, declarations_file_text(true).to_utf8_buffer(), false);
+}
+
+void TypeScriptExportPlugin::fail(const String& failure) {
+	failures.push_back(failure);
+	UtilityFunctions::push_error(failure.begins_with("typescript web export: ") ? failure : String("TypeScript: ") + failure);
+	Ref<EditorExportPlatform> platform = get_export_platform();
+	if (platform.is_valid()) platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, "TypeScript", failure);
+}
+
+void TypeScriptExportPlugin::_export_file(const String& path, const String&, const PackedStringArray&) {
+	TsExportAction action = ts_export_action(path);
+	if (action == TsExportAction::Keep) return;
+	skip(); // a .ts, a .d.ts or a tsconfig.json: no TypeScript source reaches an export
+	if (action == TsExportAction::Skip) return;
+	uint64_t started = Time::get_singleton()->get_ticks_usec();
+	String failure;
+	String stripped;
+	jsb::Runtime* runtime = jsb::Runtime::get();
+	if (runtime == nullptr)
+		failure = path + String(": the JavaScript runtime has shut down");
+	else if (runtime->strip_types(FileAccess::get_file_as_string(path), path, stripped, failure)) {
+		PackedByteArray javascript = stripped.to_utf8_buffer();
+		add_file(path, web ? PackedByteArray() : javascript, false);
+		stripped_count += 1;
+		stripped_usec += static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
+		return;
+	}
+	fail(failure);
+}
+
+// Runs after Godot has written the export (a .pck in place, a .zip or .apk moved there from a temporary file, an
+// executable or web page with its .pck beside it), so what is at export_path and pack_beside_path is this export's.
+void TypeScriptExportPlugin::_export_end() {
+	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1), " ms");
+	if (failures.is_empty()) return;
+	FailedExportSteps steps = failed_export_steps(failures, is_command_line_export());
+	UtilityFunctions::push_error(steps.message);
+	if (!export_path.is_empty()) remove_recursively(export_path);
+	if (!pack_beside_path.is_empty()) remove_recursively(pack_beside_path);
+	if (steps.exit_with_failure) command_line_export_failed = true;
+}
+
+bool TypeScriptExportPlugin::failed_on_command_line() const { return command_line_export_failed; }
+
+void TypeScriptEditorPlugin::_enter_tree() {
+	export_plugin.instantiate();
+	add_export_plugin(export_plugin);
+	if (!OS::get_singleton()->get_cmdline_user_args().has("--write-declarations")) return;
+	// The plugin enters while the first scan runs, and imports finish within it: its end is the first sources_changed.
+	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
+	Callable write = callable_mp(this, &TypeScriptEditorPlugin::write_declarations_and_quit);
+	if (file_system->is_scanning()) file_system->connect("sources_changed", write.unbind(1), Object::CONNECT_ONE_SHOT | Object::CONNECT_DEFERRED);
+	else write.call_deferred();
+}
+
+void TypeScriptEditorPlugin::write_declarations_and_quit() {
+	DeclarationsCompletion completion = complete_declarations();
+	String text = declarations_file_text(false);
+	if (!write_declarations_file(text)) completion.failures.push_back(String("could not write ") + DECLARATIONS_FILE);
+	Ref<JSON> json;
+	json.instantiate();
+	int64_t scripts = json->parse(text) == OK ? Dictionary(Dictionary(json->get_data()).get("scripts", Dictionary())).size() : 0;
+	UtilityFunctions::print("TypeScript: declarations of ", scripts, " scripts (", completion.modules.size(), " modules) written");
+	for (const String& failure : completion.failures) UtilityFunctions::push_error("TypeScript: ", failure);
+	declarations_write_failed = !completion.failures.is_empty();
+	get_tree()->quit(declarations_write_failed ? 1 : 0);
+}
+
+void TypeScriptEditorPlugin::_exit_tree() {
+	remove_export_plugin(export_plugin);
+	// A command-line export exits 0 whatever its plugins report. SceneTree::quit only sets the exit code, the last
+	// call wins, and an editor plugin leaves the tree in SceneTree::finalize, after the editor's own quit(0) and
+	// before Godot reads the code, so this status is the process's and Godot's shutdown still runs.
+	bool failed = declarations_write_failed || (export_plugin.is_valid() && export_plugin->failed_on_command_line());
+	if (failed && get_tree() != nullptr) get_tree()->quit(1);
+	export_plugin.unref();
+}
+
+}
