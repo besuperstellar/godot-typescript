@@ -111,6 +111,7 @@ install(FILES "$<TARGET_FILE:typescript>" DESTINATION bin COMPONENT ${TARGET_PLA
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/empty.gdignore" CONTENT "")
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
+  install(FILES addon/checks/godot_export.py addon/checks/apk_typescript.py DESTINATION checks COMPONENT common)
   install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
