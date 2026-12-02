@@ -114,6 +114,10 @@ void frame() {
 	Runtime::frame();
 }
 
+void finish() {
+	Runtime::finish();
+}
+
 void shut_down() {
 	Runtime::shut_down();
 }

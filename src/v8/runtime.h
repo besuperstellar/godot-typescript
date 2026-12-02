@@ -66,6 +66,9 @@ public:
 	static inline Runtime* running = nullptr;
 	static void shut_down();
 	static void frame();
+	// The last checkpoint, at quit (TypeScriptLanguage::_finish, after the scene tree is deleted), so callbacks
+	// queued while the tree finalized still run.
+	static void finish();
 	// The runtime on the main thread, the only one JavaScript runs on (src/shared/threads.h); off it, null, with an error.
 	static Runtime* on_owning_thread();
 

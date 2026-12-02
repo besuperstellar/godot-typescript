@@ -311,6 +311,14 @@ void Runtime::frame() {
 	runtime->report_unhandled_rejections();
 }
 
+void Runtime::finish() {
+	Runtime* runtime = existing();
+	if (runtime == nullptr) return;
+	v8::HandleScope scope(runtime->isolate);
+	runtime->isolate->PerformMicrotaskCheckpoint();
+	runtime->report_unhandled_rejections();
+}
+
 void Runtime::report_unhandled_rejections() {
 	if (unhandled_rejections.empty()) return;
 	auto pending = std::move(unhandled_rejections);
@@ -368,6 +376,9 @@ Runtime::Runtime() {
 	v8::Isolate::CreateParams params;
 	params.array_buffer_allocator = allocator;
 	isolate = v8::Isolate::New(params);
+	// Promise callbacks run once per frame, at frame()'s checkpoint, as the browser runs them once its frame's task
+	// returns; V8's default would run them after every call from the engine into JavaScript.
+	isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
 	isolate->Enter();
 	instance = this;
 	running = this;

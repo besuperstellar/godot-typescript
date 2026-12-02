@@ -40,6 +40,7 @@ inline bool started() {
 	return running;
 }
 void frame();
+void finish();
 void shut_down();
 
 // Scripts. load_class: natively compile and evaluate the script's module (stripping a .ts); on the page, find the

@@ -927,6 +927,7 @@ TypeScriptLanguage::~TypeScriptLanguage() {
 String TypeScriptLanguage::_get_name() const { return "TypeScript"; }
 void TypeScriptLanguage::_init() {}
 String TypeScriptLanguage::_get_type() const { return "TypeScript"; }
+void TypeScriptLanguage::_finish() { jsb::script_engine::finish(); }
 
 PackedStringArray TypeScriptLanguage::_get_reserved_words() const {
 	PackedStringArray words;

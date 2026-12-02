@@ -36,6 +36,7 @@ public:
 	String _get_name() const override;
 	void _init() override;
 	String _get_type() const override;
+	void _finish() override;
 	PackedStringArray _get_reserved_words() const override;
 	bool _is_control_flow_keyword(const String& keyword) const override;
 	PackedStringArray _get_comment_delimiters() const override;
