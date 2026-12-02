@@ -1,0 +1,43 @@
+name: Install a Godot export template
+description: >
+  One of Godot's export templates, with version.txt, where the Godot that GODOT names looks for it: restored from a
+  cache, else read out of the release's templates archive by range requests (tools/fetch_export_templates.py),
+  seconds instead of the 1.28 GB archive. The fetch and the folder take their version from `$GODOT --version`, the
+  cache key from GODOT_VERSION (the job's environment, which .github/actions/godot-editor installs). Needs GODOT set
+  and the repo checked out.
+
+inputs:
+  name:
+    description: the template's file name in the archive's templates/ folder (macos.zip, linux_release.x86_64, …)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: where
+      shell: bash
+      run: |
+        dir="$(python3 -c 'import sys; sys.path.insert(0, "tools"); import fetch_export_templates; print(fetch_export_templates.templates_dir())')"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+    - id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ steps.where.outputs.dir }}/${{ inputs.name }}
+          ${{ steps.where.outputs.dir }}/version.txt
+        key: godot-${{ env.GODOT_VERSION }}-template-${{ inputs.name }}
+
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TEMPLATE: ${{ inputs.name }}
+      run: python3 tools/fetch_export_templates.py version.txt "$TEMPLATE"
+
+    - if: success() && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ steps.where.outputs.dir }}/${{ inputs.name }}
+          ${{ steps.where.outputs.dir }}/version.txt
+        key: godot-${{ env.GODOT_VERSION }}-template-${{ inputs.name }}

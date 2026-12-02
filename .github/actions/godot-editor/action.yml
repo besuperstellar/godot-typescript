@@ -1,0 +1,46 @@
+name: Install the Godot editor
+description: >
+  The Godot editor (GODOT_VERSION, from the job's environment) for a Linux x86_64 or macOS runner, restored from a
+  cache and saved right after a download. The editor binary only: no export templates (1.2 GB). Sets GODOT for the
+  steps after it.
+
+inputs:
+  os:
+    description: linux or macos (the runner's)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/godot-editor
+        key: godot-${{ env.GODOT_VERSION }}-${{ inputs.os }}-editor
+
+    - name: Install Godot
+      shell: bash
+      env:
+        EDITOR_OS: ${{ inputs.os }}
+      run: |
+        [ -n "$GODOT_VERSION" ] || { echo "set GODOT_VERSION in the workflow's env"; exit 1; }
+        case "$EDITOR_OS" in
+          linux) zip="Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+                 bin="$HOME/godot-editor/Godot_v${GODOT_VERSION}-stable_linux.x86_64" ;;
+          macos) zip="Godot_v${GODOT_VERSION}-stable_macos.universal.zip"
+                 bin="$HOME/godot-editor/Godot.app/Contents/MacOS/Godot" ;;
+          *) echo "os must be linux or macos, not '$EDITOR_OS'"; exit 1 ;;
+        esac
+        if [ ! -x "$bin" ]; then
+          mkdir -p "$HOME/godot-editor"
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/$zip"
+          unzip -q -o /tmp/godot.zip -d "$HOME/godot-editor"
+        fi
+        "$bin" --headless --version
+        echo "GODOT=$bin" >> "$GITHUB_ENV"
+
+    - if: success() && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/godot-editor
+        key: godot-${{ env.GODOT_VERSION }}-${{ inputs.os }}-editor

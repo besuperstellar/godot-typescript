@@ -1,0 +1,437 @@
+# Every pull request and push to main. Every job that exports builds what its own editor loads (an export by an editor
+# without its platform's library drops every script) from the change's sources, with ccache.
+#
+# - linux-x64: builds the Linux library, runs make test (the unit tests, the suite, the hello game headless) and
+#   make test-debugger, then exports the test project and the hello game for Linux and runs them, the hello game drawn
+#   by Mesa's llvmpipe under Xvfb (make test-export PLATFORMS=linux).
+# - export-macos: the same exports and runs on macOS arm64, the hello game in the runner's desktop session.
+# - export-web: the web exports (single-threaded, the extension's side module) in headless Chrome, which draws WebGL 2
+#   with SwiftShader.
+# - apk: the hello game's APK exported and checked by its addon's checks/apk_typescript.py with no device
+#   (make test-export PLATFORMS=android).
+#   No GitHub-hosted runner runs an arm64 Android, so the suite on Android stays a device run.
+# - compare-exports: the hello game's screenshots from Linux, macOS and the web, equal within 2 of 255
+#   (test/export/compare_exports.py on each job's build/test-results/<platform>/). Each target's run already checks
+#   its events and its pixels.
+# Templates come one at a time from Godot's release archive by range requests (.github/actions/godot-template).
+#
+# Linux builds on Ubuntu 22.04 with g++ 12. The library then needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
+# Fedora 36); built on 24.04 it would need 2.38. Ubuntu 22.04's default g++ 11.4 fails on src/runtime.h
+# ("'std::pair<_T1, _T2>::second' has incomplete type"). The job fails when its library needs a glibc newer than
+# 2.35, so a runner image change cannot raise that floor unseen. ccache and the libnode zip (V8, 316 MB) are
+# cached: a cold build takes 8 to 18 minutes, a warm one under a minute.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GODOT_VERSION: 4.7.2
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      CC: gcc-12
+      CXX: g++-12
+      # CMake reads the launchers on a build folder's first configure, and CI's is always new.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: ccache and ninja
+        run: |
+          sudo apt-get install -y -q ccache || (sudo apt-get update -q && sudo apt-get install -y -q ccache)
+          which ninja || sudo apt-get install -y -q ninja-build
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      # The libnode zip is named by its SHA-256, which CMakeLists.txt pins.
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - id: libnode-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-linux-x64-${{ github.sha }}
+          restore-keys: typescript-ccache-linux-x64-
+
+      - name: Build
+        run: |
+          ccache -z
+          make
+          ccache -s
+
+      # Saved before the tests (success() and not always(): a cancelled job's partial save would win the next
+      # restore), so a failing suite still leaves warm caches.
+      - if: success() && steps.libnode-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-linux-x64-${{ github.sha }}
+
+      - name: What was built
+        run: |
+          lib=build/addon/bin/libtypescript.linux.x64.so
+          ls -la "$lib"
+          objdump -p "$lib" | grep NEEDED
+          echo "the newest glibc versions it needs:"
+          objdump -T "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -3
+          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
+            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
+            exit 1
+          fi
+
+      - uses: ./.github/actions/godot-editor
+        with:
+          os: linux
+
+      - name: The tests
+        run: make test GODOT="$GODOT"
+
+      - name: The debugger test
+        run: make test-debugger GODOT="$GODOT"
+
+      # Mesa's llvmpipe draws the Compatibility renderer's OpenGL with no GPU, under Xvfb.
+      - name: Xvfb and Mesa
+        run: sudo apt-get install -y -q xvfb libgl1-mesa-dri || (sudo apt-get update -q && sudo apt-get install -y -q xvfb libgl1-mesa-dri)
+
+      - uses: ./.github/actions/godot-template
+        with:
+          name: linux_release.x86_64
+
+      - name: The Linux exports
+        run: xvfb-run -a make test-export PLATFORMS=linux GODOT="$GODOT"
+
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-linux
+          path: build/test-results/linux/
+          retention-days: 7
+
+  # The exports for macOS arm64; the hello game opens its window in the runner's desktop session. A macOS minute costs
+  # about ten Linux minutes, and the repository being public makes them free.
+  export-macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: ninja and ccache
+        run: |
+          brew install ninja ccache
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      # A copy of linux-x64's "The libnode zip's key": change both.
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - id: libnode-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-macos-arm64-${{ github.sha }}
+          restore-keys: typescript-ccache-macos-arm64-
+
+      - name: Build
+        run: |
+          ccache -z
+          make
+          ccache -s
+
+      - if: success() && steps.libnode-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-macos-arm64-${{ github.sha }}
+
+      - uses: ./.github/actions/godot-editor
+        with:
+          os: macos
+
+      - uses: ./.github/actions/godot-template
+        with:
+          name: macos.zip
+
+      - name: The macOS exports
+        run: make test-export PLATFORMS=macos GODOT="$GODOT"
+
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-macos
+          path: build/test-results/macos/
+          retention-days: 7
+
+  # The web exports run in headless Chrome: the Linux library its editor loads and the side module are built here,
+  # installing Emscripten on a cold cache.
+  export-web:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CC: gcc-12
+      CXX: g++-12
+      # The web preset's build honours the launchers too: godot-cpp is most of the side module's build.
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: ccache and ninja
+        run: |
+          sudo apt-get install -y -q ccache || (sudo apt-get update -q && sudo apt-get install -y -q ccache)
+          which ninja || sudo apt-get install -y -q ninja-build
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      # A copy of linux-x64's "The libnode zip's key": change both.
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      # linux-x64 saves the Linux objects; this job saves its own key, which holds the side module's as well.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-web-wasm32-${{ github.sha }}
+          restore-keys: |
+            typescript-ccache-web-wasm32-
+            typescript-ccache-linux-x64-
+
+      - id: emsdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/emsdk
+          key: typescript-emsdk-4.0.20
+
+      - uses: ./.github/actions/godot-editor
+        with:
+          os: linux
+
+      - uses: ./.github/actions/godot-template
+        with:
+          name: web_dlink_nothreads_release.zip
+
+      - name: The web exports
+        run: |
+          ccache -z
+          CHROME="$(command -v google-chrome)" make test-export PLATFORMS=web GODOT="$GODOT"
+          ccache -s
+
+      - if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-web-wasm32-${{ github.sha }}
+
+      - if: success() && steps.emsdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/godot-typescript/emsdk
+          key: typescript-emsdk-4.0.20
+
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-web
+          path: build/test-results/web/
+          retention-days: 7
+
+  # The hello game's APK, exported by the Linux editor and checked (make test-export PLATFORMS=android), with no
+  # device. Uploaded for anyone to install by hand.
+  apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      CC: gcc-12
+      CXX: g++-12
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      # The NDK is installed fresh each run, so ccache's default mtime check would never hit.
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # setup-java sets JAVA_HOME.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The NDK for the library, build-tools for Godot's signing.
+      - name: The NDK and build-tools
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "ndk;27.1.12297006" "build-tools;36.0.0" >/dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.1.12297006" >> "$GITHUB_ENV"
+
+      - name: ccache and ninja
+        run: |
+          sudo apt-get install -y -q ccache || (sudo apt-get update -q && sudo apt-get install -y -q ccache)
+          which ninja || sudo apt-get install -y -q ninja-build
+          echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+
+      # A copy of linux-x64's "The libnode zip's key": change both.
+      - id: libnode
+        name: The libnode zip's key
+        run: |
+          sha256="$(sed -n 's/^set(V8_LIBNODE_SHA256 "\([0-9a-f]*\)")$/\1/p' CMakeLists.txt)"
+          [ -n "$sha256" ] || { echo "no V8_LIBNODE_SHA256 in CMakeLists.txt"; exit 1; }
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/godot-typescript/libnode
+          key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-android-arm64-${{ github.sha }}
+          restore-keys: |
+            typescript-ccache-android-arm64-
+            typescript-ccache-linux-x64-
+
+      - uses: ./.github/actions/godot-editor
+        with:
+          os: linux
+
+      - uses: ./.github/actions/godot-template
+        with:
+          name: android_debug.apk
+
+      # Godot reads its debug keystore from these variables.
+      - name: A throwaway debug keystore
+        run: |
+          set -euo pipefail
+          debug="$RUNNER_TEMP/debug.keystore"
+          keytool -genkeypair -keystore "$debug" -storepass android -keypass android -alias androiddebugkey \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1
+          {
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$debug"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+
+      # The exporting editor's library (and the files every platform shares), the Android one, then the APK.
+      - name: The APK, built, exported and checked
+        run: |
+          ccache -z
+          make test-export PLATFORMS=android GODOT="$GODOT"
+          ccache -s
+
+      - if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: typescript-ccache-android-arm64-${{ github.sha }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: export-apk
+          path: build/hello/android/hello.apk
+          retention-days: 3
+          if-no-files-found: error
+
+  compare-exports:
+    needs: [linux-x64, export-macos, export-web]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-linux
+          path: export-linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-macos
+          path: export-macos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-web
+          path: export-web
+
+      - name: The screenshots, target against target
+        run: python3 test/export/compare_exports.py export-linux export-macos export-web
