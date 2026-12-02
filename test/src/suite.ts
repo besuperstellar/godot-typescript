@@ -3,6 +3,7 @@ import {
 	AStar2D,
 	Basis,
 	Button,
+	type Callable,
 	CanvasItem,
 	CheckBox,
 	ClassDB,
@@ -33,6 +34,7 @@ import {
 	OK,
 	OS,
 	PackedScene,
+	Performance,
 	ProgressBar,
 	Quaternion,
 	RandomNumberGenerator,
@@ -45,6 +47,8 @@ import {
 	RichTextLabel,
 	SceneTree,
 	script,
+	Signal,
+	SceneTreeTimer,
 	type Script,
 	Time,
 	Timer,
@@ -73,6 +77,7 @@ import {
 	lerp,
 	sin,
 	str,
+	to_signal,
 	typeof_,
 	type Variant,
 } from 'godot';
@@ -240,6 +245,17 @@ const COLLECTED_OBJECT_CHECKS = [
 	'a RefCounted wrapped again outlives its queued release',
 	'a RefCounted wrapped again is freed once its new wrapper is collected',
 ];
+const TIMER_LIFETIME_CHECKS = [
+	'awaiting SceneTreeTimers with to_signal in a loop frees every timer',
+	'awaiting with to_signal leaves no Callable behind',
+	'a closure connected to its own timer keeps the fired timer alive',
+	'each kept timer holds its Callable',
+	'disconnecting the closures frees the timers they kept',
+	'a capturing closure connected one-shot or disconnected in its handler frees its timer',
+	'a pending to_signal does not keep a source nothing else holds',
+	'an abandoned await keeps its continuation while the source lives',
+	'freeing the source drops an abandoned await without resuming it',
+];
 
 export default class Suite extends Node {
 	override _ready(): void {
@@ -257,6 +273,7 @@ export default class Suite extends Node {
 			this.containers();
 			this.packedArrays();
 			this.callablesAndSignals();
+			this.signalProperties();
 			this.lifetime();
 			this.scriptClasses();
 			this.staticsSingletonsEnumsUtilities();
@@ -279,6 +296,8 @@ export default class Suite extends Node {
 			await this.frameOrder(tree);
 			await this.asynchronous(tree);
 			await this.collectedObjects(tree);
+			await this.signalLifetimes();
+			await this.timerLifetimes(tree);
 			await moduleTests();
 			await typeStrippingTests();
 			unicodeTests();
@@ -480,6 +499,51 @@ export default class Suite extends Node {
 		const connections = node.get_signal_connection_list('ping');
 		check('connections are visible to the engine', connections.length === 1);
 		node.free();
+	}
+
+	signalProperties(): void {
+		const parent = new Node();
+		const child = new Node();
+		const entered: Node[] = [];
+		const onEntered = (node: Node): void => {
+			entered.push(node);
+		};
+		check('a signal property is a Signal for its object and name', parent.child_entered_tree instanceof Signal && parent.child_entered_tree.object === parent && parent.child_entered_tree.name === 'child_entered_tree');
+		equal('connect through a signal property', parent.child_entered_tree.connect(onEntered), OK);
+		check('is_connected through a signal property', parent.child_entered_tree.is_connected(onEntered));
+		this.add_child(parent);
+		parent.add_child(child);
+		check('an engine signal reaches a handler connected through its property, with its argument', entered.length === 1 && entered[0] === child);
+		parent.child_entered_tree.disconnect(onEntered);
+		check('disconnect through a signal property', !parent.child_entered_tree.is_connected(onEntered) && !parent.child_entered_tree.has_connections());
+		const button = new Button();
+		let pressed = 0;
+		button.pressed.connect(() => {
+			pressed += 1;
+		});
+		button.pressed.emit();
+		equal('emit through a signal property', pressed, 1);
+		button.free();
+		parent.free();
+		const bunny = new Bunny();
+		let height = 0;
+		bunny.hopped.connect((value) => {
+			height = value;
+		});
+		bunny.hopped.emit(6);
+		equal('a declared signal field is a signal property', height, 6);
+		check('a script signal property names its signal', bunny.hopped.name === 'hopped' && bunny.hopped.get_connections().length === 1);
+		bunny.free();
+		const loud = new LoudBunny();
+		equal('LoudBunny\'s signal adds to Bunny\'s', scriptSignals(loud), ['hopped: height', 'landed: distance']);
+		let landed = 0;
+		loud.landed.connect((distance) => {
+			landed = distance;
+		});
+		loud.hopped.emit(2);
+		loud.landed.emit(4);
+		check('a subclass emits its base class\'s signals and its own', loud.has_signal('hopped') && landed === 4, `landed ${landed}`);
+		loud.free();
 	}
 
 	lifetime(): void {
@@ -1139,6 +1203,121 @@ export default class Suite extends Node {
 		check('a Label made with new measures its text with the theme font', label.get_minimum_size().y > 0);
 		check('a Button made with new measures its text with the theme font', button.get_minimum_size().x > 0);
 		for (const control of madeWithNew) control.free();
+	}
+
+	async signalLifetimes(): Promise<void> {
+		const pinged = new Node();
+		pinged.add_user_signal('pinged');
+		const waiting = to_signal(pinged, 'pinged');
+		check('to_signal connects once', pinged.get_signal_connection_list('pinged').length === 1);
+		pinged.emit_signal('pinged', 1, 'two');
+		equal('to_signal resolves with the signal arguments', await waiting, [1, 'two']);
+		check('to_signal disconnects when the signal comes', pinged.get_signal_connection_list('pinged').length === 0);
+		const pingedSignal = new Signal(pinged, 'pinged');
+		const pingedAgain = to_signal(pingedSignal);
+		pingedSignal.emit(3);
+		equal('to_signal takes a Signal', await pingedAgain, [3]);
+		announceExpectedError('to_signal on a missing signal');
+		const missing = await to_signal(pinged, 'missing').then(
+			() => 'resolved',
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		);
+		check('to_signal on a missing signal rejects', /could not connect to 'missing'/.test(missing), missing);
+		pinged.free();
+	}
+
+	async timerLifetimes(tree: SceneTree): Promise<void> {
+		if (!TypeScript.collect_garbage()) {
+			for (const name of TIMER_LIFETIME_CHECKS) skip(name, NO_FORCED_COLLECTION);
+			return;
+		}
+		const settled = async (): Promise<{ objects: number; callables: number }> => {
+			for (let pass = 0; pass < 3; pass++) {
+				TypeScript.collect_garbage();
+				await nextFrame(tree);
+			}
+			return { objects: Performance.get_monitor(Performance.OBJECT_COUNT), callables: TypeScript.runtime_statistics(false).function_callables };
+		};
+		const TIMERS = 200;
+		const start = await settled();
+		for (let at = 0; at < TIMERS; at++) {
+			const timer = tree.create_timer(0);
+			await to_signal(timer, 'timeout');
+		}
+		const awaited = await settled();
+		check('awaiting SceneTreeTimers with to_signal in a loop frees every timer', awaited.objects - start.objects < TIMERS / 10, `objects ${start.objects} -> ${awaited.objects}`);
+		equal('awaiting with to_signal leaves no Callable behind', awaited.callables, start.callables);
+
+		const leakedIds: bigint[] = [];
+		let leakedFired = 0;
+		for (let at = 0; at < TIMERS; at++) {
+			const timer = tree.create_timer(0);
+			timer.connect('timeout', () => {
+				if (timer.time_left <= 0) leakedFired += 1;
+			});
+			leakedIds.push(timer.get_instance_id());
+		}
+		await frames(tree, 2);
+		const leaked = await settled();
+		check('a closure connected to its own timer keeps the fired timer alive', leakedFired === TIMERS && leaked.objects - awaited.objects >= TIMERS && leakedIds.every((id) => is_instance_id_valid(id)), `fired ${leakedFired}, objects ${awaited.objects} -> ${leaked.objects}`);
+		equal('each kept timer holds its Callable', leaked.callables - awaited.callables, TIMERS);
+		(() => {
+			for (const id of leakedIds) {
+				const timer = instance_from_id(id);
+				if (!(timer instanceof SceneTreeTimer)) continue;
+				for (const connection of timer.get_signal_connection_list('timeout')) {
+					const callable = isRecord(connection) ? connection.callable : null;
+					if (typeof callable === 'function') timer.disconnect('timeout', callable as Callable);
+				}
+			}
+		})();
+		const disconnected = await settled();
+		check('disconnecting the closures frees the timers they kept', leakedIds.every((id) => !is_instance_id_valid(id)) && disconnected.callables === awaited.callables, `objects ${leaked.objects} -> ${disconnected.objects}`);
+
+		let avoidedFired = 0;
+		for (let at = 0; at < TIMERS; at++) {
+			const timer = tree.create_timer(0);
+			if (at % 2 === 0) {
+				timer.connect('timeout', () => {
+					if (timer.time_left <= 0) avoidedFired += 1;
+				}, GodotObject.CONNECT_ONE_SHOT);
+			} else {
+				const onTimeout = (): void => {
+					timer.disconnect('timeout', onTimeout);
+					avoidedFired += 1;
+				};
+				timer.connect('timeout', onTimeout);
+			}
+		}
+		await frames(tree, 2);
+		const avoided = await settled();
+		check('a capturing closure connected one-shot or disconnected in its handler frees its timer', avoidedFired === TIMERS && avoided.objects - disconnected.objects < TIMERS / 10 && avoided.callables === disconnected.callables, `fired ${avoidedFired}, objects ${disconnected.objects} -> ${avoided.objects}`);
+
+		let unheldId: bigint = 0n;
+		(() => {
+			const unheld = new Resource();
+			unheldId = unheld.get_instance_id();
+			void to_signal(unheld, 'changed');
+		})();
+		const unheld = await settled();
+		check('a pending to_signal does not keep a source nothing else holds', !is_instance_id_valid(unheldId) && unheld.callables === avoided.callables);
+
+		const abandonedSource = new Node();
+		let resumed = false;
+		const watched = (() => {
+			const marker = { resumed: false };
+			void (async () => {
+				await to_signal(abandonedSource, 'renamed');
+				marker.resumed = true;
+				resumed = true;
+			})();
+			return new WeakRef(marker);
+		})();
+		const waitingCallables = await settled();
+		check('an abandoned await keeps its continuation while the source lives', watched.deref() !== undefined && waitingCallables.callables === avoided.callables + 1);
+		abandonedSource.free();
+		const abandoned = await settled();
+		check('freeing the source drops an abandoned await without resuming it', !resumed && watched.deref() === undefined && abandoned.callables === avoided.callables);
 	}
 
 	// Promise callbacks run once per frame, after every node's _process, as a browser runs them after its frame.

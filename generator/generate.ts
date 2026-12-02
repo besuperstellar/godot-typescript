@@ -47,6 +47,7 @@ const bindings = bindingsFromApi(api, {
   valueTypesSource: readText('src/js/values.js'),
   valueTypesDeclarations: readText('src/js/values.d.ts'),
   consoleSource: readText('src/js/console.js'),
+  signalsSource: readText('src/js/signals.js'),
   runtimeSource: readText('src/js/runtime.js'),
   declarationEntrySource: readText('src/js/declarations.js'),
   modulesSource: readText('src/js/modules.js'),

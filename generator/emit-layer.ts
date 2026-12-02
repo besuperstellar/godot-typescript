@@ -25,6 +25,7 @@ export interface LayerScripts {
   readonly valueTypesSource: string
   readonly valueTypesDeclarations: string
   readonly consoleSource: string
+  readonly signalsSource: string
   readonly runtimeSource: string
   // src/js/declarations.js: a script's declarations entry, as the compile and the declarations file hold it.
   readonly declarationEntrySource: string
@@ -114,6 +115,7 @@ function classInstaller(binding: ClassBinding): string {
   const body = [
     ...binding.methods.map(methodInstaller),
     ...binding.properties.map(propertyInstaller),
+    ...binding.signals.map(signal => `SP(P, ${jsonString(signal.name)});`),
     ...(apiClass.constants ?? []).map(constant => `C.${constant.name} = ${constant.value};`),
     ...(apiClass.enums ?? []).flatMap(apiEnum => [
       `C.${apiEnum.name} = ${enumObject(apiEnum)};`,
@@ -180,6 +182,7 @@ export function layerScript(
     '(function (G, S, I) {',
     'const D = (P, name, get, set) => Object.defineProperty(P, name, { get, set, configurable: true });',
     'const VM = G.$value_method, VS = G.$value_static;',
+    'const SP = (P, name) => D(P, name, function () { return new Signal(this, name); });',
     'const NC = (self, method, path, node, type) => { if (type === undefined || node === null || node instanceof type) return node; throw new TypeError(`${self.$get_class()}.${method}(${JSON.stringify(String(path))}): expected ${type.name}, found ${node.constructor.name}`); };',
     scripts.valueTypesSource,
     `const V = { ${valueTypeNames.join(', ')} };`,
@@ -189,6 +192,7 @@ export function layerScript(
     ...plan.utilities.flatMap(utilityInstaller),
     ...globalInstallers(plan),
     scripts.consoleSource,
+    scripts.signalsSource,
     scripts.runtimeSource,
     scripts.declarationEntrySource,
     scripts.scriptSource,
