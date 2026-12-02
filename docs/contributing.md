@@ -14,13 +14,13 @@ You'll need cmake 3.24 or later, ninja, Node 24 or later, Python 3, and Godot 4.
 
 ## Building and testing
 
-```sh
-make                                   # this computer's library into build/addon/
-make test                              # the type checks, the tools' tests, the suite, the editor and export checks, the hello game
-make test-debugger                     # the debugger, through the adapter VS Code and Zed use
-make test-export PLATFORMS="macos web android"   # export the test project and the hello game, and run them
-make help                              # every target
-```
+| Command | What it does |
+| --- | --- |
+| `make` | builds this computer's library into `build/addon/` |
+| `make test` | the type checks, the tools' tests, the suite, the editor and export checks, the hello game |
+| `make test-debugger` | the debugger, through the adapter VS Code and Zed use |
+| `make test-export PLATFORMS="macos web android"` | exports the test project and the hello game, and runs them |
+| `make help` | lists every target |
 
 - **A change ends with `make test` and `make test-debugger` passing.** A change that reaches exports also runs `make test-export PLATFORMS="<this computer's> web android"`.
 - **`PLATFORMS`** lists any of `macos`, `linux`, `android` and `web`. It's this computer's by default, and means the same in every target. This computer's library is always built, because Godot's editor loads it to export anything.
@@ -116,12 +116,12 @@ The hello game (`examples/hello/`) is a yellow square that moves one cell per ar
 
 Its scripted play presses keys and prints `[hello]` lines. They must equal `examples/hello/expected-events.txt`, with no error line and no module evaluated on demand.
 
-```sh
-godot --path examples/hello                  # play it with the arrow keys
-godot --path examples/hello -- --scripted    # the scripted play, in a window
-make test-export PLATFORMS=web               # export it and the suite for the web, and run both in headless Chrome
-python3 tools/serve_web.py build/hello/web 8060   # then open http://127.0.0.1:8060/
-```
+| Command | What it does |
+| --- | --- |
+| `godot --path examples/hello` | plays it with the arrow keys |
+| `godot --path examples/hello -- --scripted` | the scripted play, in a window |
+| `make test-export PLATFORMS=web` | exports it and the suite for the web, and runs both in headless Chrome |
+| `python3 tools/serve_web.py build/hello/web 8060` | serves the web export; then open `http://127.0.0.1:8060/` |
 
 ### Exports
 
@@ -135,12 +135,12 @@ An export template refuses a scene on its command line. So exports of the test p
 
 You can run on an Android device attached by USB with USB debugging on, or on an emulator:
 
-```sh
-make test-device                     # the suite
-make test-device RUN=bench           # the benchmarks
-make test-device RUN=debugger        # the debugger's protocol checks
-make debug-device                    # the debugger demo, waiting for a debugger on port 9229
-```
+| Command | What it does |
+| --- | --- |
+| `make test-device` | the suite |
+| `make test-device RUN=bench` | the benchmarks |
+| `make test-device RUN=debugger` | the debugger's protocol checks |
+| `make debug-device` | the debugger demo, waiting for a debugger on port 9229 |
 
 `DEVICE=emulator` or `DEVICE=<serial>` picks another device. An Android app has no command line. So the runner (`test/android/run_on_android.py --help`) exports the test project once, and gives each run a copy of the APK with its own arguments.
 

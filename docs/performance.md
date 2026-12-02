@@ -182,11 +182,11 @@ A frame on the Tab never takes less than one display refresh, 11.1 ms, even with
 
 `test/bunnymark/` renders 10,000 bunnies for 5 minutes per language and mode, after a 5 s warm-up. Its harness and bunnies are ported from Allan Claghorn's. `harness.gd` does all the measuring. Each language supplies only its bunnies, written alike.
 
-```sh
-make bench                                          # every language and mode on this computer
-DURATION=30 MODES=manager ANIMATIONS=tween make bench
-make test-device RUN=bench DEVICE=usb               # on an Android device
-```
+| Command | What it does |
+| --- | --- |
+| `make bench` | every language and mode on this computer |
+| `DURATION=30 MODES=manager ANIMATIONS=tween make bench` | one mode and animation, for 30 s |
+| `make test-device RUN=bench DEVICE=usb` | the same on an Android device |
 
 - **The variables** are at the top of `test/bunnymark/run.sh`. They're `DURATION`, `WARMUP`, `COUNT`, `MODES`, `LANGUAGES`, `ANIMATIONS` (`tween`, `player`, `timer`, `signal`, `shader`, `all` or `none`), `HUD`, `SCREENSHOT` (the frame to capture, -1 for none) and `OUT`. On this computer there's also `HEADLESS=1`, which draws nothing, so `process_ms` reads 0. `V8_FLAGS=` passes flags to V8.
 - **Parity.** Every run must reproduce GDScript's position checksum and bounce count at frame 600. `report.py` exits 1 when one differs.

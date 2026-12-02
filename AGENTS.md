@@ -4,13 +4,13 @@ A GDExtension for Godot 4.7.2 that makes TypeScript a Godot script language: V8 
 
 ## Commands
 
-```sh
-make help                     # every target; PLATFORMS (macos, linux, android, web) means the same in each
-make                          # this computer's library into build/addon/
-make test                     # a change ends with this passing
-make test-debugger            # and this
-make test-export PLATFORMS="<this computer's> web android"   # when a change reaches exports
-```
+| Command | When |
+| --- | --- |
+| `make help` | lists every target; `PLATFORMS` (macos, linux, android, web) means the same in each |
+| `make` | builds this computer's library into `build/addon/` |
+| `make test` | a change ends with this passing |
+| `make test-debugger` | and this |
+| `make test-export PLATFORMS="<this computer's> web android"` | when a change reaches exports |
 
 Device runs (`make test-device`) need a device. [docs/contributing.md](docs/contributing.md) has what each target checks.
 

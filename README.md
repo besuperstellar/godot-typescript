@@ -6,7 +6,7 @@ This extension reads your `.ts` files as a valid Godot script language, and give
 
 ## Code example
 
-A simple "game" that moves a node:
+A simple "game" that moves a node, in a file named `ball.ts`:
 
 ```ts
 import { Color, inspect, Node2D, script, Vector2 } from "godot";
@@ -28,12 +28,12 @@ export default class Ball extends script(Node2D, {
 }
 ```
 
-To make that work, you'll need a scene that attaches the `.ts` file:
+To make that work, you'll need a scene that attaches the `.ts` file, named `ball.tscn`:
 
 ```ini
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://scripts/ball.ts" id="1"]
+[ext_resource type="Script" path="res://ball.ts" id="1"]
 
 [node name="Ball" type="Node2D"]
 position = Vector2(100, 300)
@@ -85,20 +85,20 @@ You'll need Godot 4.7.2 on your `PATH` as `godot`, and Node 24 for `tsc`.
 
    [typescript]
 
-   ; evaluates the scripts' modules at start
-   modules/evaluate_at_start=PackedStringArray("res://scripts/")
+   ; evaluates the project's modules at start
+   modules/evaluate_at_start=PackedStringArray("res://")
    ```
 
-2. In the project, download `godot-typescript.zip` from the latest release, unzip it, and delete the download.
+2. In the project, download `godot-typescript.zip` from the latest release, unzip it, and delete the download. The zip holds `addons/typescript/`.
 
    ```sh
    cd try-typescript
    curl -fLO https://github.com/besuperstellar/godot-typescript/releases/latest/download/godot-typescript.zip
-   unzip godot-typescript.zip && rm godot-typescript.zip   # the zip holds addons/typescript/
+   unzip godot-typescript.zip && rm godot-typescript.zip
    ```
 
-3. Save the script above as `scripts/ball.ts` and the scene as `ball.tscn`.
-4. Save this `tsconfig.json` in the project. Its `include` names the folders `tsc` checks, so add each new script folder to it.
+3. Save `ball.ts` and `ball.tscn` from the [code example](#code-example) in the project folder.
+4. Save this `tsconfig.json` in the project. Its `include` names the files `tsc` checks: `*.ts` is every script in the project folder.
 
    ```json
    {
@@ -116,22 +116,20 @@ You'll need Godot 4.7.2 on your `PATH` as `godot`, and Node 24 for `tsc`.
        "noUncheckedIndexedAccess": true,
        "noImplicitOverride": true
      },
-     "include": ["scripts/**/*.ts", "addons/typescript/types/godot.d.ts"]
+     "include": ["*.ts", "addons/typescript/types/godot.d.ts"]
    }
    ```
 
-   Then check the script:
+   Then check the script. `tsc` prints nothing when the script is right.
 
    ```sh
-   npx --yes --package typescript@6 tsc   # prints nothing when the script is right
+   npx --yes --package typescript@6 tsc
    ```
 
-5. List the extension, then let the editor import the project and write its module list. Listing it first avoids a crash in Godot 4.7.2's first import ([contributing.md](docs/contributing.md#godot-472s-first-import-crash)).
+5. List the extension, then let the editor import the project and write its module list, `.godot/typescript/declarations.json`. Listing the extension first avoids a crash in Godot 4.7.2's first import ([contributing.md](docs/contributing.md#godot-472s-first-import-crash)).
 
    ```sh
-   # list the extension
    mkdir -p .godot && echo res://addons/typescript/typescript.gdextension > .godot/extension_list.cfg
-   # import the project and write .godot/typescript/declarations.json
    godot --headless --editor --path . -- --write-declarations
    ```
 
@@ -160,11 +158,6 @@ The rest are in [scripting.md](docs/scripting.md#know-what-works-differently).
 - [docs/glossary.md](docs/glossary.md) defines the words the docs and the code use.
 - [docs/contributing.md](docs/contributing.md) builds, tests and releases the extension.
 
-To build it from source, you'll need cmake, ninja, Node 24 and Python 3:
-
-```sh
-make        # builds this computer's library into build/addon/
-make test   # the type checks, the suite and the hello game, headless
-```
+To build it from source, you'll need cmake, ninja, Node 24 and Python 3. `make` builds this computer's library into `build/addon/`, and `make test` runs the type checks, the suite and the hello game, headless.
 
 The extension is MIT licensed (`LICENSE`). A release's `licenses/` folder holds its licence and those of the libraries it links. Ship them with your game.

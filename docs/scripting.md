@@ -471,10 +471,10 @@ class Walker {
 
 You debug scripts in VS Code or Zed as you would a Node program. You get breakpoints in the `.ts`, stepping, variables, the console and the profiler, with no source maps.
 
-1. Run the game with `--inspect` after `--`, so Godot passes it on to the scripts. Use `--inspect-brk` instead to wait for the debugger before the first script runs.
+1. Run the game with `--inspect` after `--`, so Godot passes it on to the scripts. Use `--inspect-brk` instead to wait for the debugger before the first script runs. It prints `Debugger listening on ws://127.0.0.1:9229/…`.
 
    ```sh
-   godot --path . -- --inspect   # prints Debugger listening on ws://127.0.0.1:9229/…
+   godot --path . -- --inspect
    ```
 
 2. Attach with this configuration in `.vscode/launch.json`. Zed reads it too.
