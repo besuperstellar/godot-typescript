@@ -1,0 +1,13 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/threads/threaded-holder.ts" id="1"]
+[ext_resource type="Script" path="res://src/threads/threaded-data.ts" id="2"]
+
+[sub_resource type="Resource" id="in_sub"]
+script = ExtResource("2")
+value = 9
+label = "in_sub"
+
+[node name="Sub" type="Node"]
+script = ExtResource("1")
+data = SubResource("in_sub")

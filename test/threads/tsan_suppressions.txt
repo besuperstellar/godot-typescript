@@ -1,0 +1,8 @@
+# The engine's own races (Godot 4.7.2), each with no access in the extension. Matched on the top frame only
+# (race_top), so a race whose access is in the extension is never hidden by an engine frame further down its stack.
+# GDVIRTUAL_CALL caches a script's or script language's method pointer lazily: two loader threads write it at once
+# (Object::_gdvirtual_init_method_ptr) while another reads it (ScriptExtension::can_instantiate, instance_create).
+# Harmless: both write the same pointer, and every ScriptExtension language hits it.
+race_top:Object::_gdvirtual_init_method_ptr
+# ObjectDB::add_instance reads slot_max without its lock, by design.
+race_top:ObjectDB::add_instance

@@ -1,0 +1,10 @@
+[gd_resource type="Resource" format=3]
+
+[ext_resource type="Script" path="res://src/threads/threaded-undeclared.ts" id="1"]
+
+[resource]
+resource_name = "kept name"
+script = ExtResource("1")
+value = 3
+unknown_name = 5
+metadata/note = "kept"

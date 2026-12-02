@@ -1,0 +1,93 @@
+"""export_presets.py: the test project's one presets file for every target, and the exporting editor's library.
+Run: python3 -m unittest discover -s test/export (part of make test)."""
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import export_presets  # noqa: E402
+
+
+def preset_section(name: str) -> str:
+    """The preset named `name`, with its options, from export_presets()."""
+    presets = export_presets.export_presets()
+    sections = re.split(r"(?=^\[preset\.\d+\]$)", presets, flags=re.MULTILINE)
+    for section in sections:
+        if f'name="{name}"' in section:
+            return section
+    raise AssertionError(f"no preset {name}")
+
+
+class ExportPresetsTest(unittest.TestCase):
+    def test_the_file_holds_the_four_presets_in_order(self):
+        names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
+        self.assertEqual(names, ["Android", "macOS", "Linux", "Web"])
+        indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
+        self.assertEqual(indexes, ["0", "1", "2", "3"])
+
+    def test_android_is_arm64_only_without_gradle(self):
+        preset = preset_section("Android")
+        self.assertIn('platform="Android"', preset)
+        self.assertIn("architectures/arm64-v8a=true", preset)
+        for other in ("armeabi-v7a", "x86", "x86_64"):
+            self.assertIn(f"architectures/{other}=false", preset)
+        self.assertIn("gradle_build/use_gradle_build=false", preset)
+
+    def test_android_has_its_own_package_and_the_inspectors_permission(self):
+        preset = preset_section("Android")
+        self.assertIn('package/unique_name="com.adaptivelearninglabs.typescript.test"', preset)
+        self.assertIn("permissions/internet=true", preset)
+
+    def test_macos_is_universal_and_may_load_the_library_and_compile_code(self):
+        preset = preset_section("macOS")
+        self.assertIn('binary_format/architecture="universal"', preset)
+        self.assertIn("codesign/entitlements/allow_jit_code_execution=true", preset)
+        self.assertIn("codesign/entitlements/disable_library_validation=true", preset)
+        self.assertIn('application/bundle_identifier="com.adaptivelearninglabs.typescript.test"', preset)
+
+    def test_linux_is_x86_64_with_its_pack_beside_it(self):
+        preset = preset_section("Linux")
+        self.assertIn('binary_format/architecture="x86_64"', preset)
+        self.assertIn("binary_format/embed_pck=false", preset)
+
+    def test_the_web_has_extensions_and_no_threads(self):
+        preset = preset_section("Web")
+        self.assertIn("variant/extensions_support=true", preset)
+        self.assertIn("variant/thread_support=false", preset)
+
+    def test_every_preset_leaves_the_other_targets_libraries_out(self):
+        libraries = {"Android": "x.android.arm64.so", "macOS": "x.macos.arm64.dylib", "Linux": "x.linux.x64.so",
+                     "Web": "x.web.wasm32.wasm"}
+        for name in libraries:
+            exclude = re.search(r'^exclude_filter="([^"]*)"$', preset_section(name), re.MULTILINE).group(1)
+            patterns = [pattern.strip() for pattern in exclude.split(",")]
+            for other, library in libraries.items():
+                excluded = any(Path(f"addons/typescript/bin/{library}").match(pattern) for pattern in patterns)
+                self.assertEqual(excluded, other != name, f"{name} preset and the {other} library")
+
+    def test_the_host_library_is_this_systems(self):
+        self.assertEqual(export_presets.host_library("Darwin").name, "libtypescript.macos.arm64.dylib")
+        self.assertEqual(export_presets.host_library("Linux").name, "libtypescript.linux.x64.so")
+        with self.assertRaises(SystemExit) as refused:
+            export_presets.host_library("Windows")
+        self.assertIn("Windows", str(refused.exception))
+
+    def test_an_equal_file_is_left_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            export_presets.write_export_presets(project)
+            presets_file = project / "export_presets.cfg"
+            self.assertEqual(presets_file.read_text(), export_presets.export_presets())
+            os.utime(presets_file, (1_000_000, 1_000_000))
+            export_presets.write_export_presets(project)
+            self.assertEqual(presets_file.stat().st_mtime, 1_000_000)
+            presets_file.write_text("[preset.0]\n")
+            export_presets.write_export_presets(project)
+            self.assertEqual(presets_file.read_text(), export_presets.export_presets())
+
+
+if __name__ == "__main__":
+    unittest.main()

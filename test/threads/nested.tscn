@@ -1,0 +1,68 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/threads/threaded-data.ts" id="1"]
+[ext_resource type="Script" path="res://src/threads/threaded-holder.ts" id="2"]
+[ext_resource type="Script" path="res://src/threads/threaded-nest.ts" id="3"]
+[ext_resource type="Resource" path="res://threads/external.tres" id="4"]
+[ext_resource type="PackedScene" path="res://threads/sub.tscn" id="5"]
+
+[sub_resource type="Resource" id="inner"]
+script = ExtResource("1")
+value = 2
+label = "inner"
+
+[sub_resource type="Resource" id="in_array"]
+script = ExtResource("1")
+value = 3
+label = "in_array"
+
+[sub_resource type="Resource" id="deep"]
+script = ExtResource("3")
+depth = 2
+
+[sub_resource type="Resource" id="in_dict"]
+script = ExtResource("3")
+depth = 1
+child = SubResource("deep")
+
+[sub_resource type="Resource" id="outer"]
+script = ExtResource("1")
+value = 1
+label = "outer"
+items = [SubResource("in_array"), 5]
+table = {
+"key": SubResource("in_dict"),
+3: "three"
+}
+inner = SubResource("inner")
+
+[sub_resource type="Resource" id="in_meta_array"]
+script = ExtResource("1")
+value = 4
+label = "in_meta_array"
+
+[sub_resource type="Resource" id="in_meta_dict"]
+script = ExtResource("1")
+value = 5
+label = "in_meta_dict"
+
+[sub_resource type="Resource" id="in_plain_meta"]
+script = ExtResource("1")
+value = 6
+label = "in_plain_meta"
+
+[sub_resource type="Resource" id="plain"]
+resource_name = "plain"
+metadata/held = SubResource("in_plain_meta")
+
+[node name="Nested" type="Node"]
+script = ExtResource("2")
+data = SubResource("outer")
+metadata/list = [SubResource("in_meta_array")]
+metadata/map = {
+"k": SubResource("in_meta_dict")
+}
+metadata/plain = SubResource("plain")
+metadata/external = ExtResource("4")
+
+[node name="Sub" parent="." instance=ExtResource("5")]

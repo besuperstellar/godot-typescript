@@ -11,5 +11,7 @@ trap 'rm -f "$log"' EXIT
 "${GODOT:-godot}" --headless --path . 2>&1 | tee "$log"
 grep -q '^\[typescript-test\] end passed=[0-9]* failed=0$' "$log"
 GODOT="${GODOT:-godot}" python3 code_cache/check.py
+GODOT="${GODOT:-godot}" threads/run.sh
 "${GODOT:-godot}" --headless --editor --path . -- --editor-check 2>&1 | tee "$log"
 grep -q '^\[editor-check\] end passed=[0-9]* failed=0$' "$log"
+GODOT="${GODOT:-godot}" python3 export/check.py

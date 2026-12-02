@@ -69,6 +69,7 @@ node_modules: package-lock.json
 test: node_modules
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
+	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
 
 clean:
