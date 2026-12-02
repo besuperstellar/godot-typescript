@@ -1,0 +1,983 @@
+#include "runtime.h"
+
+#include <algorithm>
+#include <cmath>
+#include <libplatform/libplatform.h>
+
+#include <godot_cpp/classes/class_db_singleton.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/time.hpp>
+
+#include "language.h"
+#include "placeholders.h"
+#include "script_engine.h"
+#include "threads.h"
+#include <godot_cpp/core/memory.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+using godot::String;
+using godot::StringName;
+using godot::Variant;
+
+namespace jsb {
+
+namespace {
+
+std::unique_ptr<v8::Platform> platform;
+v8::ArrayBuffer::Allocator* allocator = nullptr;
+Runtime* instance = nullptr;
+bool shut = false;
+// Eternal handles are never freed, so names past this many (made at run time, say) get a key each call instead.
+constexpr uint32_t PROPERTY_KEYS_KEPT = 16384;
+constexpr const char* LAYER_CODE_CACHE_PREFIX = "layer-";
+constexpr int LAYER_CODE_CACHE_DELAY_FRAMES = 30;
+constexpr int LAYER_CODE_CACHES_KEPT = 3;
+constexpr uint64_t LAYER_CODE_CACHE_STALE_TEMPORARY_SECONDS = 60;
+// Every flag string given to V8, in order. The layer's code cache is only valid for the same flags.
+std::string applied_v8_flags;
+
+bool is_code_cache_enabled() {
+	return godot::ProjectSettings::get_singleton()->get_setting("typescript/v8/code_cache", true);
+}
+
+// V8 checks its own version and flags in a code cache, and only the length of the source, so the name holds a hash
+// of everything the cache depends on and a stale file is never read.
+String layer_code_cache_path() {
+	if (!is_code_cache_enabled()) return String();
+	godot::OS* os = godot::OS::get_singleton();
+	String directory = os->get_cache_dir();
+	// A desktop's cache directory is shared by every program. Android's and iOS's is the app's own.
+	bool is_app_cache = os->has_feature("android") || os->has_feature("ios");
+	if (directory.is_empty()) directory = "user://v8_cache";
+	else directory = (is_app_cache ? directory : directory.path_join(os->get_user_data_dir().get_file())).path_join("v8");
+	String godot_version = godot::Engine::get_singleton()->get_version_info()["string"];
+	String key = String(layer_source_hash) + " " + godot_version + " " + v8::V8::GetVersion() + applied_v8_flags.c_str();
+	return directory.path_join(LAYER_CODE_CACHE_PREFIX + key.sha256_text().left(16) + ".bin");
+}
+
+// Keeps the newest few caches, so processes with different flags or builds do not rewrite the cache in turn, and
+// leaves another process's temporary file alone unless it is too old to be a write in progress.
+void remove_old_layer_code_caches(const String& directory) {
+	uint64_t now = static_cast<uint64_t>(godot::Time::get_singleton()->get_unix_time_from_system());
+	std::vector<std::pair<uint64_t, String>> caches;
+	for (const String& name : godot::DirAccess::get_files_at(directory)) {
+		if (!name.begins_with(LAYER_CODE_CACHE_PREFIX)) continue;
+		String file = directory.path_join(name);
+		uint64_t modified = godot::FileAccess::get_modified_time(file);
+		if (name.ends_with(".bin")) caches.emplace_back(modified, file);
+		else if (name.ends_with(".tmp") && modified + LAYER_CODE_CACHE_STALE_TEMPORARY_SECONDS < now) godot::DirAccess::remove_absolute(file);
+	}
+	std::sort(caches.begin(), caches.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	for (size_t at = LAYER_CODE_CACHES_KEPT; at < caches.size(); ++at) godot::DirAccess::remove_absolute(caches[at].second);
+}
+
+void weak_second_pass(const v8::WeakCallbackInfo<V8Binding>& info) {
+	Runtime* runtime = Runtime::existing();
+	if (runtime == nullptr || bindings_shutting_down()) return;
+	// JS may have wrapped the object again between the passes: the new wrapper holds a reference of its own.
+	if (info.GetParameter()->wrapper.IsEmpty()) info.GetParameter()->holds_reference = false;
+	queue_release(info.GetParameter()->owner);
+}
+
+}
+
+void weak_first_pass(const v8::WeakCallbackInfo<V8Binding>& info) {
+	V8Binding* binding = info.GetParameter();
+	binding->wrapper.Reset();
+	binding->wrapped = false;
+	binding->weak = false;
+	if (binding->ref_counted) info.SetSecondPassCallback(weak_second_pass);
+}
+
+namespace {
+
+template <typename T>
+struct StringCache {
+	struct Entry {
+		v8::Global<v8::String> key;
+		T value;
+	};
+	using Generation = std::unordered_map<int, std::deque<Entry>>;
+	Generation buckets;
+	// A generated marshaller binds a cached value by reference for its whole call, and the call can run JS that
+	// fills the cache again. Full generations and converted non-strings stay alive until Runtime::frame.
+	std::vector<Generation> retired;
+	std::deque<T> converted;
+	size_t size = 0;
+
+	const T& get(v8::Isolate* isolate, v8::Local<v8::String> text) {
+		int hash = text->GetIdentityHash();
+		auto found = buckets.find(hash);
+		if (found != buckets.end()) {
+			for (Entry& entry : found->second)
+				if (entry.key == text) return entry.value;
+			for (Entry& entry : found->second)
+				if (entry.key.Get(isolate)->StringEquals(text)) return entry.value;
+		}
+		if (size >= 16384) {
+			retired.push_back(std::move(buckets));
+			buckets.clear();
+			size = 0;
+		}
+		std::deque<Entry>& bucket = buckets[hash];
+		bucket.push_back(Entry{v8::Global<v8::String>(isolate, text), T(string_from_js(isolate, text))});
+		size += 1;
+		return bucket.back().value;
+	}
+
+	const T& keep(T value) {
+		converted.push_back(std::move(value));
+		return converted.back();
+	}
+
+	void free_retired() {
+		retired.clear();
+		converted.clear();
+	}
+};
+
+StringCache<String>* string_cache = nullptr;
+StringCache<StringName>* string_name_cache = nullptr;
+StringCache<godot::NodePath>* node_path_cache = nullptr;
+
+struct NameVariant {
+	godot::Variant value;
+	explicit NameVariant(const String& text) : value(StringName(text)) {}
+};
+
+StringCache<NameVariant>* name_variant_cache = nullptr;
+
+void free_retired_names() {
+	string_cache->free_retired();
+	string_name_cache->free_retired();
+	node_path_cache->free_retired();
+	name_variant_cache->free_retired();
+}
+
+void promise_rejected(v8::PromiseRejectMessage message) {
+	Runtime* runtime = Runtime::existing();
+	if (runtime == nullptr) return;
+	v8::Local<v8::Promise> promise = message.GetPromise();
+	auto& pending = runtime->unhandled_rejections;
+	if (message.GetEvent() == v8::kPromiseRejectWithNoHandler) {
+		pending.emplace_back(v8::Global<v8::Promise>(runtime->isolate, promise), v8::Global<v8::Value>(runtime->isolate, message.GetValue()));
+		return;
+	}
+	if (message.GetEvent() == v8::kPromiseHandlerAddedAfterReject) {
+		for (size_t at = 0; at < pending.size(); ++at) {
+			if (pending[at].first == promise) {
+				pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(at));
+				return;
+			}
+		}
+	}
+}
+
+void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
+void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
+void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
+void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
+v8::MaybeLocal<v8::Module> resolve_import(v8::Local<v8::Context> context, v8::Local<v8::String> specifier, v8::Local<v8::FixedArray> attributes, v8::Local<v8::Module> referrer);
+v8::MaybeLocal<v8::Value> godot_module_steps(v8::Local<v8::Context> context, v8::Local<v8::Module> module);
+v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v8::Local<v8::Data> options, v8::Local<v8::Value> resource_name, v8::Local<v8::String> specifier, v8::Local<v8::FixedArray> attributes);
+void initialize_import_meta(v8::Local<v8::Context> context, v8::Local<v8::Module> module, v8::Local<v8::Object> meta);
+
+}
+
+v8::Local<v8::String> string_to_js(v8::Isolate* isolate, const String& value) {
+	godot::CharString text = value.utf8();
+	return v8::String::NewFromUtf8(isolate, text.get_data(), v8::NewStringType::kNormal, text.length()).ToLocalChecked();
+}
+
+String string_from_js(v8::Isolate* isolate, v8::Local<v8::Value> value) {
+	v8::String::Utf8Value text(isolate, value);
+	return String::utf8(*text, text.length());
+}
+
+double* scratch() {
+	return instance->scratch_data;
+}
+
+void throw_type_error(v8::Isolate* isolate, const char* message) {
+	isolate->ThrowException(v8::Exception::TypeError(v8::String::NewFromUtf8(isolate, message).ToLocalChecked()));
+}
+
+void throw_freed(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	throw_type_error(info.GetIsolate(), "the Godot object behind this value has been freed");
+}
+
+const String& cached_string(v8::Local<v8::Value> value) {
+	v8::Isolate* isolate = instance->isolate;
+	if (value->IsString()) return string_cache->get(isolate, value.As<v8::String>());
+	return string_cache->keep(value->IsNullOrUndefined() ? String() : string_from_js(isolate, value));
+}
+
+const StringName& cached_string_name(v8::Local<v8::Value> value) {
+	v8::Isolate* isolate = instance->isolate;
+	if (value->IsString()) return string_name_cache->get(isolate, value.As<v8::String>());
+	return string_name_cache->keep(value->IsNullOrUndefined() ? StringName() : StringName(string_from_js(isolate, value)));
+}
+
+const godot::Variant& cached_string_name_variant(v8::Local<v8::String> value) {
+	return name_variant_cache->get(instance->isolate, value).value;
+}
+
+const godot::NodePath& cached_node_path(v8::Local<v8::Value> value) {
+	v8::Isolate* isolate = instance->isolate;
+	if (value->IsString()) return node_path_cache->get(isolate, value.As<v8::String>());
+	return node_path_cache->keep(value->IsNullOrUndefined() ? godot::NodePath() : godot::NodePath(string_from_js(isolate, value)));
+}
+
+bool object_argument(const v8::FunctionCallbackInfo<v8::Value>& info, int index, void* tag, GDExtensionObjectPtr& out) {
+	v8::Local<v8::Value> value = info[index];
+	out = nullptr;
+	if (value->IsNullOrUndefined()) return true;
+	if (value->IsObject()) {
+		v8::Local<v8::Object> object = value.As<v8::Object>();
+		if (object->InternalFieldCount() > 0) {
+			GDExtensionObjectPtr owner = object->GetAlignedPointerFromInternalField(0);
+			if (owner == nullptr) {
+				throw_freed(info);
+				return false;
+			}
+			if (tag != nullptr && godot::gdextension_interface::object_cast_to(owner, tag) == nullptr) {
+				throw_type_error(info.GetIsolate(), "an argument is a Godot object of the wrong class");
+				return false;
+			}
+			out = owner;
+			return true;
+		}
+	}
+	throw_type_error(info.GetIsolate(), "an argument must be a Godot object or null");
+	return false;
+}
+
+v8::Local<v8::Value> wrap(GDExtensionObjectPtr owner, bool owns_reference) {
+	return instance->wrap(owner, owns_reference);
+}
+
+#if TYPESCRIPT_V8_EMBEDDED_ICU_DATA
+extern "C" const char icusmdt78_dat[];
+extern "C" void udata_setCommonData_78(const void* data, int* error);
+#endif
+
+void initialize_unicode() {
+#if TYPESCRIPT_V8_EMBEDDED_ICU_DATA
+	int error = 0;
+	udata_setCommonData_78(icusmdt78_dat, &error);
+	if (error > 0) godot::UtilityFunctions::push_error("TypeScript: ICU did not accept its data (error ", error, ")");
+#endif
+	v8::V8::InitializeICU();
+}
+
+Runtime* Runtime::on_owning_thread() {
+	Runtime* runtime = existing();
+	if (runtime == nullptr) return nullptr;
+	if (on_main_thread()) return runtime;
+	godot::UtilityFunctions::push_error("JavaScript runs on the main thread only; a call from another thread was refused");
+	return nullptr;
+}
+
+// Every entry point Godot calls off the main thread answers before reaching this, so a refusal here is a bug the
+// threads runner counts; built on a loader thread's small stack, the runtime crashed the process.
+Runtime* Runtime::get() {
+	if (shut) return nullptr;
+	if (!on_main_thread()) {
+		godot::UtilityFunctions::push_error("TypeScript: the runtime was asked for off the main thread; this is a bug in the extension");
+		return nullptr;
+	}
+	if (instance == nullptr) instance = new Runtime();
+	return instance;
+}
+
+void Runtime::frame() {
+	Runtime* runtime = existing();
+	if (runtime == nullptr) return;
+	run_releases_on_main_thread();
+	free_retired_names();
+	v8::HandleScope scope(runtime->isolate);
+	while (v8::platform::PumpMessageLoop(platform.get(), runtime->isolate)) {
+	}
+	runtime->isolate->PerformMicrotaskCheckpoint();
+	if (runtime->layer_code_cache_frames_left > 0 && --runtime->layer_code_cache_frames_left == 0) runtime->write_layer_code_cache();
+	runtime->report_unhandled_rejections();
+}
+
+void Runtime::report_unhandled_rejections() {
+	if (unhandled_rejections.empty()) return;
+	auto pending = std::move(unhandled_rejections);
+	unhandled_rejections.clear();
+	v8::HandleScope scope(isolate);
+	for (auto& rejection : pending) {
+		v8::Local<v8::Value> reason = rejection.second.Get(isolate);
+		v8::Local<v8::Value> stack;
+		if (reason->IsObject() && reason.As<v8::Object>()->Get(local_context(), v8::String::NewFromUtf8Literal(isolate, "stack")).ToLocal(&stack) && stack->IsString()) reason = stack;
+		godot::UtilityFunctions::push_error("TypeScript: unhandled promise rejection: ", string_from_js(isolate, reason));
+	}
+}
+
+void Runtime::run_prelude() {
+	godot::ProjectSettings* settings = godot::ProjectSettings::get_singleton();
+	Variant configured_imports = settings->get_setting("typescript/imports", godot::Dictionary());
+	if (configured_imports.get_type() == Variant::DICTIONARY) imports = configured_imports;
+	String prelude = settings->get_setting("typescript/prelude", String());
+	if (prelude.is_empty()) return;
+	v8::HandleScope scope(isolate);
+	String path = prelude_path();
+	String error;
+	v8::Local<v8::Module> module;
+	if (path.is_empty() || !module_at(path, error).ToLocal(&module) || evaluate_now(module, error).IsEmpty())
+		godot::UtilityFunctions::push_error("TypeScript: the prelude ", prelude, " did not run: ", error);
+}
+
+void Runtime::shut_down() {
+	if (instance != nullptr) {
+		run_releases_on_main_thread();
+		instance->loaded_scripts.clear();
+		instance->module_paths.clear();
+		instance->godot_module.Reset();
+		v8::HandleScope scope(instance->isolate);
+		shut_down_bindings();
+	}
+	shut = true;
+	running = nullptr;
+	script_engine::running = false;
+	free_bindings();
+}
+
+void Runtime::add_engine_statistics(godot::Dictionary& result, bool drain) {
+	result["engine"] = "v8";
+	result["function_callables"] = function_callable_count();
+}
+
+Runtime::Runtime() {
+	start_bindings();
+	platform = v8::platform::NewDefaultPlatform();
+	initialize_unicode();
+	v8::V8::InitializePlatform(platform.get());
+	v8::V8::Initialize();
+	allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
+	v8::Isolate::CreateParams params;
+	params.array_buffer_allocator = allocator;
+	isolate = v8::Isolate::New(params);
+	isolate->Enter();
+	instance = this;
+	running = this;
+	script_engine::running = true;
+	string_cache = new StringCache<String>();
+	string_name_cache = new StringCache<StringName>();
+	node_path_cache = new StringCache<godot::NodePath>();
+	name_variant_cache = new StringCache<NameVariant>();
+	v8::HandleScope scope(isolate);
+	class_key.Reset(isolate, v8::Private::New(isolate, v8::String::NewFromUtf8Literal(isolate, "godot.class")));
+	script_key.Reset(isolate, v8::Private::New(isolate, v8::String::NewFromUtf8Literal(isolate, "godot.script")));
+	build_classes();
+	v8::Local<v8::Context> created = v8::Context::New(isolate);
+	created->Enter();
+	context.Reset(isolate, created);
+	isolate->SetPromiseRejectCallback(promise_rejected);
+	isolate->SetHostImportModuleDynamicallyCallback(import_dynamically);
+	isolate->SetHostInitializeImportMetaObjectCallback(initialize_import_meta);
+	install_layer();
+	run_prelude();
+}
+
+namespace {
+
+godot::Object* object_of(GDExtensionObjectPtr owner) {
+	return owner == nullptr ? nullptr : godot::ObjectDB::get_instance(godot::ObjectID(godot::gdextension_interface::object_get_instance_id(owner)));
+}
+
+// ResourceLoader.load_threaded_get(path): the generated marshaller's ptrcall, then every placeholder the load made
+// that the result reaches is set up, before JavaScript sees the result.
+void load_threaded_get_marshaller(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	const MethodData* data = method_data(info);
+	GDExtensionObjectPtr self = receiver(info);
+	if (self == nullptr) return throw_freed(info);
+	const String& path = cached_string(info[0]);
+	const GDExtensionConstTypePtr args[1] = {path._native_ptr()};
+	GDExtensionObjectPtr loaded = nullptr;
+	godot::gdextension_interface::object_method_bind_ptrcall(data->bind, self, args, &loaded);
+	godot::set_up_placeholders_reachable_from(object_of(loaded));
+	info.GetReturnValue().Set(wrap(loaded, data->returns_reference));
+}
+
+// ResourceLoader.load(path, type_hint, cache_mode): a load of a path being loaded in the background waits for that
+// load and returns its resource, placeholders and all.
+void load_marshaller(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	const MethodData* data = method_data(info);
+	GDExtensionObjectPtr self = receiver(info);
+	if (self == nullptr) return throw_freed(info);
+	const String& path = cached_string(info[0]);
+	const String& type_hint = cached_string(info[1]);
+	int64_t cache_mode = integer_at(info, 2);
+	const GDExtensionConstTypePtr args[3] = {path._native_ptr(), type_hint._native_ptr(), &cache_mode};
+	GDExtensionObjectPtr loaded = nullptr;
+	godot::gdextension_interface::object_method_bind_ptrcall(data->bind, self, args, &loaded);
+	godot::set_up_placeholders_reachable_from(object_of(loaded));
+	info.GetReturnValue().Set(wrap(loaded, data->returns_reference));
+}
+
+struct HandWrittenMarshaller {
+	const char* class_name;
+	const char* method_name;
+	uint32_t hash;
+	v8::FunctionCallback marshaller;
+};
+
+// generator/generate.ts reads this table, one entry a line, and stops generation when a method is missing from
+// extension_api.json or has another hash.
+const HandWrittenMarshaller HAND_WRITTEN_MARSHALLERS[] = {
+	{"ResourceLoader", "load_threaded_get", 1748875256u, load_threaded_get_marshaller},
+	{"ResourceLoader", "load", 3358495409u, load_marshaller},
+};
+
+v8::FunctionCallback marshaller_of(const ClassEntry& entry, const MethodEntry& method) {
+	for (const HandWrittenMarshaller& written : HAND_WRITTEN_MARSHALLERS)
+		if (method.hash == written.hash && std::string(entry.name) == written.class_name && std::string(method.name) == written.method_name) return written.marshaller;
+	return method.marshaller;
+}
+
+}
+
+void Runtime::build_classes() {
+	classes.resize(class_count);
+	std::vector<v8::Local<v8::FunctionTemplate>> templates(class_count);
+	for (int index = 0; index < class_count; ++index) {
+		const ClassEntry& entry = jsb::classes[index];
+		v8::Local<v8::FunctionTemplate> created = v8::FunctionTemplate::New(isolate, construct_callback, v8::Integer::New(isolate, index));
+		created->SetClassName(v8::String::NewFromUtf8(isolate, entry.name).ToLocalChecked());
+		created->InstanceTemplate()->SetInternalFieldCount(1);
+		templates[index] = created;
+		classes[index].name = StringName(entry.name);
+		classes[index].tag = godot::gdextension_interface::classdb_get_class_tag(classes[index].name._native_ptr());
+		class_by_name.insert(classes[index].name, index);
+	}
+	for (int index = 0; index < class_count; ++index) {
+		const ClassEntry& entry = jsb::classes[index];
+		if (entry.parent >= 0) templates[index]->Inherit(templates[entry.parent]);
+		for (int at = 0; at < entry.method_count; ++at) {
+			const MethodEntry& method = entry.methods[at];
+			StringName method_name(method.name);
+			GDExtensionMethodBindPtr bind = godot::gdextension_interface::classdb_get_method_bind(classes[index].name._native_ptr(), method_name._native_ptr(), method.hash);
+			if (bind == nullptr) continue;
+			auto data = std::make_unique<MethodData>();
+			data->bind = bind;
+			data->returns_reference = method.returns_reference;
+			data->tag_count = method.object_argument_count;
+			data->string_name_arguments = method.string_name_arguments;
+			for (int tag = 0; tag < method.object_argument_count; ++tag) {
+				StringName tag_class(method.object_classes[tag]);
+				data->tags[tag] = godot::gdextension_interface::classdb_get_class_tag(tag_class._native_ptr());
+			}
+			std::string native_name = std::string("$") + method.name;
+			v8::Local<v8::Signature> signature = method.is_static ? v8::Local<v8::Signature>() : v8::Signature::New(isolate, templates[index]);
+			v8::Local<v8::FunctionTemplate> function = v8::FunctionTemplate::New(isolate, marshaller_of(entry, method), v8::External::New(isolate, data.get()), signature, 0, v8::ConstructorBehavior::kThrow);
+			v8::Local<v8::String> key = v8::String::NewFromUtf8(isolate, native_name.c_str()).ToLocalChecked();
+			if (method.is_static)
+				templates[index]->Set(key, function);
+			else
+				templates[index]->PrototypeTemplate()->Set(key, function);
+			if (std::string(entry.name) == "RefCounted" && std::string(method.name) == "init_ref") init_ref_method = data.get();
+			if (std::string(entry.name) == "Object" && std::string(method.name) == "set_script") set_script_method = data.get();
+			if (std::string(entry.name) == "Object" && std::string(method.name) == "notification") notification_method = data.get();
+			method_data.push_back(std::move(data));
+		}
+		if (std::string(entry.name) == "Object") {
+			templates[index]->PrototypeTemplate()->Set(isolate, "free", v8::FunctionTemplate::New(isolate, free_callback, {}, v8::Signature::New(isolate, templates[index])));
+		}
+		classes[index].template_.Reset(isolate, templates[index]);
+		classes[index].instance_template.Reset(isolate, templates[index]->InstanceTemplate());
+	}
+}
+
+void Runtime::install_layer() {
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::ObjectTemplate> namespace_template = v8::ObjectTemplate::New(isolate);
+	v8::Local<v8::ObjectTemplate> classes_template = v8::ObjectTemplate::New(isolate);
+	std::unordered_map<std::string, bool> singleton_names;
+	for (int index = 0; index < singleton_count; ++index) singleton_names[singletons[index].name] = true;
+	for (int index = 0; index < class_count; ++index) {
+		v8::Local<v8::String> key = v8::String::NewFromUtf8(isolate, jsb::classes[index].name).ToLocalChecked();
+		classes_template->SetLazyDataProperty(key, lazy_class, v8::Integer::New(isolate, index));
+		if (!singleton_names.count(jsb::classes[index].name)) namespace_template->SetLazyDataProperty(key, lazy_class, v8::Integer::New(isolate, index));
+		if (std::string(jsb::classes[index].name) == "Object") namespace_template->SetLazyDataProperty(v8::String::NewFromUtf8Literal(isolate, "GodotObject"), lazy_class, v8::Integer::New(isolate, index));
+	}
+	for (int index = 0; index < singleton_count; ++index) {
+		v8::Local<v8::String> key = v8::String::NewFromUtf8(isolate, singletons[index].name).ToLocalChecked();
+		namespace_template->SetLazyDataProperty(key, lazy_singleton, v8::Integer::New(isolate, index));
+	}
+	v8::Local<v8::Object> namespace_local = namespace_template->NewInstance(local).ToLocalChecked();
+	v8::Local<v8::Object> classes_local = classes_template->NewInstance(local).ToLocalChecked();
+	namespace_object.Reset(isolate, namespace_local);
+	classes_object.Reset(isolate, classes_local);
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "classes"), classes_local).Check();
+	for (int index = 0; index < utility_count; ++index) {
+		auto data = std::make_unique<MethodData>();
+		StringName name(utilities[index].name);
+		data->utility = godot::gdextension_interface::variant_get_ptr_utility_function(name._native_ptr(), utilities[index].hash);
+		if (data->utility == nullptr) continue;
+		std::string native_name = std::string("$") + utilities[index].name;
+		v8::Local<v8::Function> function = v8::Function::New(local, utilities[index].marshaller, v8::External::New(isolate, data.get())).ToLocalChecked();
+		namespace_local->Set(local, v8::String::NewFromUtf8(isolate, native_name.c_str()).ToLocalChecked(), function).Check();
+		method_data.push_back(std::move(data));
+	}
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_method"), v8::Function::New(local, value_method).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
+	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
+	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
+	scratch_data = static_cast<double*>(buffer->Data());
+	scratch_array.Reset(isolate, scratch_local);
+	v8::Local<v8::Object> installers_local = v8::Object::New(isolate);
+	installers.Reset(isolate, installers_local);
+	v8::TryCatch caught(isolate);
+	v8::Local<v8::Script> script;
+	v8::Local<v8::Value> layer;
+	String cache_path = layer_code_cache_path();
+	godot::PackedByteArray cache_bytes;
+	if (!cache_path.is_empty() && godot::FileAccess::file_exists(cache_path)) cache_bytes = godot::FileAccess::get_file_as_bytes(cache_path);
+	v8::ScriptCompiler::CachedData* cached = cache_bytes.is_empty() ? nullptr : new v8::ScriptCompiler::CachedData(cache_bytes.ptr(), static_cast<int>(cache_bytes.size()));
+	v8::ScriptCompiler::Source compile_source(v8::String::NewFromUtf8(isolate, layer_source).ToLocalChecked(), cached);
+	if (!v8::ScriptCompiler::Compile(local, &compile_source, cached != nullptr ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions).ToLocal(&script) || !script->Run(local).ToLocal(&layer)) {
+		report(caught, "the JS layer");
+		return;
+	}
+	if (cached != nullptr) godot::UtilityFunctions::print_verbose("TypeScript: code cache ", cache_path, cached->rejected ? " rejected" : " accepted");
+	if (!cache_path.is_empty() && (cached == nullptr || cached->rejected)) {
+		layer_script.Reset(isolate, script->GetUnboundScript());
+		layer_code_cache_to_write = cache_path;
+	}
+	v8::Local<v8::Value> arguments[3] = {namespace_local, scratch_local, installers_local};
+	if (layer.As<v8::Function>()->Call(local, local->Global(), 3, arguments).IsEmpty()) {
+		report(caught, "the JS layer");
+		return;
+	}
+	const char* value_names[] = {"Vector2", "Vector2i", "Rect2", "Rect2i", "Vector3", "Vector3i", "Transform2D", "Vector4", "Vector4i", "Plane", "Quaternion", "AABB", "Basis", "Transform3D", "Projection", "Color", "RID"};
+	const Variant::Type value_types[] = {Variant::VECTOR2, Variant::VECTOR2I, Variant::RECT2, Variant::RECT2I, Variant::VECTOR3, Variant::VECTOR3I, Variant::TRANSFORM2D, Variant::VECTOR4, Variant::VECTOR4I, Variant::PLANE, Variant::QUATERNION, Variant::AABB, Variant::BASIS, Variant::TRANSFORM3D, Variant::PROJECTION, Variant::COLOR, Variant::RID};
+	for (size_t at = 0; at < sizeof(value_types) / sizeof(value_types[0]); ++at) {
+		v8::Local<v8::Value> constructor = namespace_local->Get(local, v8::String::NewFromUtf8(isolate, value_names[at]).ToLocalChecked()).ToLocalChecked();
+		if (!constructor->IsFunction()) continue;
+		value_constructors[value_types[at]].Reset(isolate, constructor.As<v8::Function>());
+		v8::Local<v8::Object> prototype = constructor.As<v8::Function>()->Get(local, v8::String::NewFromUtf8Literal(isolate, "prototype")).ToLocalChecked().As<v8::Object>();
+		value_prototypes[prototype->GetIdentityHash()] = {v8::Global<v8::Object>(isolate, prototype), value_types[at]};
+	}
+	v8::Local<v8::Script> chain_script = v8::Script::Compile(local, v8::String::NewFromUtf8Literal(isolate, "(promise, exported) => promise.then(() => exported)")).ToLocalChecked();
+	namespace_after.Reset(isolate, chain_script->Run(local).ToLocalChecked().As<v8::Function>());
+}
+
+// Runs a few frames after the godot module has evaluated, so the cache also holds the bytecode of every class
+// installer, and the first frame does not pay for CreateCodeCache and the file.
+void Runtime::write_layer_code_cache() {
+	if (layer_code_cache_to_write.is_empty()) return;
+	String path = layer_code_cache_to_write;
+	layer_code_cache_to_write = String();
+	std::unique_ptr<v8::ScriptCompiler::CachedData> data(v8::ScriptCompiler::CreateCodeCache(layer_script.Get(isolate)));
+	layer_script.Reset();
+	if (data == nullptr || data->length <= 0) return;
+	String directory = path.get_base_dir();
+	godot::DirAccess::make_dir_recursive_absolute(directory);
+	String written = path.get_basename() + "." + String::num_int64(godot::OS::get_singleton()->get_process_id()) + ".tmp";
+	godot::Ref<godot::FileAccess> file = godot::FileAccess::open(written, godot::FileAccess::WRITE);
+	if (file.is_null()) return;
+	file->store_buffer(data->data, static_cast<uint64_t>(data->length));
+	bool stored = file->get_error() == godot::OK;
+	file->close();
+	if (!stored || godot::DirAccess::rename_absolute(written, path) != godot::OK) {
+		godot::DirAccess::remove_absolute(written);
+		return;
+	}
+	godot::UtilityFunctions::print_verbose("TypeScript: code cache ", path, " written, ", data->length, " bytes");
+	remove_old_layer_code_caches(directory);
+}
+
+v8::Local<v8::String> Runtime::property_key(const godot::StringName& name) {
+	const v8::Eternal<v8::String>* found = property_keys.getptr(name);
+	if (found != nullptr) return found->Get(isolate);
+	godot::CharString text = godot::String(name).utf8();
+	v8::Local<v8::String> key = v8::String::NewFromUtf8(isolate, text.get_data(), v8::NewStringType::kInternalized, text.length()).ToLocalChecked();
+	if (property_keys.size() < PROPERTY_KEYS_KEPT) property_keys.insert(name, v8::Eternal<v8::String>(isolate, key));
+	return key;
+}
+
+v8::Local<v8::Function> Runtime::ensure_class(int index) {
+	ClassState& state = classes[index];
+	if (state.installed) return state.constructor.Get(isolate);
+	int parent = jsb::classes[index].parent;
+	v8::Local<v8::Function> parent_constructor;
+	if (parent >= 0) parent_constructor = ensure_class(parent);
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::Function> constructor = state.template_.Get(isolate)->GetFunction(local).ToLocalChecked();
+	if (!parent_constructor.IsEmpty()) constructor->SetPrototypeV2(local, parent_constructor).Check();
+	state.constructor.Reset(isolate, constructor);
+	state.installed = true;
+	v8::Local<v8::Object> prototype = constructor->Get(local, v8::String::NewFromUtf8Literal(isolate, "prototype")).ToLocalChecked().As<v8::Object>();
+	prototype->SetPrivate(local, class_key.Get(isolate), v8::Integer::New(isolate, index)).Check();
+	v8::Local<v8::Value> installer;
+	if (installers.Get(isolate)->Get(local, v8::String::NewFromUtf8(isolate, jsb::classes[index].name).ToLocalChecked()).ToLocal(&installer) && installer->IsFunction()) {
+		v8::TryCatch caught(isolate);
+		v8::Local<v8::Value> arguments[2] = {prototype, constructor};
+		if (installer.As<v8::Function>()->Call(local, local->Global(), 2, arguments).IsEmpty()) report(caught, String("installing ") + jsb::classes[index].name);
+	}
+	return constructor;
+}
+
+int Runtime::class_index_of_name(const StringName& name) const {
+	const int* found = class_by_name.getptr(name);
+	return found == nullptr ? -1 : *found;
+}
+
+int Runtime::class_index_of(GDExtensionObjectPtr owner) const {
+	StringName name;
+	godot::gdextension_interface::object_get_class_name(owner, godot::gdextension_interface::library, name._native_ptr());
+	godot::ClassDBSingleton* class_db = godot::ClassDBSingleton::get_singleton();
+	while (name != StringName()) {
+		int index = class_index_of_name(name);
+		if (index >= 0) return index;
+		name = class_db->get_parent_class(name);
+	}
+	return class_index_of_name("Object");
+}
+
+void Runtime::attach(V8Binding* binding, v8::Local<v8::Object> object, bool owns_reference) {
+	bool releases_old = false;
+	if (!binding->wrapper.IsEmpty() && !(binding->wrapper == object)) {
+		releases_old = binding->ref_counted;
+		binding->wrapper.ClearWeak();
+		binding->replaced.emplace_back(isolate, binding->wrapper.Get(isolate));
+		binding->replaced.back().SetWeak();
+	}
+	binding->wrapper.Reset(isolate, object);
+	adopt_wrapper(binding, releases_old, owns_reference);
+}
+
+v8::Local<v8::Value> Runtime::wrap(GDExtensionObjectPtr owner, bool owns_reference) {
+	if (owner == nullptr) return v8::Null(isolate);
+	V8Binding* binding = v8_binding(binding_of(owner));
+	if (!binding->wrapper.IsEmpty()) {
+		if (owns_reference) unreference(owner);
+		return binding->wrapper.Get(isolate);
+	}
+	int index = class_index_of(owner);
+	ensure_class(index);
+	v8::Local<v8::Object> object = classes[index].instance_template.Get(isolate)->NewInstance(local_context()).ToLocalChecked();
+	object->SetAlignedPointerInInternalField(0, owner);
+	attach(binding, object, owns_reference);
+	return object;
+}
+
+String Runtime::exception_text(v8::TryCatch& caught) const {
+	String text = string_from_js(isolate, caught.Exception());
+	v8::Local<v8::Value> stack;
+	if (caught.StackTrace(local_context()).ToLocal(&stack) && stack->IsString()) text = string_from_js(isolate, stack);
+	return text;
+}
+
+void Runtime::report(v8::TryCatch& caught, const String& where) const {
+	String text = exception_text(caught);
+	godot::UtilityFunctions::push_error("JavaScript error in ", where, ": ", text);
+}
+
+void Runtime::forget_rejection(v8::Local<v8::Promise> promise) {
+	for (size_t at = 0; at < unhandled_rejections.size(); ++at) {
+		if (unhandled_rejections[at].first == promise) {
+			unhandled_rejections.erase(unhandled_rejections.begin() + static_cast<std::ptrdiff_t>(at));
+			return;
+		}
+	}
+}
+
+String Runtime::value_text(v8::Local<v8::Value> value) const {
+	v8::Local<v8::Value> stack;
+	if (value->IsObject() && value.As<v8::Object>()->Get(local_context(), v8::String::NewFromUtf8Literal(isolate, "stack")).ToLocal(&stack) && stack->IsString()) return string_from_js(isolate, stack);
+	return string_from_js(isolate, value);
+}
+
+ImportResolution Runtime::resolve_specifier(const String& specifier, const String& referrer) const {
+	return jsb::resolve_import(specifier, referrer, imports);
+}
+
+String Runtime::prelude_path() const {
+	String prelude = godot::ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
+	return prelude.is_empty() ? String() : resolve_specifier(prelude, "res://").path;
+}
+
+String Runtime::path_of_module(v8::Local<v8::Module> module) const {
+	auto range = module_paths.equal_range(module->GetIdentityHash());
+	for (auto entry = range.first; entry != range.second; ++entry)
+		if (entry->second.first == module) return entry->second.second;
+	return "res://";
+}
+
+v8::Local<v8::Module> Runtime::godot_module_local() {
+	if (!godot_module.IsEmpty()) return godot_module.Get(isolate);
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::Array> names = namespace_object.Get(isolate)->GetOwnPropertyNames(local, static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS)).ToLocalChecked();
+	std::vector<v8::Local<v8::String>> export_names;
+	for (uint32_t at = 0; at < names->Length(); ++at) {
+		v8::Local<v8::Value> name = names->Get(local, at).ToLocalChecked();
+		if (!name->IsString() || string_from_js(isolate, name).begins_with("$")) continue;
+		export_names.push_back(name.As<v8::String>());
+		godot_export_names.emplace_back(isolate, name.As<v8::String>());
+	}
+	v8::Local<v8::Module> module = v8::Module::CreateSyntheticModule(isolate, v8::String::NewFromUtf8Literal(isolate, "godot"), v8::MemorySpan<const v8::Local<v8::String>>(export_names.data(), export_names.size()), godot_module_steps);
+	godot_module.Reset(isolate, module);
+	module_paths.emplace(module->GetIdentityHash(), std::make_pair(v8::Global<v8::Module>(isolate, module), String("godot")));
+	return module;
+}
+
+v8::MaybeLocal<v8::Module> Runtime::compile_module(const String& source, const String& path, String& error) {
+	v8::EscapableHandleScope scope(isolate);
+	v8::TryCatch caught(isolate);
+	v8::ScriptOrigin origin(string_to_js(isolate, path), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
+	v8::ScriptCompiler::Source compiled_source(string_to_js(isolate, source), origin);
+	v8::Local<v8::Module> module;
+	if (!v8::ScriptCompiler::CompileModule(isolate, &compiled_source).ToLocal(&module)) {
+		return {};
+	}
+	module_paths.emplace(module->GetIdentityHash(), std::make_pair(v8::Global<v8::Module>(isolate, module), path));
+	return scope.Escape(module);
+}
+
+v8::MaybeLocal<v8::Module> Runtime::module_at(const String& path, String& error) {
+	godot::Ref<godot::TypeScript> script = godot::ResourceLoader::get_singleton()->load(path);
+	if (script.is_null()) {
+		error = String("no JavaScript at ") + path;
+		return {};
+	}
+	loaded_scripts[path.utf8().get_data()] = script;
+	return compiled_module(*script.ptr(), error);
+}
+
+v8::MaybeLocal<v8::Object> Runtime::evaluate_now(v8::Local<v8::Module> module, String& error) {
+	v8::EscapableHandleScope scope(isolate);
+	v8::Local<v8::Context> local = local_context();
+	v8::TryCatch caught(isolate);
+	if (module->GetStatus() == v8::Module::kErrored) {
+		error = value_text(module->GetException());
+		return {};
+	}
+	if (module->GetStatus() == v8::Module::kUninstantiated && module->InstantiateModule(local, resolve_import).IsNothing()) {
+		error = exception_text(caught);
+		return {};
+	}
+	if (module->IsGraphAsync()) {
+		error = "it, or a module it imports, uses top-level await. Godot needs a script's class as soon as it loads the script, so a script's imports must load synchronously: await inside _ready, or load that module with import()";
+		return {};
+	}
+	v8::Local<v8::Value> evaluated;
+	if (!module->Evaluate(local).ToLocal(&evaluated)) {
+		error = exception_text(caught);
+		return {};
+	}
+	if (evaluated->IsPromise() && evaluated.As<v8::Promise>()->State() == v8::Promise::kRejected) {
+		v8::Local<v8::Promise> promise = evaluated.As<v8::Promise>();
+		promise->MarkAsHandled();
+		forget_rejection(promise);
+		error = value_text(promise->Result());
+		return {};
+	}
+	return scope.Escape(module->GetModuleNamespace().As<v8::Object>());
+}
+
+int Runtime::native_class_of_prototype(v8::Local<v8::Object> object) const {
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::Value> index;
+	if (!object->GetPrivate(local, class_key.Get(isolate)).ToLocal(&index) || !index->IsInt32()) return -1;
+	int found = index.As<v8::Int32>()->Value();
+	v8::Local<v8::Value> native_prototype;
+	if (!classes[found].constructor.Get(isolate)->Get(local, v8::String::NewFromUtf8Literal(isolate, "prototype")).ToLocal(&native_prototype)) return -1;
+	return native_prototype->StrictEquals(object) ? found : -1;
+}
+
+int Runtime::native_base_of(v8::Local<v8::Object> prototype) const {
+	v8::Local<v8::Value> current = prototype;
+	while (current->IsObject()) {
+		int found = native_class_of_prototype(current.As<v8::Object>());
+		if (found >= 0) return found;
+		current = current.As<v8::Object>()->GetPrototypeV2();
+	}
+	return -1;
+}
+
+void* Runtime::script_of_constructor(v8::Local<v8::Value> constructor) const {
+	if (!constructor->IsFunction()) return nullptr;
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::Value> found;
+	if (!constructor.As<v8::Object>()->GetPrivate(local, script_key.Get(isolate)).ToLocal(&found) || !found->IsExternal()) return nullptr;
+	return found.As<v8::External>()->Value();
+}
+
+void Runtime::set_script_of_constructor(v8::Local<v8::Function> constructor, void* script) const {
+	constructor->SetPrivate(local_context(), script_key.Get(isolate), v8::External::New(isolate, script)).Check();
+}
+
+v8::MaybeLocal<v8::Object> Runtime::instantiate(v8::Local<v8::Function> constructor, GDExtensionObjectPtr owner) {
+	if (constructing_owner == owner && !constructing_object.IsEmpty()) return constructing_object.Get(isolate);
+	pending_owner = owner;
+	v8::MaybeLocal<v8::Object> created = constructor->NewInstance(local_context(), 0, nullptr);
+	pending_owner = nullptr;
+	return created;
+}
+
+namespace {
+
+void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	v8::Isolate* isolate = info.GetIsolate();
+	Runtime* runtime = Runtime::existing();
+	if (!info.IsConstructCall()) return throw_type_error(isolate, "Godot classes are constructed with new");
+	int index = info.Data().As<v8::Integer>()->Value();
+	const ClassEntry& entry = jsb::classes[index];
+	GDExtensionObjectPtr owner = runtime->pending_owner;
+	runtime->pending_owner = nullptr;
+	bool created = false;
+	if (owner == nullptr) {
+		if (!entry.instantiable) {
+			std::string message = std::string(entry.name) + " cannot be instantiated";
+			return throw_type_error(isolate, message.c_str());
+		}
+		owner = godot::gdextension_interface::classdb_construct_object2(runtime->classes[index].name._native_ptr());
+		created = true;
+		int64_t postinitialize = godot::Object::NOTIFICATION_POSTINITIALIZE;
+		GDExtensionBool reversed = 0;
+		const GDExtensionConstTypePtr notification_arguments[2] = {&postinitialize, &reversed};
+		godot::gdextension_interface::object_method_bind_ptrcall(runtime->notification_method->bind, owner, notification_arguments, nullptr);
+		if (entry.ref_counted) {
+			GDExtensionBool initialized = 0;
+			godot::gdextension_interface::object_method_bind_ptrcall(runtime->init_ref_method->bind, owner, nullptr, &initialized);
+		}
+	}
+	v8::Local<v8::Object> self = info.This();
+	self->SetAlignedPointerInInternalField(0, owner);
+	V8Binding* binding = v8_binding(binding_of(owner));
+	bool scripted = !info.NewTarget()->StrictEquals(runtime->classes[index].constructor.Get(isolate));
+	binding->scripted = scripted;
+	runtime->attach(binding, self, created && entry.ref_counted);
+	if (created && scripted) {
+		void* script = runtime->script_of_constructor(info.NewTarget());
+		if (script == nullptr) return throw_type_error(isolate, "a class extending a Godot class must be loaded as a script resource");
+		godot::Variant script_variant(static_cast<godot::Object*>(script));
+		const GDExtensionConstTypePtr arguments[1] = {script_variant._native_ptr()};
+		runtime->constructing_owner = owner;
+		runtime->constructing_object.Reset(isolate, self);
+		godot::gdextension_interface::object_method_bind_ptrcall(runtime->set_script_method->bind, owner, arguments, nullptr);
+		runtime->constructing_owner = nullptr;
+		runtime->constructing_object.Reset();
+	}
+}
+
+void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	GDExtensionObjectPtr owner = receiver(info);
+	if (owner == nullptr) return throw_freed(info);
+	if (is_ref_counted(owner)) return throw_type_error(info.GetIsolate(), "a RefCounted object is freed by dropping its references");
+	godot::gdextension_interface::object_destroy(owner);
+}
+
+void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+	info.GetReturnValue().Set(Runtime::existing()->ensure_class(info.Data().As<v8::Integer>()->Value()));
+}
+
+void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
+	int index = info.Data().As<v8::Integer>()->Value();
+	StringName name(singletons[index].name);
+	GDExtensionObjectPtr owner = godot::gdextension_interface::global_get_singleton(name._native_ptr());
+	Runtime* runtime = Runtime::existing();
+	v8::Local<v8::Value> wrapped = runtime->wrap(owner, false);
+	if (wrapped->IsObject()) {
+		v8::Isolate* isolate = info.GetIsolate();
+		v8::Local<v8::Context> local = runtime->local_context();
+		v8::Local<v8::Object> singleton = wrapped.As<v8::Object>();
+		Binding* binding = binding_of(owner);
+		binding->scripted = true;
+		update_strength(binding);
+		int class_index = runtime->class_index_of(owner);
+		while (class_index >= 0) {
+			v8::Local<v8::Function> constructor = runtime->ensure_class(class_index);
+			v8::Local<v8::Array> keys = constructor->GetOwnPropertyNames(local, static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS)).ToLocalChecked();
+			for (uint32_t at = 0; at < keys->Length(); ++at) {
+				v8::Local<v8::Value> key = keys->Get(local, at).ToLocalChecked();
+				if (singleton->HasOwnProperty(local, key.As<v8::Name>()).FromMaybe(true)) continue;
+				singleton->DefineOwnProperty(local, key.As<v8::Name>(), constructor->Get(local, key).ToLocalChecked(), v8::ReadOnly).Check();
+			}
+			class_index = jsb::classes[class_index].parent;
+			if (class_index >= 0 && std::string(jsb::classes[class_index].name) == "Object") break;
+		}
+	}
+	info.GetReturnValue().Set(wrapped);
+}
+
+v8::MaybeLocal<v8::Module> resolve_import(v8::Local<v8::Context>, v8::Local<v8::String> specifier, v8::Local<v8::FixedArray>, v8::Local<v8::Module> referrer) {
+	Runtime* runtime = Runtime::existing();
+	v8::Isolate* isolate = runtime->isolate;
+	String name = string_from_js(isolate, specifier);
+	if (name == "godot") return runtime->godot_module_local();
+	ImportResolution resolved = runtime->resolve_specifier(name, runtime->path_of_module(referrer));
+	String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script") : resolved.error;
+	v8::Local<v8::Module> module;
+	if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+		isolate->ThrowException(v8::Exception::TypeError(string_to_js(isolate, String("import '") + name + String("': ") + error)));
+		return {};
+	}
+	return module;
+}
+
+v8::MaybeLocal<v8::Value> godot_module_steps(v8::Local<v8::Context> context, v8::Local<v8::Module> module) {
+	Runtime* runtime = Runtime::existing();
+	v8::Isolate* isolate = runtime->isolate;
+	v8::Local<v8::Object> namespace_local = runtime->namespace_object.Get(isolate);
+	for (const v8::Global<v8::String>& name : runtime->godot_export_names) {
+		v8::Local<v8::String> key = name.Get(isolate);
+		v8::Local<v8::Value> value;
+		if (!namespace_local->Get(context, key).ToLocal(&value)) return {};
+		if (module->SetSyntheticModuleExport(isolate, key, value).IsNothing()) return {};
+	}
+	if (!runtime->layer_code_cache_to_write.is_empty()) runtime->layer_code_cache_frames_left = LAYER_CODE_CACHE_DELAY_FRAMES;
+	return v8::Undefined(isolate);
+}
+
+v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v8::Local<v8::Data>, v8::Local<v8::Value> resource_name, v8::Local<v8::String> specifier, v8::Local<v8::FixedArray>) {
+	Runtime* runtime = Runtime::existing();
+	v8::Isolate* isolate = runtime->isolate;
+	v8::EscapableHandleScope scope(isolate);
+	v8::Local<v8::Promise::Resolver> resolver = v8::Promise::Resolver::New(context).ToLocalChecked();
+	String name = string_from_js(isolate, specifier);
+	v8::Local<v8::Module> module;
+	if (name == "godot") {
+		module = runtime->godot_module_local();
+	} else {
+		String referrer = resource_name->IsString() ? string_from_js(isolate, resource_name) : String("res://");
+		ImportResolution resolved = runtime->resolve_specifier(name, referrer);
+		String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported") : resolved.error;
+		if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+			resolver->Reject(context, v8::Exception::TypeError(string_to_js(isolate, String("import('") + name + String("'): ") + error))).Check();
+			return scope.Escape(resolver->GetPromise());
+		}
+	}
+	v8::TryCatch caught(isolate);
+	v8::Local<v8::Value> evaluated;
+	if (module->GetStatus() == v8::Module::kUninstantiated && module->InstantiateModule(context, resolve_import).IsNothing()) {
+		resolver->Reject(context, caught.HasCaught() ? caught.Exception() : v8::Exception::Error(string_to_js(isolate, String("import('") + name + String("') failed")))).Check();
+		return scope.Escape(resolver->GetPromise());
+	}
+	if (!module->Evaluate(context).ToLocal(&evaluated)) {
+		resolver->Reject(context, caught.HasCaught() ? caught.Exception() : v8::Exception::Error(string_to_js(isolate, String("import('") + name + String("') failed")))).Check();
+		return scope.Escape(resolver->GetPromise());
+	}
+	v8::Local<v8::Value> arguments[2] = {evaluated, module->GetModuleNamespace()};
+	v8::Local<v8::Value> chained;
+	if (!runtime->namespace_after.Get(isolate)->Call(context, v8::Undefined(isolate), 2, arguments).ToLocal(&chained) || !chained->IsPromise()) return {};
+	return scope.Escape(chained.As<v8::Promise>());
+}
+
+void initialize_import_meta(v8::Local<v8::Context> context, v8::Local<v8::Module> module, v8::Local<v8::Object> meta) {
+	Runtime* runtime = Runtime::existing();
+	meta->CreateDataProperty(context, v8::String::NewFromUtf8Literal(runtime->isolate, "url"), string_to_js(runtime->isolate, runtime->path_of_module(module))).Check();
+}
+
+}
+
+}
