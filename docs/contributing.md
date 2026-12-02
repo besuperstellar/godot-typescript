@@ -158,7 +158,7 @@ To try the debugger:
 Most changes need only this computer's build. Building for Android or the web needs a toolchain of its own.
 
 - **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17). Godot's Android export templates must be installed.
-- **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its test needs Godot's `web_dlink_nothreads_release` export template and Google Chrome.
+- **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its test needs Google Chrome and three of Godot's export templates: `web_dlink_nothreads_release`, which the web export uses, and `web_dlink_release` and `web_nothreads_release`, for the exports the extension must refuse (Thread Support on, Extensions Support off).
 - **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
 
 Here's what each platform's build does:

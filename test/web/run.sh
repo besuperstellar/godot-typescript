@@ -63,6 +63,10 @@ refused() {
 	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release Web "$folder/index.html" > "$folder/export.log" 2>&1; then
 		cat "$folder/export.log"; echo "run.sh: an export with $1 succeeded" >&2; exit 1
 	fi
+	# Godot checks its export templates before any export plugin runs: a missing template refuses the export first.
+	if grep -q "No export template found" "$folder/export.log"; then
+		cat "$folder/export.log"; echo "run.sh: Godot refused the export with $1 before its guard ran: install the template named above" >&2; exit 1
+	fi
 	grep -q "typescript web export: .*$2" "$folder/export.log" || { cat "$folder/export.log"; echo "run.sh: an export with $1 did not name its guard ($2)" >&2; exit 1; }
 	[ ! -f "$folder/index.html" ] || { echo "run.sh: an export with $1 left index.html" >&2; exit 1; }
 	rm -rf "$folder"

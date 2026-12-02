@@ -283,6 +283,16 @@ jobs:
         with:
           name: web_dlink_nothreads_release.zip
 
+      # Two more for test/web/run.sh's refused exports, Thread Support on and Extensions Support off: Godot refuses an
+      # export whose template is missing before the extension's guards run.
+      - uses: ./.github/actions/godot-template
+        with:
+          name: web_dlink_release.zip
+
+      - uses: ./.github/actions/godot-template
+        with:
+          name: web_nothreads_release.zip
+
       - name: The web exports
         run: |
           ccache -z
