@@ -4,6 +4,8 @@
 #include <godot_cpp/classes/editor_export_plugin.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 
+#include "web_export.h"
+
 namespace godot {
 
 // Strips each .ts with the editor's own type stripper as it is exported, adding the JavaScript under the .ts's own
@@ -22,7 +24,11 @@ class TypeScriptExportPlugin : public EditorExportPlugin {
 	int64_t stripped_count = 0;
 	int64_t stripped_usec = 0;
 	bool web = false; // the export's features include "web"
+	WebExportGathered web_gathered;
+
+	void gather_extension(const String& path);
 	void fail(const String& failure);
+	void write_web_export();
 
 protected:
 	static void _bind_methods() {}

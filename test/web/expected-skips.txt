@@ -1,0 +1,9 @@
+# The checks the suite skips in headless Chrome, as "<name>: <reason>" after "[typescript-test] skipped: ": run.sh
+# fails when a run's skips differ, so a check that starts skipping (a lost --expose-gc, say) is seen.
+console is routed to Godot, not V8's silent built-in: on the web: scripts share the browser's console, where Godot's web build prints
+scripts see no gc global: on the web: scripts share the page's globals, and the test harness gives the page the browser's gc
+a field initialiser that contradicts its declared default is reported once per script: on the web: the page does not compare an instance's fields with their declared defaults
+a field named like a native property warns once per script: on the web: the page does not compare an instance's fields with its native properties
+an export has no type stripper to strip a .ts it did not export: on the web: the page runs only the modules its export holds
+a V8 syntax error names its file, line and column: an export has no type stripper for a .ts it did not export
+a module the module list lacks warns that the list is out of date: on the web: the page evaluates only the modules its export holds

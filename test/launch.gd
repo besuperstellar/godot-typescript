@@ -13,4 +13,8 @@ func _ready() -> void:
 	for argument in OS.get_cmdline_user_args():
 		if argument.begins_with("--scene="):
 			scene = argument.trim_prefix("--scene=")
+	if OS.has_feature("web"):
+		var from_page: Variant = JavaScriptBridge.eval("new URLSearchParams(location.search).get('scene') ?? ''", true)
+		if from_page is String and not from_page.is_empty():
+			scene = from_page
 	get_tree().change_scene_to_file.call_deferred(scene)

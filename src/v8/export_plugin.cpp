@@ -1,5 +1,6 @@
 #include "export_plugin.h"
 
+#include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/editor_file_system.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
@@ -67,7 +68,12 @@ bool TypeScriptExportPlugin::_supports_platform(const Ref<EditorExportPlatform>&
 void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bool, const String& path, uint32_t) {
 	export_path = path;
 	web = features.has("web");
+	web_gathered = WebExportGathered();
+	web_gathered.features = features;
 	ProjectSettings* settings = ProjectSettings::get_singleton();
+	web_gathered.project_imports = settings->get_setting("typescript/imports", Dictionary());
+	web_gathered.evaluate_at_start = settings->get_setting("typescript/modules/evaluate_at_start", PackedStringArray());
+	web_gathered.expected_to_fail = settings->get_setting("typescript/modules/expected_to_fail", PackedStringArray());
 	// Linux, Windows (unless the pack is embedded) and the web write <name>.pck beside the file at the export path; a
 	// .pck or a .zip at that path is the whole export.
 	Ref<EditorExportPlatform> platform = get_export_platform();
@@ -89,6 +95,21 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	add_file(DECLARATIONS_FILE, declarations_file_text(true).to_utf8_buffer(), false);
 }
 
+// The extension's own .gdextension: where its web library is, read from the file, and whether the page's files are
+// beside it.
+void TypeScriptExportPlugin::gather_extension(const String& path) {
+	web_gathered.packed_extension = true;
+	Ref<ConfigFile> config;
+	config.instantiate();
+	if (config->load(path) != OK) return;
+	String library = config->get_value("libraries", "web.nothreads.wasm32", String());
+	if (library.is_empty()) return;
+	web_gathered.wasm_library = library.is_relative_path() ? path.get_base_dir().path_join(library) : library;
+	web_gathered.wasm_library_exists = FileAccess::file_exists(web_gathered.wasm_library);
+	String page = web_gathered.wasm_library.get_base_dir().path_join("web");
+	web_gathered.page_files_exist = FileAccess::file_exists(page.path_join("page.js")) && FileAccess::file_exists(page.path_join("godot.js"));
+}
+
 void TypeScriptExportPlugin::fail(const String& failure) {
 	failures.push_back(failure);
 	UtilityFunctions::push_error(failure.begins_with("typescript web export: ") ? failure : String("TypeScript: ") + failure);
@@ -97,6 +118,7 @@ void TypeScriptExportPlugin::fail(const String& failure) {
 }
 
 void TypeScriptExportPlugin::_export_file(const String& path, const String&, const PackedStringArray&) {
+	if (web && path.get_file() == "typescript.gdextension") gather_extension(path);
 	TsExportAction action = ts_export_action(path);
 	if (action == TsExportAction::Keep) return;
 	skip(); // a .ts, a .d.ts or a tsconfig.json: no TypeScript source reaches an export
@@ -109,6 +131,8 @@ void TypeScriptExportPlugin::_export_file(const String& path, const String&, con
 		failure = path + String(": the JavaScript runtime has shut down");
 	else if (runtime->strip_types(FileAccess::get_file_as_string(path), path, stripped, failure)) {
 		PackedByteArray javascript = stripped.to_utf8_buffer();
+		// On the web the page runs the module from scripts/, and the pck keeps an empty one for Godot's loader.
+		if (web) web_gathered.modules.emplace_back(path, javascript);
 		add_file(path, web ? PackedByteArray() : javascript, false);
 		stripped_count += 1;
 		stripped_usec += static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
@@ -117,10 +141,38 @@ void TypeScriptExportPlugin::_export_file(const String& path, const String&, con
 	fail(failure);
 }
 
+// After the platform wrote index.html: plans the page's part, then writes all of it, or fails the export with
+// nothing written.
+void TypeScriptExportPlugin::write_web_export() {
+	jsb::Runtime* runtime = jsb::Runtime::get();
+	web_gathered.prelude = runtime == nullptr ? String() : runtime->prelude_path();
+	String html = FileAccess::get_file_as_string(export_path);
+	WebExportPlan plan = web_export_plan(web_gathered, html);
+	for (const String& error : plan.errors) fail(error);
+	if (!failures.is_empty()) return;
+	String folder = export_path.get_base_dir();
+	String page = web_gathered.wasm_library.get_base_dir().path_join("web");
+	plan.files.emplace_back("typescript/page.js", FileAccess::get_file_as_bytes(page.path_join("page.js")));
+	plan.files.emplace_back("typescript/godot.js", FileAccess::get_file_as_bytes(page.path_join("godot.js")));
+	plan.files.emplace_back("typescript/csp-hashes.txt", plan.csp_hashes.to_utf8_buffer());
+	plan.files.emplace_back(export_path.get_file(), plan.html.to_utf8_buffer());
+	for (const std::pair<String, PackedByteArray>& file : plan.files) {
+		String target = folder.path_join(file.first);
+		DirAccess::make_dir_recursive_absolute(target.get_base_dir());
+		Ref<FileAccess> written = FileAccess::open(target, FileAccess::WRITE);
+		if (written.is_null() || !written->store_buffer(file.second)) {
+			fail(String("typescript web export: could not write ") + target);
+			return;
+		}
+	}
+	UtilityFunctions::print_verbose("TypeScript: the page imports ", web_start_manifest(web_gathered).size(), " of ", static_cast<int64_t>(web_gathered.modules.size()), " modules before the engine starts");
+}
+
 // Runs after Godot has written the export (a .pck in place, a .zip or .apk moved there from a temporary file, an
 // executable or web page with its .pck beside it), so what is at export_path and pack_beside_path is this export's.
 void TypeScriptExportPlugin::_export_end() {
 	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1), " ms");
+	if (web_export_applies(web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
 	if (failures.is_empty()) return;
 	FailedExportSteps steps = failed_export_steps(failures, is_command_line_export());
 	UtilityFunctions::push_error(steps.message);
