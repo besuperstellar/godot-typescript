@@ -181,6 +181,7 @@ void promise_rejected(v8::PromiseRejectMessage message) {
 
 void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info);
+void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info);
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
@@ -399,6 +400,22 @@ Runtime::Runtime() {
 	isolate->SetHostInitializeImportMetaObjectCallback(initialize_import_meta);
 	install_layer();
 	run_prelude();
+	evaluate_at_start();
+}
+
+// typescript/modules/evaluate_at_start's modules, before the first script class is used: natively "at start-up" is
+// when JavaScript is first used, which can be a start-up module's own compile. Each module evaluates during its
+// import() call; only the promise settles at the frame's checkpoint.
+void Runtime::evaluate_at_start() {
+	godot::PackedStringArray prefixes = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/evaluate_at_start", godot::PackedStringArray());
+	if (prefixes.is_empty()) return;
+	v8::HandleScope scope(isolate);
+	v8::Local<v8::Context> local = local_context();
+	v8::Local<v8::Value> evaluate_ahead;
+	if (!namespace_object.Get(isolate)->Get(local, v8::String::NewFromUtf8Literal(isolate, "evaluate_ahead")).ToLocal(&evaluate_ahead) || !evaluate_ahead->IsFunction()) return;
+	v8::TryCatch caught(isolate);
+	v8::Local<v8::Value> argument = to_js(godot::Variant(prefixes));
+	if (evaluate_ahead.As<v8::Function>()->Call(local, v8::Undefined(isolate), 1, &argument).IsEmpty()) report(caught, "evaluating typescript/modules/evaluate_at_start");
 }
 
 namespace {
@@ -544,6 +561,7 @@ void Runtime::install_layer() {
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_method"), v8::Function::New(local, value_method).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$module_manifest"), v8::Function::New(local, module_manifest).ToLocalChecked()).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
 	scratch_data = static_cast<double*>(buffer->Data());
@@ -841,6 +859,23 @@ void* Runtime::script_of_constructor(v8::Local<v8::Value> constructor) const {
 	return found.As<v8::External>()->Value();
 }
 
+// Compiles only the script whose module's default export is this constructor: modules evaluated ahead are many, and
+// compiling each would report every script's errors at the first `new`.
+void* Runtime::script_from_loaded_modules(v8::Local<v8::Value> constructor) {
+	v8::Local<v8::Context> local = local_context();
+	for (auto& loaded : loaded_scripts) {
+		godot::TypeScript* script = godot::Object::cast_to<godot::TypeScript>(loaded.second.ptr());
+		if (script == nullptr || script->class_ref < 0 || script_classes[script->class_ref]->module.IsEmpty()) continue;
+		v8::Local<v8::Module> module = script_classes[script->class_ref]->module.Get(isolate);
+		if (module->GetStatus() != v8::Module::kEvaluated) continue;
+		v8::Local<v8::Value> exported;
+		if (!module->GetModuleNamespace().As<v8::Object>()->Get(local, v8::String::NewFromUtf8Literal(isolate, "default")).ToLocal(&exported) || !exported->StrictEquals(constructor)) continue;
+		script->ensure();
+		break;
+	}
+	return script_of_constructor(constructor);
+}
+
 void Runtime::set_script_of_constructor(v8::Local<v8::Function> constructor, void* script) const {
 	constructor->SetPrivate(local_context(), script_key.Get(isolate), v8::External::New(isolate, script)).Check();
 }
@@ -888,6 +923,7 @@ void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	runtime->attach(binding, self, created && entry.ref_counted);
 	if (created && scripted) {
 		void* script = runtime->script_of_constructor(info.NewTarget());
+		if (script == nullptr) script = runtime->script_from_loaded_modules(info.NewTarget());
 		if (script == nullptr) return throw_type_error(isolate, "a class extending a Godot class must be loaded as a script resource");
 		godot::Variant script_variant(static_cast<godot::Object*>(script));
 		const GDExtensionConstTypePtr arguments[1] = {script_variant._native_ptr()};
@@ -906,6 +942,27 @@ void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	godot::TypeScript* script = static_cast<godot::TypeScript*>(runtime->script_of_constructor(info[0]));
 	if (script == nullptr || info.Length() < 2) return info.GetReturnValue().SetNull();
 	info.GetReturnValue().Set(to_js(script->default_of(StringName(string_from_js(info.GetIsolate(), info[1])))));
+}
+
+// G.$module_manifest(): { modules, expected_to_fail }, the declarations file's modules this build has, for
+// evaluate_ahead (src/js/modules.js).
+void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	static bool warned = false;
+	String problem;
+	godot::PackedStringArray listed = godot::module_manifest(problem);
+	// The headless writer (--write-declarations, read as TypeScriptEditorPlugin reads it) is writing the list.
+	if (!problem.is_empty() && !warned && !godot::OS::get_singleton()->get_cmdline_user_args().has("--write-declarations")) {
+		warned = true;
+		godot::UtilityFunctions::push_warning("TypeScript: no module manifest: ", problem, "; open the project in the editor, or run godot --headless --editor --path <project> -- --write-declarations");
+	}
+	godot::PackedStringArray modules;
+	godot::ResourceLoader* loader = godot::ResourceLoader::get_singleton();
+	for (const String& path : listed)
+		if (loader->exists(path)) modules.push_back(path);
+	godot::Dictionary manifest;
+	manifest["modules"] = modules;
+	manifest["expected_to_fail"] = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/expected_to_fail", godot::PackedStringArray());
+	info.GetReturnValue().Set(to_js(manifest));
 }
 
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {

@@ -107,6 +107,8 @@ public:
 	const MethodData* notification_method = nullptr;
 	std::vector<std::unique_ptr<ScriptClass>> script_classes; // indexed by ClassRef; null: free
 	std::vector<int> free_script_classes;
+	// Paths whose module a run evaluated when Godot first needed it, warned about once each.
+	godot::HashSet<godot::String> warned_evaluated_on_demand;
 	// Internalized keys for the property names the engine reads and writes on scripted objects. Eternal handles live
 	// as long as the isolate.
 	godot::HashMap<godot::StringName, v8::Eternal<v8::String>> property_keys;
@@ -142,6 +144,7 @@ public:
 	int native_base_of(v8::Local<v8::Object> prototype) const;
 	int native_class_of_prototype(v8::Local<v8::Object> object) const;
 	void* script_of_constructor(v8::Local<v8::Value> constructor) const;
+	void* script_from_loaded_modules(v8::Local<v8::Value> constructor);
 	void set_script_of_constructor(v8::Local<v8::Function> constructor, void* script) const;
 	v8::MaybeLocal<v8::Object> instantiate(v8::Local<v8::Function> constructor, GDExtensionObjectPtr owner);
 
@@ -150,6 +153,7 @@ private:
 	void build_classes();
 	void install_layer();
 	void run_prelude();
+	void evaluate_at_start();
 	void report_unhandled_rejections();
 };
 

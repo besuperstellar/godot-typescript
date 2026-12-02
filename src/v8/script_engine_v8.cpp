@@ -3,6 +3,7 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -12,6 +13,7 @@
 #include "script_engine.h"
 
 using godot::Dictionary;
+using godot::PackedStringArray;
 using godot::Ref;
 using godot::String;
 using godot::StringName;
@@ -25,6 +27,19 @@ namespace {
 
 ScriptClass& slot_of(Runtime* rt, script_engine::ClassRef script_class) {
 	return *rt->script_classes[static_cast<size_t>(script_class)];
+}
+
+// The warning for a module evaluated on demand. One that typescript/modules/evaluate_at_start names (a prefix ending
+// in "/" names a folder, as in src/js/modules.js) but the declarations file's module list lacks was added since the
+// list was written, and listing its folder again would not help.
+String evaluated_on_demand_warning(const String& path, const PackedStringArray& evaluate_at_start, const PackedStringArray& listed_modules) {
+	String warning = path + String(" was evaluated when Godot first needed it");
+	bool named = false;
+	for (const String& prefix : evaluate_at_start) named = named || (prefix.ends_with("/") ? path.begins_with(prefix) : path == prefix);
+	if (named && !listed_modules.has(path))
+		return warning + ", though typescript/modules/evaluate_at_start lists it. The module list in " + godot::DECLARATIONS_FILE +
+				" is out of date: open the project in the editor, or run godot --headless --editor --path <project> -- --write-declarations";
+	return warning + ". On the web a script's module must be evaluated ahead: list its folder in typescript/modules/evaluate_at_start, or call evaluate_ahead before loading it.";
 }
 
 struct ShadowedFieldsCheck {
@@ -141,6 +156,13 @@ bool load_class(TypeScript& script, StringName& base_type, String& error) {
 		UtilityFunctions::push_error("TypeScript: ", error);
 		if (writes_declarations) godot::put_failed_declarations(path, error);
 		return false;
+	}
+	// A module evaluated already (ahead, or as another's static import) is not evaluated on demand.
+	if (!godot::Engine::get_singleton()->is_editor_hint() && module_local->GetStatus() < v8::Module::kEvaluating && !rt->warned_evaluated_on_demand.has(path)) {
+		rt->warned_evaluated_on_demand.insert(path);
+		PackedStringArray evaluate_at_start = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/evaluate_at_start", PackedStringArray());
+		String problem;
+		UtilityFunctions::push_warning("TypeScript: ", evaluated_on_demand_warning(path, evaluate_at_start, godot::module_manifest(problem)));
 	}
 	v8::Local<v8::Object> exported_namespace;
 	if (!rt->evaluate_now(module_local, error).ToLocal(&exported_namespace)) {

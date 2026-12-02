@@ -229,6 +229,18 @@ export function declarationsSource(
     'export function is_instance_valid(value: unknown): boolean;',
     'export function to_signal<A extends unknown[]>(signal: Signal<A>): Promise<A>;',
     'export function to_signal(source: GodotObject, signal: string): Promise<Variant[]>;',
+    'export interface EvaluatedModules {',
+    '\treadonly evaluated: readonly string[]; // res:// paths, sorted (the manifest\'s order)',
+    '\treadonly failed: { readonly [path: string]: string }; // each module that threw, with its message',
+    '}',
+    '/**',
+    ' * Evaluates every module of the manifest whose res:// path starts with one of the prefixes (a folder ending in \'/\', or',
+    ' * a file), with import(), and resolves once all have settled. A module evaluated already (at start, as another\'s',
+    ' * import, or by an earlier call) settles at once and is listed in evaluated too. A module that throws is reported',
+    ' * with push_error, or quietly when typescript/modules/expected_to_fail lists it, and the rest still evaluate; the',
+    ' * promise never rejects. A listed module the build doesn\'t have is skipped.',
+    ' */',
+    'export function evaluate_ahead(prefixes: readonly string[]): Promise<EvaluatedModules>;',
     '}',
   ]
   return `${lines.join('\n')}\n`
