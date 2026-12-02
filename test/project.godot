@@ -30,6 +30,9 @@ bunnymark_now={
 
 [typescript]
 
+imports={
+"#test/imported-statically": "res://imported/imported-statically.ts"
+}
 modules/evaluate_at_start=PackedStringArray("res://src/")
 modules/expected_to_fail=PackedStringArray("res://ahead/throws-at-load.ts", "res://src/modules/late-script.ts", "res://src/modules/imports-later.ts")
 prelude="res://src/prelude.ts"

@@ -1,3 +1,4 @@
+import ImportedStatically from '#test/imported-statically';
 import { DirAccess, evaluate_ahead, FileAccess, ResourceLoader, Script } from 'godot';
 import Bunny from './bunny.ts';
 import { check, equal, inExport, onTarget, onWeb, skip, withLog, withLoggedErrors } from './check.ts';
@@ -50,6 +51,7 @@ export async function moduleTests(): Promise<void> {
 	await importsNameTheirTsFile();
 	javaScriptIsNoScript();
 	await modulesEvaluatedAhead();
+	await modulesEvaluatedOtherwise();
 	moduleListOutOfDate();
 }
 
@@ -102,6 +104,22 @@ function moduleListOutOfDate(): void {
 	} finally {
 		DirAccess.remove_absolute(path);
 	}
+}
+
+// A module the engine evaluated other than ahead (as another's static import, or through import()) counts as
+// evaluated on every target: its script loads, with no warning.
+async function modulesEvaluatedOtherwise(): Promise<void> {
+	const [statically, staticLog] = withLog(() => {
+		const script = ResourceLoader.load('res://imported/imported-statically.ts') as Script;
+		const node = new ImportedStatically();
+		const loaded = script.can_instantiate() && node.get_script() === script;
+		node.free();
+		return loaded;
+	});
+	check('a script a start module imports statically, through a bare name, loads with no warning', statically && staticLog.length === 0, staticLog.join(' | '));
+	await import('../imported/imported-later.ts');
+	const [later, laterLog] = withLog(() => (ResourceLoader.load('res://imported/imported-later.ts') as Script).can_instantiate());
+	check('a script import() evaluated loads with no warning', later && laterLog.length === 0, laterLog.join(' | '));
 }
 
 // test/ahead/ is outside typescript/modules/evaluate_at_start (res://src/): its script is evaluated on demand first,

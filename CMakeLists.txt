@@ -5,6 +5,9 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "The oldest macOS the library loads on" FORCE)
 endif()
+# Under Emscripten (the web preset) this file lets add_library(SHARED) make the wasm32 side module Godot's dlink web
+# templates load; natively it does nothing.
+set(CMAKE_PROJECT_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/cmake/emscripten_side_module.cmake")
 project(typescript LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -43,6 +46,12 @@ else()
 endif()
 
 include(FetchContent)
+if(EMSCRIPTEN)
+  # Godot's web export without threads loads only a side module built without them. One file serves both web
+  # templates, debug and release, as one native library does.
+  set(GODOTCPP_THREADS OFF CACHE BOOL "godot-cpp with threads; the web side is single-threaded")
+  set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp's build target")
+endif()
 set(GODOTCPP_API_VERSION "4.7" CACHE STRING "The Godot API godot-cpp generates its classes from")
 FetchContent_Declare(godot-cpp
   GIT_REPOSITORY https://github.com/godotengine/godot-cpp.git

@@ -100,6 +100,7 @@ import Shadowed from './shadowed.ts';
 import Textured from './textured.ts';
 import TexturedResource from './textured-resource.ts';
 import { constructions as unconstructedConstructions } from './unconstructed.ts';
+import { seamTests } from './seam-tests.ts';
 import { announceExpectedError, check, inExport, onTarget, onWeb, equal, near, NO_FORCED_COLLECTION, skip, summary, throws, withLog, withLoggedErrors } from './check.ts';
 import { moduleTests } from './module-tests.ts';
 import { typeStrippingTests } from './type-stripping-tests.ts';
@@ -301,6 +302,7 @@ export default class Suite extends Node {
 			await moduleTests();
 			await typeStrippingTests();
 			unicodeTests();
+			await seamTests(tree);
 		} catch (error) {
 			check('the suite ran without an uncaught exception', false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));
 		}

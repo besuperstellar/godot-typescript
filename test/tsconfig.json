@@ -13,6 +13,7 @@
     "skipLibCheck": false,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
+    "paths": { "#test/imported-statically": ["./imported/imported-statically.ts"] }
   },
   "include": ["src/**/*.ts", "ahead/**/*.ts", "imported/**/*.ts", "addons/typescript/types/godot.d.ts"]
 }
