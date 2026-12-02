@@ -15,6 +15,12 @@ BUILDS = $(strip $(HOST) $(filter-out $(HOST),$(sort $(PLATFORMS))))
 CMAKE_BUILDS := build/intermediate/cmake
 ADDON := build/addon
 
+# On a device: DEVICE=usb (the default), emulator, or a serial number.
+DEVICE ?= usb
+RUN ?= suite
+SCENE ?= res://debugger/demo.tscn
+ANDROID_RUNNER = GODOT=$(GODOT) python3 test/android/run_on_android.py --device $(DEVICE)
+
 # $(call in_platform,<platform>): the web's commands run in Emscripten's environment, set up in the same shell.
 in_platform = $(if $(filter web,$(1)),tools/install-emscripten.sh >&2 && EMSDK_QUIET=1 . "$$TYPESCRIPT_CACHE_DIR/emsdk/emsdk_env.sh" > /dev/null &&)
 
@@ -51,6 +57,8 @@ help:
 	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
 	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
+	@echo "make test-device [RUN=suite|bench|debugger] [DEVICE=usb|emulator|<serial>]  on an Android device"
+	@echo "make debug-device [SCENE=…] [DEVICE=…]  a scene on the device, waiting for a debugger on port 9229"
 	@echo "make clean                   delete build/ (the downloads in $(TYPESCRIPT_CACHE_DIR) stay)"
 
 # Prints only the installed paths on standard output, relative to ADDON_DIR, one per line: a game marks exactly those.
@@ -73,6 +81,7 @@ test: node_modules
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
 	python3 -m unittest discover -s tools/tests
+	python3 -m unittest discover -s test/android
 	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
 
@@ -89,6 +98,25 @@ bench:
 	GODOT=$(GODOT) test/bunnymark/run.sh
 	GODOT=$(GODOT) test/bench/run.sh
 	@echo "make bench: BunnyMark's runs and report.md in build/test-results/bunnymark/; the single operations above"
+
+# RUN=debugger: the protocol suite against the device's inspector, forwarded by the runner. The security suite stays
+# desktop-only: it inspects this computer's listening sockets.
+test-device:
+	@$(MAKE) --no-print-directory build PLATFORMS=android
+	@case "$(RUN)" in \
+	  suite) $(ANDROID_RUNNER) ;; \
+	  bench) $(ANDROID_RUNNER) --scene res://bench/bench.tscn && GODOT=$(GODOT) DEVICE=$(DEVICE) test/bunnymark/run_on_android.sh ;; \
+	  debugger) $(ANDROID_RUNNER) --scene res://debugger/target.tscn --inspect-brk \
+	    --while-running 'node test/debugger/run.mjs protocol --endpoint "$$V8_INSPECTOR_URL"' ;; \
+	  *) echo "make test-device: RUN is suite, bench or debugger, not $(RUN)" >&2; exit 1 ;; \
+	esac
+	@echo "make test-device: passed; $(if $(filter bench,$(RUN)),BunnyMark's runs in build/test-results/bunnymark-android/,its results are above)"
+
+# A scene on the device, waiting for a debugger, with this computer's port 9229 forwarded to it for
+# .vscode/launch.json's "Godot TypeScript: attach to Android". Ctrl-C stops it.
+debug-device:
+	@$(MAKE) --no-print-directory build PLATFORMS=android
+	$(ANDROID_RUNNER) --scene $(SCENE) --inspect-brk --local-port 9229 --until-interrupted
 
 clean:
 	rm -rf build
