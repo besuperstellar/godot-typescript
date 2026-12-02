@@ -1,0 +1,11 @@
+{
+  "name": "godot-typescript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The extension's TypeScript toolchain: the generator's types and type-checking.",
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,310 @@
+Godot Engine v4.7.2.stable.official: bound 14863 methods of 954 classes through 1391 signature marshallers; 114 utility functions; 1233 virtual methods left to scripts, 1176 of them declared; skipped 4
+skipped GDExtensionManager.load_extension_from_function: argument type const GDExtensionInitializationFunction*
+skipped OpenXRAPIExtension.transform_from_pose: argument type const void*
+skipped OpenXRAPIExtension.set_custom_play_space: argument type const void*
+skipped Tween.tween_await: argument type Signal
+bigint AnimationNode.get_processing_animation_tree_instance_id: return
+bigint CameraFeed.get_texture_tex_id: return
+bigint DisplayServer.window_get_attached_instance_id: return
+bigint EncodedObjectAsID.set_object_id: argument id
+bigint EncodedObjectAsID.get_object_id: return
+bigint ExternalTexture.get_external_texture_id: return
+bigint ExternalTexture.set_external_buffer_id: argument external_buffer_id
+bigint KinematicCollision2D.get_collider_id: return
+bigint KinematicCollision3D.get_collider_id: return
+bigint NavigationServer2D.region_set_owner_id: argument owner_id
+bigint NavigationServer2D.region_get_owner_id: return
+bigint NavigationServer2D.link_set_owner_id: argument owner_id
+bigint NavigationServer2D.link_get_owner_id: return
+bigint NavigationServer3D.region_set_owner_id: argument owner_id
+bigint NavigationServer3D.region_get_owner_id: return
+bigint NavigationServer3D.link_set_owner_id: argument owner_id
+bigint NavigationServer3D.link_get_owner_id: return
+bigint OS.get_thread_caller_id: return
+bigint OS.get_main_thread_id: return
+bigint Object.get_instance_id: return
+bigint OpenXRAPIExtension.get_system_id: return
+bigint OpenXRRenderModelExtension.render_model_create: argument render_model_id
+bigint OpenXRSpatialEntityExtension.get_string: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_uint8_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_uint16_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_uint32_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_float_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_vector2_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.get_vector3_buffer: argument buffer_id
+bigint OpenXRSpatialEntityExtension.find_spatial_entity: argument entity_id
+bigint OpenXRSpatialEntityExtension.add_spatial_entity: argument entity_id
+bigint OpenXRSpatialEntityExtension.make_spatial_entity: argument entity_id
+bigint OpenXRSpatialEntityExtension.get_spatial_entity_id: return
+bigint OpenXRSpatialQueryResultData.get_entity_id: return
+bigint PhysicsDirectBodyState2D.get_contact_collider_id: return
+bigint PhysicsDirectBodyState3D.get_contact_collider_id: return
+bigint PhysicsPointQueryParameters2D.set_canvas_instance_id: argument canvas_instance_id
+bigint PhysicsPointQueryParameters2D.get_canvas_instance_id: return
+bigint PhysicsServer2D.area_attach_object_instance_id: argument id
+bigint PhysicsServer2D.area_get_object_instance_id: return
+bigint PhysicsServer2D.area_attach_canvas_instance_id: argument id
+bigint PhysicsServer2D.area_get_canvas_instance_id: return
+bigint PhysicsServer2D.body_attach_object_instance_id: argument id
+bigint PhysicsServer2D.body_get_object_instance_id: return
+bigint PhysicsServer2D.body_attach_canvas_instance_id: argument id
+bigint PhysicsServer2D.body_get_canvas_instance_id: return
+bigint PhysicsServer3D.area_attach_object_instance_id: argument id
+bigint PhysicsServer3D.area_get_object_instance_id: return
+bigint PhysicsServer3D.body_attach_object_instance_id: argument id
+bigint PhysicsServer3D.body_get_object_instance_id: return
+bigint PhysicsTestMotionResult2D.get_collider_id: return
+bigint PhysicsTestMotionResult3D.get_collider_id: return
+bigint RenderingServer.instance_attach_object_instance_id: argument id
+bigint ResourceLoader.get_resource_uid: return
+bigint ResourceSaver.set_uid: argument uid
+bigint ResourceUID.id_to_text: argument id
+bigint ResourceUID.text_to_id: return
+bigint ResourceUID.create_id: return
+bigint ResourceUID.create_id_for_path: return
+bigint ResourceUID.has_id: argument id
+bigint ResourceUID.add_id: argument id
+bigint ResourceUID.set_id: argument id
+bigint ResourceUID.get_id_path: argument id
+bigint ResourceUID.remove_id: argument id
+bigint utility instance_from_id: argument instance_id
+bigint utility is_instance_id_valid: argument id
+engine AnimationNode.filters: get and set
+engine AnimationNodeBlendSpace2D.triangles: get and set
+engine BitMap.data: get and set
+engine Control.layout_mode: get and set
+engine Control.anchors_preset: get and set
+engine Control.anchor_left: set
+engine Control.anchor_top: set
+engine Control.anchor_right: set
+engine Control.anchor_bottom: set
+engine Control.size: set
+engine Control.position: set
+engine Control.global_position: set
+engine Image.data: get and set
+engine ImageTexture.image: set
+engine LightmapGIData.user_data: get and set
+engine LightmapGIData.probe_data: get and set
+engine LightmapGIData.light_textures: get and set
+engine MultiMesh.transform_array: get and set
+engine MultiMesh.transform_2d_array: get and set
+engine MultiMesh.color_array: get and set
+engine MultiMesh.custom_data_array: get and set
+engine NavigationMesh.polygons: get and set
+engine NavigationPolygon.polygons: get and set
+engine NavigationPolygon.outlines: get and set
+engine OptionButton.selected: set
+engine Polygon2D.bones: get and set
+engine PolygonPathFinder.data: get and set
+engine ResourcePreloader.resources: get and set
+engine SpriteFrames.animations: get and set
+engine Translation.messages: get and set
+engine VisualShaderNode.expanded_output_ports: get and set
+engine VisualShaderNodeCustom.initialized: get and set
+engine VisualShaderNodeCustom.properties: get and set
+engine VisualShaderNodeParameterRef.param_type: get and set
+engine VisualShaderNodeReroute.port_type: set
+engine VisualShaderNodeVec4Constant.constant_v4: get and set
+non-null CallbackTweener.set_delay: error
+non-null CanvasItem.get_world_2d: outsideTree
+non-null CanvasItem.make_input_local: error
+non-null InputEvent.xformed_by: error
+non-null MethodTweener.set_delay: error
+non-null MethodTweener.set_trans: error
+non-null MethodTweener.set_ease: error
+non-null Node.get_node: missingNode
+non-null Node.get_window: outsideTree
+non-null Node.get_tree: outsideTree
+non-null Node.create_tween: error
+non-null Node.get_viewport: outsideTree
+non-null Node.get_multiplayer: outsideTree
+non-null Node3D.get_world_3d: outsideTree
+non-null PhysicsDirectBodyState2D.get_space_state: error
+non-null PhysicsDirectBodyState3D.get_space_state: error
+non-null PropertyTweener.from: error
+non-null PropertyTweener.from_current: error
+non-null PropertyTweener.as_relative: error
+non-null PropertyTweener.set_trans: error
+non-null PropertyTweener.set_ease: error
+non-null PropertyTweener.set_custom_interpolator: error
+non-null PropertyTweener.set_delay: error
+non-null SceneTree.get_root: error
+non-null SceneTree.create_timer: error
+non-null SceneTree.create_tween: error
+non-null SceneTree.get_multiplayer: error
+non-null SubtweenTweener.set_delay: error
+non-null Tween.tween_property: error
+non-null Tween.tween_interval: error
+non-null Tween.tween_callback: error
+non-null Tween.tween_method: error
+non-null Tween.tween_subtween: error
+non-null Tween.bind_node: error
+non-null Tween.set_process_mode: error
+non-null Tween.set_pause_mode: error
+non-null Tween.set_ignore_time_scale: error
+non-null Tween.set_parallel: error
+non-null Tween.set_loops: error
+non-null Tween.set_speed_scale: error
+non-null Tween.set_trans: error
+non-null Tween.set_ease: error
+non-null Tween.parallel: error
+non-null Tween.chain: error
+value Vector2.slerp: engine
+value Vector2.cubic_interpolate: engine
+value Vector2.cubic_interpolate_in_time: engine
+value Vector2.bezier_interpolate: engine
+value Vector2.bezier_derivative: engine
+value Rect2.is_equal_approx: engine
+value Rect2.is_finite: engine
+value Rect2.get_support: engine
+value Rect2.grow_side: engine
+value Rect2.grow_individual: engine
+value Vector3.cubic_interpolate: engine
+value Vector3.cubic_interpolate_in_time: engine
+value Vector3.bezier_interpolate: engine
+value Vector3.bezier_derivative: engine
+value Vector3.octahedron_encode: engine
+value Vector3.octahedron_decode (static): engine
+value Transform2D.inverse: engine
+value Transform2D.get_skew: engine
+value Transform2D.orthonormalized: engine
+value Transform2D.rotated_local: engine
+value Transform2D.scaled_local: engine
+value Transform2D.translated_local: engine
+value Transform2D.determinant: engine
+value Transform2D.basis_xform_inv: engine
+value Transform2D.interpolate_with: engine
+value Transform2D.is_conformal: engine
+value Transform2D.is_equal_approx: engine
+value Transform2D.is_finite: engine
+value Transform2D.looking_at: engine
+value Vector4.min_axis_index: engine
+value Vector4.max_axis_index: engine
+value Vector4.length: engine
+value Vector4.length_squared: engine
+value Vector4.abs: engine
+value Vector4.sign: engine
+value Vector4.floor: engine
+value Vector4.ceil: engine
+value Vector4.round: engine
+value Vector4.lerp: engine
+value Vector4.cubic_interpolate: engine
+value Vector4.cubic_interpolate_in_time: engine
+value Vector4.posmod: engine
+value Vector4.posmodv: engine
+value Vector4.snapped: engine
+value Vector4.snappedf: engine
+value Vector4.clamp: engine
+value Vector4.clampf: engine
+value Vector4.normalized: engine
+value Vector4.is_normalized: engine
+value Vector4.direction_to: engine
+value Vector4.distance_to: engine
+value Vector4.distance_squared_to: engine
+value Vector4.dot: engine
+value Vector4.inverse: engine
+value Vector4.is_equal_approx: engine
+value Vector4.is_zero_approx: engine
+value Vector4.is_finite: engine
+value Vector4.min: engine
+value Vector4.minf: engine
+value Vector4.max: engine
+value Vector4.maxf: engine
+value Vector4i.min_axis_index: engine
+value Vector4i.max_axis_index: engine
+value Vector4i.length: engine
+value Vector4i.length_squared: engine
+value Vector4i.sign: engine
+value Vector4i.abs: engine
+value Vector4i.clamp: engine
+value Vector4i.clampi: engine
+value Vector4i.snapped: engine
+value Vector4i.snappedi: engine
+value Vector4i.min: engine
+value Vector4i.mini: engine
+value Vector4i.max: engine
+value Vector4i.maxi: engine
+value Vector4i.distance_to: engine
+value Vector4i.distance_squared_to: engine
+value Plane.is_finite: engine
+value Plane.intersect_3: engine
+value Quaternion.log: engine
+value Quaternion.exp: engine
+value Quaternion.slerpni: engine
+value Quaternion.spherical_cubic_interpolate: engine
+value Quaternion.spherical_cubic_interpolate_in_time: engine
+value AABB.abs: engine
+value AABB.get_center: engine
+value AABB.get_volume: engine
+value AABB.has_volume: engine
+value AABB.has_surface: engine
+value AABB.has_point: engine
+value AABB.is_equal_approx: engine
+value AABB.is_finite: engine
+value AABB.intersects: engine
+value AABB.encloses: engine
+value AABB.intersects_plane: engine
+value AABB.intersection: engine
+value AABB.merge: engine
+value AABB.expand: engine
+value AABB.grow: engine
+value AABB.get_support: engine
+value AABB.get_longest_axis: engine
+value AABB.get_longest_axis_index: engine
+value AABB.get_longest_axis_size: engine
+value AABB.get_shortest_axis: engine
+value AABB.get_shortest_axis_index: engine
+value AABB.get_shortest_axis_size: engine
+value AABB.get_endpoint: engine
+value AABB.intersects_segment: engine
+value AABB.intersects_ray: engine
+value Basis.slerp: engine
+value Basis.is_conformal: engine
+value Basis.is_finite: engine
+value Basis.is_orthonormal: engine
+value Transform3D.is_finite: engine
+value Projection.create_depth_correction (static): engine
+value Projection.create_light_atlas_rect (static): engine
+value Projection.create_perspective (static): engine
+value Projection.create_perspective_hmd (static): engine
+value Projection.create_for_hmd (static): engine
+value Projection.create_orthogonal (static): engine
+value Projection.create_orthogonal_aspect (static): engine
+value Projection.create_frustum (static): engine
+value Projection.create_frustum_aspect (static): engine
+value Projection.create_fit_aabb (static): engine
+value Projection.determinant: engine
+value Projection.perspective_znear_adjusted: engine
+value Projection.get_projection_plane: engine
+value Projection.flipped_y: engine
+value Projection.jitter_offseted: engine
+value Projection.get_fovy (static): engine
+value Projection.get_z_far: engine
+value Projection.get_z_near: engine
+value Projection.get_aspect: engine
+value Projection.get_fov: engine
+value Projection.is_orthogonal: engine
+value Projection.get_viewport_half_extents: engine
+value Projection.get_far_plane_half_extents: engine
+value Projection.inverse: engine
+value Projection.get_pixels_per_meter: engine
+value Projection.get_lod_multiplier: engine
+value Color.to_argb32: engine
+value Color.to_abgr32: engine
+value Color.to_rgba32: engine
+value Color.to_argb64: engine
+value Color.to_abgr64: engine
+value Color.to_rgba64: engine
+value Color.to_html: engine
+value Color.clamp: engine
+value Color.blend: engine
+value Color.get_luminance: engine
+value Color.srgb_to_linear: engine
+value Color.linear_to_srgb: engine
+value Color.hex (static): engine
+value Color.hex64 (static): engine
+value Color.html (static): engine
+value Color.html_is_valid (static): engine
+value Color.from_string (static): engine
+value Color.from_ok_hsl (static): engine
+value Color.from_rgbe9995 (static): engine
