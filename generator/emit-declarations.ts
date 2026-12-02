@@ -1,0 +1,235 @@
+import type { ApiEnum, ApiMethod, ApiSignal } from './api.ts'
+import type {
+  BindingPlan,
+  BoundMethod,
+  BoundParameter,
+  BoundUtility,
+  ClassBinding,
+} from './binding-plan.ts'
+import { jsName, tsClassName, tsTypeFromValue } from './codecs.ts'
+
+function enumDeclaration(apiEnum: ApiEnum): string {
+  return `export enum ${apiEnum.name} { ${apiEnum.values.map(value => `${value.name} = ${value.value}`).join(', ')} }`
+}
+
+function parameterDeclaration(parameter: BoundParameter, plan: BindingPlan): string {
+  const optional = parameter.isOptional && parameter.defaultSource !== undefined ? '?' : ''
+  return `${parameter.jsName}${optional}: ${tsTypeFromValue(parameter.argument, parameter.place, plan.index)}`
+}
+
+function methodDeclaration(bound: BoundMethod, plan: BindingPlan): string {
+  const parameters = bound.parameters.map(parameter => parameterDeclaration(parameter, plan))
+  if (bound.isVararg) parameters.push('...rest: Variant[]')
+  const returned = bound.method.return_value
+  const returnType = !returned
+    ? 'void'
+    : bound.nullReturn !== 'nullable'
+      ? tsClassName(returned.type, plan.index)
+      : tsTypeFromValue(returned, bound.returnPlace, plan.index)
+  const declaration = `\t${bound.isStatic ? 'static ' : ''}${bound.method.name}(${parameters.join(', ')}): ${returnType};`
+  if (!bound.checksNodeClass) return declaration
+  const nullable = returnType.endsWith(' | null') ? ' | null' : ''
+  return `${declaration}\n\t${bound.method.name}<T extends Node>(${parameters.join(', ')}, type: abstract new (...args: never[]) => T): T${nullable};`
+}
+
+function virtualMethodDeclaration(method: ApiMethod, className: string, plan: BindingPlan): string {
+  const place = { className, methodName: method.name }
+  const parameters = (method.arguments ?? []).map(argument => {
+    const type =
+      argument.meta === 'required'
+        ? tsClassName(argument.type, plan.index)
+        : tsTypeFromValue(argument, place, plan.index)
+    return `${jsName(argument.name)}: ${type}`
+  })
+  const returnType = method.return_value
+    ? tsTypeFromValue(method.return_value, place, plan.index)
+    : 'void'
+  return `\t${method.name}?(${parameters.join(', ')}): ${returnType};`
+}
+
+function signalDeclaration(signal: ApiSignal, plan: BindingPlan): string {
+  const place = { methodName: signal.name }
+  const parameters = (signal.arguments ?? []).map(argument => {
+    const type = plan.index.coreClasses.has(argument.type)
+      ? tsClassName(argument.type, plan.index)
+      : tsTypeFromValue({ type: argument.type }, place, plan.index)
+    return `${jsName(argument.name)}: ${type}`
+  })
+  return `\tget ${signal.name}(): Signal<[${parameters.join(', ')}]>;`
+}
+
+function classDeclaration(binding: ClassBinding, plan: BindingPlan): string {
+  const apiClass = binding.apiClass
+  const className = tsClassName(apiClass.name, plan.index)
+  const enums = apiClass.enums ?? []
+  const constants = [
+    ...(apiClass.constants ?? []).map(constant => `\tstatic readonly ${constant.name}: number;`),
+    ...enums.flatMap(apiEnum =>
+      apiEnum.values.map(
+        value => `\tstatic readonly ${value.name} = ${className}.${apiEnum.name}.${value.name};`,
+      ),
+    ),
+  ]
+  const properties = binding.properties.flatMap(property => {
+    const type =
+      property.getterNullReturn === 'nullable'
+        ? tsTypeFromValue(property.getterReturn, property.getterPlace, plan.index)
+        : tsClassName(property.getterReturn.type, plan.index)
+    const getter = `\tget ${property.name}(): ${type};`
+    if (property.setter === undefined) return [getter]
+    const setterType =
+      property.setterArgument === undefined
+        ? type
+        : tsTypeFromValue(property.setterArgument.value, property.setterArgument.place, plan.index)
+    return [getter, `\tset ${property.name}(value: ${setterType});`]
+  })
+  const signals = binding.signals.map(signal => signalDeclaration(signal, plan))
+  const methods = binding.methods.map(bound => methodDeclaration(bound, plan))
+  if (apiClass.name === 'Object') methods.push('\tfree(): void;')
+  methods.push(...binding.virtualMethods.map(method => virtualMethodDeclaration(method, apiClass.name, plan)))
+  const parent = apiClass.inherits ? ` extends ${tsClassName(apiClass.inherits, plan.index)}` : ''
+  const declaration = `export class ${className}${parent} {\n${[...constants, ...properties, ...signals, ...methods].join('\n')}\n}`
+  if (enums.length === 0) return declaration
+  return `${declaration}\nexport namespace ${className} {\n${enums.map(apiEnum => `\t${enumDeclaration(apiEnum)}`).join('\n')}\n}`
+}
+
+function utilityDeclaration(bound: BoundUtility, plan: BindingPlan): string {
+  const parameters = bound.parameters.map(
+    parameter =>
+      `${parameter.jsName}: ${tsTypeFromValue(parameter.argument, parameter.place, plan.index)}`,
+  )
+  if (bound.utility.is_vararg) parameters.push('...rest: Variant[]')
+  const returnType = bound.utility.return_type
+    ? tsTypeFromValue(
+        { type: bound.utility.return_type },
+        { methodName: bound.utility.name },
+        plan.index,
+      )
+    : 'void'
+  return `export function ${jsName(bound.utility.name)}(${parameters.join(', ')}): ${returnType};`
+}
+
+function globalDeclarations(plan: BindingPlan): string[] {
+  const enums = plan.api.global_enums
+    .filter(apiEnum => !apiEnum.name.includes('.'))
+    .flatMap(apiEnum => [
+      enumDeclaration(apiEnum),
+      ...apiEnum.values.map(value => `export const ${value.name} = ${apiEnum.name}.${value.name};`),
+    ])
+  const constants = (plan.api.global_constants ?? []).map(
+    constant => `export const ${constant.name}: number;`,
+  )
+  return [...enums, ...constants]
+}
+
+const CONSOLE_DECLARATION = [
+  'interface Console {',
+  '\tlog(...values: unknown[]): void;',
+  '\tinfo(...values: unknown[]): void;',
+  '\tdebug(...values: unknown[]): void;',
+  '\twarn(...values: unknown[]): void;',
+  '\terror(...values: unknown[]): void;',
+  '\ttrace(...values: unknown[]): void;',
+  '\tassert(condition: unknown, ...values: unknown[]): void;',
+  '\ttime(label?: string): void;',
+  '\ttimeEnd(label?: string): void;',
+  '\tcount(label?: string): void;',
+  '}',
+  'declare var console: Console;',
+  'interface ImportMeta {',
+  '\treadonly url: string;',
+  '}',
+]
+
+const SIGNAL_DECLARATION = [
+  'export class Signal<A extends unknown[] = Variant[]> {',
+  '\tconstructor(object: GodotObject, name: string);',
+  '\treadonly object: GodotObject;',
+  '\treadonly name: string;',
+  '\tconnect(callable: (...args: A) => void, flags?: number): number;',
+  '\tdisconnect(callable: (...args: A) => void): void;',
+  '\tis_connected(callable: (...args: A) => void): boolean;',
+  '\temit(...args: A): void;',
+  '\tget_connections(): Record<string, Variant>[];',
+  '\thas_connections(): boolean;',
+  '\tget_name(): string;',
+  '\tget_object(): GodotObject;',
+  '}',
+]
+
+const RUNTIME_DECLARATION = [
+  'export interface RuntimeStatistics {',
+  "\treadonly engine: 'v8' | 'browser';",
+  '\t// The release queue: engine objects whose wrappers were collected, released within typescript/release_budget_ms',
+  '\t// a frame. Counts since the runtime started, except queue (now) and queue_max (since the last drain).',
+  '\treadonly release: { readonly released: number; readonly release_usec: number; readonly queue: number; readonly queue_max: number };',
+  '\treadonly function_callables: number; // JS functions the engine holds now as Callables: a growing count is a leak',
+  '\treadonly heap?: { readonly used: number; readonly total: number; readonly limit: number }; // bytes, where the engine reports them',
+  '\treadonly collections?: { // V8 only',
+  '\t\treadonly count: number; readonly total_usec: number; readonly max_usec: number;',
+  '\t\treadonly by_type: Readonly<Record<CollectionType, { readonly count: number; readonly total_usec: number; readonly max_usec: number }>>;',
+  '\t\treadonly events: readonly (readonly [type: CollectionType, start_usec: number, duration_usec: number])[]; // since the last drain',
+  '\t};',
+  '}',
+  "export type CollectionType = 'scavenge' | 'minor_mark_sweep' | 'mark_sweep_compact' | 'incremental_marking' | 'process_weak_callbacks';",
+  '// Scripts on objects made off the main thread: placeholders, set up on the main thread. Counts since the start.',
+  'export interface ThreadStatistics {',
+  '\treadonly placeholders_made: number; readonly placeholders_waiting: number;',
+  '\treadonly set_up_on_use: number; readonly set_up_by_load: number; readonly set_up_usec: number; readonly set_up_max_usec: number;',
+  '\treadonly walks: number; readonly walks_skipped: number; readonly walk_objects: number; readonly walk_usec: number; readonly walk_max_usec: number;',
+  '\treadonly recorded_sets: number; readonly late_sets: number;',
+  '\treadonly calls_refused_off_main_thread: number; readonly missing_methods_off_main_thread: number; readonly notifications_dropped: number;',
+  '\treadonly unknown_names: number; readonly constructed_off_main_thread: number; readonly runtime_refused_off_main_thread: number;',
+  '\treadonly declarations_scripts: number; readonly declarations_bytes: number; readonly declarations_read_usec: number;',
+  '\treadonly declarations_error: string;',
+  '}',
+  '/** The runtime\'s own static API: the class Godot registers for the language, TypeScript. */',
+  'export const TypeScript: {',
+  '\t/** The runtime\'s statistics. drain (default true) clears collections.events and resets release.queue_max. */',
+  '\truntime_statistics(drain?: boolean): RuntimeStatistics;',
+  '\t/** Forces a full garbage collection now (slow: not for every frame). False where the engine can\'t (the web). */',
+  '\tcollect_garbage(): boolean;',
+  '\t/** The counters of scripts on objects made off the main thread. */',
+  '\tthread_statistics(): ThreadStatistics;',
+  '\t/** True while object\'s script is a placeholder made off the main thread and not set up yet. */',
+  '\tis_waiting_for_set_up(object: GodotObject): boolean;',
+  '};',
+]
+
+const VARIANT_DECLARATION =
+  'export type Variant = null | boolean | number | bigint | string | GodotObject | Vector2 | Vector2i | Vector3 | Vector3i | Vector4 | Vector4i | Color | Rect2 | Rect2i | Transform2D | Transform3D | Basis | Quaternion | Plane | AABB | Projection | RID | Callable | Variant[] | { [key: string]: Variant } | Map<Variant, Variant> | Uint8Array | Int32Array | BigInt64Array | Float32Array | Float64Array;'
+
+export function declarationsSource(
+  plan: BindingPlan,
+  valueTypesDeclarations: string,
+  scriptDeclarations: string,
+): string {
+  const singletons = plan.singletons.flatMap(([name, className]) => {
+    const declared = tsClassName(className, plan.index)
+    const singleton = `export const ${name}: ${declared} & Omit<typeof ${declared}, 'prototype'>;`
+    const enums = plan.index.coreClasses.get(className)?.enums ?? []
+    if (name === declared || enums.length === 0) return [singleton]
+    const aliases = enums.map(apiEnum => `\ttype ${apiEnum.name} = ${declared}.${apiEnum.name};`)
+    return [singleton, `export namespace ${name} {\n${aliases.join('\n')}\n}`]
+  })
+  const lines = [
+    ...CONSOLE_DECLARATION,
+    "declare module 'godot' {",
+    VARIANT_DECLARATION,
+    'export type Callable = (...args: any[]) => any;',
+    ...SIGNAL_DECLARATION,
+    ...RUNTIME_DECLARATION,
+    scriptDeclarations,
+    valueTypesDeclarations,
+    ...plan.classes.map(binding => classDeclaration(binding, plan)),
+    ...plan.utilities.map(bound => utilityDeclaration(bound, plan)),
+    ...globalDeclarations(plan),
+    ...singletons,
+    'export const classes: Record<string, unknown>;',
+    'export function is_instance_valid(value: unknown): boolean;',
+    'export function to_signal<A extends unknown[]>(signal: Signal<A>): Promise<A>;',
+    'export function to_signal(source: GodotObject, signal: string): Promise<Variant[]>;',
+    '}',
+  ]
+  return `${lines.join('\n')}\n`
+}
