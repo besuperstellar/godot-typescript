@@ -21,6 +21,13 @@ export/convert_text_resources_to_binary=false
 renderer/rendering_method.mobile="gl_compatibility"
 textures/vram_compression/import_etc2_astc=true
 
+[shader_globals]
+
+bunnymark_now={
+"type": "float",
+"value": 0.0
+}
+
 [typescript]
 
 modules/evaluate_at_start=PackedStringArray("res://src/")

@@ -48,6 +48,7 @@ help:
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
 	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
+	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
 	@echo "make clean                   delete build/ (the downloads in $(TYPESCRIPT_CACHE_DIR) stay)"
 
 # Prints only the installed paths on standard output, relative to ADDON_DIR, one per line: a game marks exactly those.
@@ -71,6 +72,15 @@ test: node_modules
 	node_modules/.bin/tsc -p test/tsconfig.json
 	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
+
+# BunnyMark takes DURATION, WARMUP, COUNT, MODES, LANGUAGES, ANIMATIONS, HUD and OUT, and on this computer HEADLESS
+# (docs/performance.md, "BunnyMark"). The emulator renders in software: COUNT=500 DURATION=10 proves the path there
+# in minutes, where the defaults take twenty.
+bench:
+	@$(MAKE) --no-print-directory build PLATFORMS=$(HOST)
+	GODOT=$(GODOT) test/bunnymark/run.sh
+	GODOT=$(GODOT) test/bench/run.sh
+	@echo "make bench: BunnyMark's runs and report.md in build/test-results/bunnymark/; the single operations above"
 
 clean:
 	rm -rf build
