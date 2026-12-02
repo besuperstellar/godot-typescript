@@ -1,0 +1,75 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/intermediate/cmake/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "macos",
+      "displayName": "macOS arm64",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux x86_64",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "android",
+      "displayName": "Android arm64 (ANDROID_NDK_ROOT)",
+      "description": "API level 29 (Android 10): the library loads in a game whose min_sdk is 29 or later.",
+      "inherits": "base",
+      "toolchainFile": "$env{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-29",
+        "ANDROID_STL": "c++_static",
+        "ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES": "ON"
+      }
+    },
+    {
+      "name": "web",
+      "displayName": "The web, wasm32 (EMSDK: tools/install-emscripten.sh, then emsdk_env.sh)",
+      "description": "A single-threaded side module, built with the Emscripten Godot's web templates were built with.",
+      "inherits": "base",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake"
+    },
+    {
+      "name": "tsan",
+      "displayName": "ThreadSanitizer (test/threads/run_tsan.sh)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -DTSAN_ENABLED",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -DTSAN_ENABLED",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=thread"
+      }
+    },
+    {
+      "name": "tsan-control",
+      "displayName": "ThreadSanitizer's positive control (test/threads/run_tsan.sh --positive-control)",
+      "inherits": "tsan",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -DTSAN_ENABLED -DTYPESCRIPT_TSAN_POSITIVE_CONTROL",
+        "CMAKE_CXX_FLAGS": "-fsanitize=thread -fno-omit-frame-pointer -DTSAN_ENABLED -DTYPESCRIPT_TSAN_POSITIVE_CONTROL"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "macos", "configurePreset": "macos" },
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "android", "configurePreset": "android" },
+    { "name": "web", "configurePreset": "web" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "tsan-control", "configurePreset": "tsan-control" }
+  ]
+}

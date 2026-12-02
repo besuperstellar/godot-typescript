@@ -1,0 +1,119 @@
+cmake_minimum_required(VERSION 3.24)
+# The released library loads on macOS 12 or later (docs/contributing.md, "Platforms"); unset, the dylib takes the
+# building Mac's own macOS as its minimum. Read only before project(). FORCE, because a
+# build folder configured before this line holds an empty entry that a plain CACHE set leaves alone; a -D still wins.
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "The oldest macOS the library loads on" FORCE)
+endif()
+project(typescript LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(V8_INCLUDE_DIR "" CACHE PATH "V8's headers; with V8_LIBRARY, replaces the download")
+set(V8_LIBRARY "" CACHE FILEPATH "A static library holding V8 (and ICU, unless V8_ICU is OFF)")
+option(V8_ICU "Hand ICU the small (English) data built into the library, for \\p{...} and Intl" ON)
+set(V8_LIBNODE_VERSION "24.21.0")
+set(V8_LIBNODE_SHA256 "f8c3cc7fe5174f598a56e41665ff0fbae7e5fcd04fd63318ee3afaf7fda4fa7d")
+set(V8_LIBNODE_URL "https://public-assets.dev.learnwithloomi.com/native-libraries/libnode/${V8_LIBNODE_SHA256}/libnode.zip"
+  CACHE STRING "Where libnode.zip (V8 and ICU) is downloaded from; its SHA-256 must be V8_LIBNODE_SHA256")
+# Node's LICENSE, which covers V8 and ICU, kept beside libnode.zip; a release ships it as licenses/node-LICENSE.
+set(V8_LIBNODE_LICENSE_SHA256 "5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace")
+set(V8_LIBNODE_LICENSE_URL "https://public-assets.dev.learnwithloomi.com/native-libraries/libnode/${V8_LIBNODE_SHA256}/LICENSE"
+  CACHE STRING "Where Node's LICENSE for libnode.zip is downloaded from; its SHA-256 must be V8_LIBNODE_LICENSE_SHA256")
+# The downloads every checkout shares (libnode, amaro's package, Emscripten, the debugger test's adapter); the Makefile
+# exports the same folder as TYPESCRIPT_CACHE_DIR for its scripts.
+if(DEFINED ENV{XDG_CACHE_HOME} AND NOT "$ENV{XDG_CACHE_HOME}" STREQUAL "")
+  set(TYPESCRIPT_DEFAULT_CACHE_DIR "$ENV{XDG_CACHE_HOME}/godot-typescript")
+else()
+  set(TYPESCRIPT_DEFAULT_CACHE_DIR "$ENV{HOME}/.cache/godot-typescript")
+endif()
+set(TYPESCRIPT_CACHE_DIR "${TYPESCRIPT_DEFAULT_CACHE_DIR}" CACHE PATH "The downloads every checkout shares")
+set(V8_LIBNODE_CACHE_DIR "${TYPESCRIPT_CACHE_DIR}/libnode" CACHE PATH
+  "The folder holding libnode.zip at <SHA-256>/libnode.zip; empty keeps it in this build folder")
+# The generator's output, shared by every build of this checkout (generator/generate.ts rewrites only changed files).
+set(TYPESCRIPT_GENERATED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/intermediate/generated")
+
+# The JavaScript engine behind the seam (src/shared/ calls it): V8 natively, the browser's own engine on the web, where
+# there is no V8 to choose.
+if(EMSCRIPTEN)
+  set(TYPESCRIPT_ENGINE "page")
+else()
+  set(TYPESCRIPT_ENGINE "v8")
+endif()
+
+include(FetchContent)
+set(GODOTCPP_API_VERSION "4.7" CACHE STRING "The Godot API godot-cpp generates its classes from")
+FetchContent_Declare(godot-cpp
+  GIT_REPOSITORY https://github.com/godotengine/godot-cpp.git
+  GIT_TAG 2bb1acf6f8ae1ce96ac7b9ba3a10b499c59c49ec)
+FetchContent_MakeAvailable(godot-cpp)
+# An addon ships the licences of what the library links; godot-cpp's comes with its source.
+configure_file("${godot-cpp_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" COPYONLY)
+
+if(EMSCRIPTEN)
+  set(TARGET_PLATFORM "web")
+elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(TARGET_PLATFORM "ios")
+elseif(APPLE)
+  set(TARGET_PLATFORM "macos")
+elseif(ANDROID)
+  set(TARGET_PLATFORM "android")
+elseif(WIN32)
+  set(TARGET_PLATFORM "windows")
+else()
+  set(TARGET_PLATFORM "linux")
+endif()
+if(EMSCRIPTEN)
+  set(TARGET_ARCH "wasm32")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$" OR CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+  set(TARGET_ARCH "arm64")
+else()
+  set(TARGET_ARCH "x64")
+endif()
+
+find_program(NODE_EXECUTABLE node REQUIRED)
+execute_process(COMMAND "${NODE_EXECUTABLE}" --version OUTPUT_VARIABLE NODE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(REGEX REPLACE "^v" "" NODE_VERSION "${NODE_VERSION}")
+if(NODE_VERSION VERSION_LESS 24)
+  message(FATAL_ERROR "Node 24 or later runs generator/generate.ts and generator/split-amaro.ts, and ${NODE_EXECUTABLE} is ${NODE_VERSION} (brew install node)")
+endif()
+file(GLOB TYPESCRIPT_GENERATOR CONFIGURE_DEPENDS generator/*.ts)
+set(TYPESCRIPT_GENERATED
+  "${TYPESCRIPT_GENERATED_DIR}/marshallers.gen.cpp"
+  "${TYPESCRIPT_GENERATED_DIR}/classes.gen.cpp"
+  "${TYPESCRIPT_GENERATED_DIR}/layer.gen.cpp")
+set(TYPESCRIPT_GENERATED_PAGE
+  "${TYPESCRIPT_GENERATED_DIR}/page/classes.gen.cpp"
+  "${TYPESCRIPT_GENERATED_DIR}/page/exports.gen.cpp"
+  "${TYPESCRIPT_GENERATED_DIR}/page/godot.gen.js")
+# One run writes every generated file; each engine compiles its own.
+add_custom_command(
+  OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts"
+  COMMAND "${NODE_EXECUTABLE}" generator/generate.ts "${TYPESCRIPT_GENERATED_DIR}"
+  DEPENDS ${TYPESCRIPT_GENERATOR} generator/extension_api.json src/js/values.js src/js/values.d.ts src/js/console.js src/js/signals.js src/js/runtime.js src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  COMMENT "Generating the bindings from extension_api.json")
+
+# The engine-independent part, compiled into both sides.
+file(GLOB TYPESCRIPT_SHARED_SOURCES CONFIGURE_DEPENDS src/shared/*.cpp)
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/engine_${TYPESCRIPT_ENGINE}.cmake")
+
+set_target_properties(typescript PROPERTIES
+  OUTPUT_NAME "typescript.${TARGET_PLATFORM}.${TARGET_ARCH}"
+  PREFIX "lib")
+
+# The addon, declared one file at a time so nothing else left in these folders is installed. Each rule's component
+# says whose file it is: the platform's (TARGET_PLATFORM), or common, every platform's, from a native build. The
+# Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
+# linked, where install(TARGETS) may rewrite its install name and RPATHs and so the bytes the linker signed.
+install(FILES "$<TARGET_FILE:typescript>" DESTINATION bin COMPONENT ${TARGET_PLATFORM})
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/empty.gdignore" CONTENT "")
+if(NOT EMSCRIPTEN)
+  install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
+  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" DESTINATION types COMPONENT common)
+  install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
+  # Godot neither imports nor exports a folder holding a .gdignore.
+  foreach(folder checks types licenses)
+    install(FILES "${CMAKE_BINARY_DIR}/empty.gdignore" DESTINATION ${folder} RENAME .gdignore COMPONENT common)
+  endforeach()
+endif()

@@ -1,0 +1,12 @@
+[configuration]
+
+entry_symbol = "typescript_library_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+
+macos.debug = "bin/libtypescript.macos.arm64.dylib"
+macos.release = "bin/libtypescript.macos.arm64.dylib"
+linux.debug.x86_64 = "bin/libtypescript.linux.x64.so"
+linux.release.x86_64 = "bin/libtypescript.linux.x64.so"
