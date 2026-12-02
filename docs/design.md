@@ -1,0 +1,288 @@
+# Design
+
+When Godot loads your `.ts` script, the extension strips its types, runs it in V8 as a module, and makes its class the node's script. Your calls into the engine go through generated bindings, so they're typed and fast.
+
+The first section follows a script through those steps, naming the extension's source file at each one. The rest explain the choices behind each part: why V8, why JavaScript runs on one thread, how memory is freed, and how the web differs. Words such as marshaller and placeholder are in the [glossary](glossary.md).
+
+## How it fits together
+
+### At build time
+
+`make` runs CMake, which:
+
+1. Runs the generator (`generator/generate.ts`). It reads Godot's API, `generator/extension_api.json`, and the hand-written JavaScript in `src/js/`. It writes the C++ bindings, the JavaScript layer and `godot.d.ts` into `build/intermediate/generated/`.
+2. Compiles the runtime and the generated C++ against godot-cpp, and links V8 and ICU from a pinned libnode archive.
+3. Splits amaro, the type stripper Node bundles, into its JavaScript glue and its wasm (`generator/split-amaro.ts`).
+4. Installs every file of the addon into `build/addon/`, by CMake's install rules.
+
+### At run time
+
+Follow `res://game/player.ts`, attached to a node in a scene:
+
+1. **Godot loads the file.** The language's resource loader (`src/shared/language.cpp`) reads the `.ts` as text. `script_file_kind` (`src/shared/script_files.h`) decides whether a path is TypeScript, JavaScript, a `.d.ts` or none of them.
+2. **The runtime strips and compiles it.** `Runtime::compiled_module` (`src/v8/runtime.cpp`) hands the text to amaro (`src/v8/type_stripper.cpp`), which replaces each type with spaces. Then it compiles the result as an ES module under the `.ts`'s own path. Imports resolve `godot` first, then the project's import map, then relative and `res://` paths.
+3. **Its class becomes a script.** The module's default export must extend a Godot class. `$declaration_entry` (`src/js/declarations.js`) turns the class's `script()` declarations into a JSON entry. `declarations_from_entry` (`src/shared/declarations.cpp`) builds the script's immutable tables from it: properties, signals, onready names, rpc config and methods.
+4. **Godot makes an instance.** `_instance_create` constructs the JavaScript class around the existing engine object. The innermost `script()` of the class chain (`src/js/script.js`) installs the declared defaults and signals in its constructor, before the class's own field initialisers run. The scene's saved values arrive next, through the instance's `set`.
+5. **Godot calls `_ready`.** The engine calls the instance by name. `instance_call` (`src/shared/language.cpp`) sets the onready fields first, and finds the method by its name's address. It calls the method through the engine seam (`src/shared/script_engine.h`), which `src/v8/script_engine_v8.cpp` implements. That's a V8 call inside a `v8::TryCatch`, so an exception is reported with its stack and the game goes on.
+6. **The script sets a property.** `this.position = v` runs the layer's shim for `Node2D.set_position` (generated into `layer.gen.cpp`). The shim flattens `v` into two numbers and calls a native function. That function holds the method's `MethodBind`, resolved once at load. The generated marshaller for its signature (`marshallers.gen.cpp`) makes a typed `ptrcall`, with no `Variant` and no lookup by name.
+7. **The frame ends.** `TypeScriptLanguage::_frame` runs the promise callbacks queued during the frame. Then it releases engine objects whose wrappers V8 collected, within a time budget.
+
+On the web, steps 2 to 6 run on the browser's JavaScript engine instead of V8, behind the same seam ([The web](#the-web)).
+
+## Where each part lives
+
+| Folder | What it holds |
+| --- | --- |
+| `src/shared/` | the part both builds compile: the script language (`language.cpp`), declarations (`declarations.cpp`), placeholders and the main-thread rule (`placeholders.cpp`, `threads.cpp`), the bindings' policy (`bindings.cpp`), and the engine seam (`script_engine.h`). It includes no V8 header. |
+| `src/v8/` | the native engine: the runtime (`runtime.cpp`, `script_engine_v8.cpp`), conversions (`conversions.cpp`), the type stripper, the export plugin (`export_plugin.cpp`, `web_export.cpp`), the declarations writer and the debugger (`inspector.cpp`) |
+| `src/page/` | the web engine: the handle table, the values areas, the typed exports, and its JavaScript half, `js/page.js` |
+| `src/js/` | the layer's hand-written JavaScript, the same text on both engines: value types (`values.js`), `script()` and its builders (`script.js`), signals, modules, the console |
+| `generator/` | the generator: the binding plan (`binding-plan.ts`), and one emitter per output (`emit-cpp.ts`, `emit-layer.ts`, `emit-declarations.ts`, `emit-page.ts`, `emit-godot-module.ts`) |
+| `cmake/` | each engine's half of the build (`engine_v8.cmake`, `engine_page.cmake`) |
+
+## Engine
+
+The extension embeds V8 directly, linked from moluopro/libnode's static `libnode.a`. The binding does the least work it can per call. That makes engine calls faster than GDScript's. It costs about 50 MB of library and 160 ms of startup on an Android tablet ([performance.md](performance.md#size)).
+
+- **Why not an interpreter.** QuickJS is about 1 MB, but it interprets, which is slow for game code that calls Godot thousands of times a frame.
+- **Why not an existing binding.** Gode (TypeScript on Node) crosses into Godot an order of magnitude slower than GDScript. Every call goes through N-API, finds `this` through a symbol lookup, and copies arguments to the heap. A `Vector2` is a wrapped C++ object with a finalizer. GodotJS also measured an order of magnitude slower.
+- **The bar is GDScript,** at 60–145 ns per engine call on the tablet.
+
+### Two engines
+
+The extension has one seam, the JavaScript engine. It's V8 natively, and the browser's own engine on the web. V8 can't generate machine code inside WebAssembly, and an interpreter compiled to wasm would be about ten times slower. Everything above the seam is one code base.
+
+- **`src/shared/script_engine.h`** is what the shared part asks of an engine. It loads a script's class, its declarations and its methods. It makes an instance, calls, gets and sets, resolves an onready field, keeps a wrapper strong or weak, and reports statistics. These are free functions, defined once per build by `src/v8/script_engine_v8.cpp` or `src/page/script_engine_page.cpp`, so a call costs no virtual dispatch.
+- **`src/shared/` compiles as its own library.** Its include path holds only itself and godot-cpp, so it can't include a V8 header.
+- **Each engine keeps its own bindings.** They're V8 function templates natively, and typed wasm exports on the page. The layer over them is the same text.
+
+### ICU
+
+V8 is linked with ICU (International Components for Unicode) and its English data, about half the library. Without it, `\p{L}` in a regular expression is a syntax error, `normalize` returns its input, and `Intl` doesn't exist. Scripts written for the browser rely on all three.
+
+- **The data.** The runtime calls `udata_setCommonData(icusmdt78_dat)` before `V8::InitializeICU()`, as Node does. Without it, the data isn't linked, and the first `Intl` call aborts.
+- **The version is in the names** `icusmdt78_dat` and `udata_setCommonData_78`. So a libnode upgrade that moves ICU fails to link until they change ([contributing.md](contributing.md#upgrading-a-pin)).
+
+## Calls
+
+Each engine method is called through a C++ function generated for its signature. It converts the arguments by their declared types, and calls the engine with no `Variant` and no lookup by name. A method that can't be called this way isn't bound at all. That's 4 of 14,863.
+
+1. **Resolved once.** Each method's `MethodBind` comes from `classdb_get_method_bind` at load. V8 hands it to the method's callback on every call.
+2. **One marshaller per signature.** 14,863 methods share 1,391 marshallers. Each makes a `ptrcall` with typed native arguments.
+3. **Value types cross as numbers.** The layer's shim flattens `set_position(v)` into `$set_position(v.x, v.y)`. A returned struct is written into a shared `Float64Array` and rebuilt in JavaScript.
+4. **Ordinary V8 callbacks.** V8's Fast API calls forbid re-entering JavaScript, which a Godot method may do (signals, notifications). They also measured almost no gain.
+5. **No slow path.** A method the generator can't bind is skipped and listed in `generator/extension_api.exceptions.txt`. Three take raw pointers, and one a `Signal`. Virtual methods aren't bound, since the engine calls a script's override by name.
+
+Vararg methods (`call`, `emit_signal`) and utilities (`print`) take `Variant`s, because Godot defines them so.
+
+### Where calls save time
+
+- **Names are converted once per string.** A `String`, `StringName` or `NodePath` argument given a JavaScript string goes through a cache (`cached_string_name` and its siblings, `src/v8/runtime.cpp`) keyed by V8's hash. A hit skips UTF-8 decoding and interning. Each cache holds at most 16,384 strings, and is freed at the next frame when full.
+- **Cached names pass by reference,** so a call pays no atomic reference count. Entries live in `std::deque`s, which a push doesn't move. So a reference stays valid while a call runs JavaScript that makes new names.
+- **Results are written in place** (`set_result`), and up to 8 vararg arguments live on the stack (`VariantArguments`).
+- **`to_variant` checks numbers first,** then objects, ordered by how often each kind crosses.
+
+### Properties whose accessors aren't in the API
+
+Godot leaves methods starting with `_` out of `extension_api.json`. So `Control.position`, `Control.size` and the anchors, whose setters are `_set_position` and the like, have nothing to bind. Their accessors go through `Object.set(name, value)` and `Object.get(name)`, as GDScript's do. The exceptions file lists each as `engine Class.property: set`.
+
+## Values
+
+`Vector2`, `Color`, `Transform3D` and Godot's other value types are immutable JavaScript objects whose arithmetic runs in V8. `node.position.x += 1`, which would change a copy, is a type error.
+
+- **Why immutable.** Godot copies a value type on every read. With mutable objects, `node.position.x += 1` would silently change a copy. GDScript special-cases that, and a binding can't.
+- **Methods in JavaScript.** The methods a frame calls often are written in `src/js/values.js`, from Godot's `core/math/`. They're vector math, `Basis` and `Transform3D` products, `Quaternion.slerp` and `Color` channels. A call into the engine costs about 100 ns on the tablet, where `Vector3.add` inlines to a few.
+- **Methods through the engine.** Every other method is generated as a call to `$value_method` or `$value_static`, which uses Godot's own Variant call. The exceptions file lists each as `value … engine`. A method added to `values.js` leaves that list.
+- **Checked against GDScript.** `test/src/value-type-tests.ts` runs sampled methods in both languages and compares the results.
+
+## Enums
+
+Godot's enums are declared as TypeScript enums, so passing another enum's member is a type error.
+
+| Assigned to `vertical_alignment`         | enum     | literal union |
+| ---------------------------------------- | -------- | ------------- |
+| `VERTICAL_ALIGNMENT_CENTER`              | accepted | accepted      |
+| `HORIZONTAL_ALIGNMENT_CENTER` (also `1`) | rejected | accepted      |
+| `7`                                      | rejected | rejected      |
+| a `number` read from data                | accepted | rejected      |
+
+- **Where they live.** A global enum is in `godot.d.ts`. A class enum is in a namespace merged with its class (`Environment.BGMode.BG_SKY`). GDScript's names (`Environment.BG_SKY`) are constants declared with an initializer, so they widen to the enum in a `let`.
+- **Ambient enums, never `const enum`.** amaro compiles one file at a time, and can't inline a `const enum` from a `.d.ts`.
+- **`bitfield::` values stay `number`,** since an OR of flags isn't a member.
+- **At run time,** each enum is a frozen object with no reverse mapping, beside the GDScript names.
+
+## Nulls
+
+A method whose `null` only means a mistake, such as `create_tween()` or `get_tree()`, is declared non-null and throws. That way a `?.` chain can't hide the mistake. Methods that return `null` in normal use keep `| null`.
+
+The exceptions file lists each `non-null` result with its reason:
+
+- **`error`.** Godot marks the result required (`"meta": "required"`), and returns `null` only after printing an error, as `create_tween()` and the Tween methods do.
+- **`outsideTree`.** `NULL_ONLY_OUTSIDE_TREE` in `generator/binding-plan.ts` lists methods such as `Node.get_tree()` that return `null` only outside a scene tree.
+- **`missingNode`.** `Node.get_node(path)` throws `Node.get_node("HUD/Score"): node not found`.
+
+`get_node(path, Class)` and `get_node_or_null(path, Class)` check the node with `instanceof`, so a script class works too. Both throw for a node of another class, because a node that exists with the wrong class is a mistake in the scene.
+
+## Ids
+
+Object ids and resource UIDs cross as exact `bigint`s, since a double would name a different object past 2^53. Other integers stay numbers.
+
+- **What crosses as a `bigint`.** A `uint64` named `id` or `*_id`, the arguments of `instance_from_id` and `is_instance_id_valid`, and the UIDs of `ResourceUID`, `ResourceLoader` and `ResourceSaver` (`exactInteger` in `generator/codecs.ts`). The rule matches names, so the exceptions file lists each, and an id it misses shows in review.
+- **`PackedInt64Array`** is a `BigInt64Array`. A `Float64Array` given for one is refused, since converting it is where precision would be lost.
+- **Other 64-bit arguments** take a number or a `bigint`, so an id read from a `BigInt64Array` can go straight back.
+
+## Signals
+
+Every engine signal is a typed property. So `button.pressed.connect(handler)` reads as in GDScript, and a handler with the wrong arguments doesn't type-check.
+
+- **The getter** returns a new `Signal` (`src/js/signals.js`) holding the object and the name. That's one small allocation per read.
+- **A script signal** (`hit: signal(["damage", float])`) is an own property of each instance, non-writable and non-configurable, installed by the innermost `script()`. Godot's `get("hit")` answers with Godot's own `Signal`.
+- **`to_signal`** resolves with the arguments typed. A `Signal` isn't a thenable. A Promise unwraps any object with `then`, so returning one from an `async` function would wait for it.
+- **A connected function can keep its emitter alive.** The engine keeps the Callable in the emitter's connection list, where V8 can't see it. A function that reaches a `RefCounted` emitter keeps it alive while connected. It can reach it through `this`, or any variable its closure shares. `to_signal` connects with `CONNECT_ONE_SHOT`, with a function made outside its own scope, so the closure holds only the Promise's `resolve`. `TypeScript.runtime_statistics().function_callables` counts the functions the engine holds.
+
+## Scripts
+
+A script is an ES module whose default export is the script class. It declares its inspector properties, signals and onready nodes as data, in `script(Base, declarations, flags?)`. The engine reads and writes its fields as it does GDScript's.
+
+- **Why not decorators.** No JavaScript engine runs TC39 decorators, so they'd need a build step. Stripping types as a script loads can't do that. Declarations as data are also readable without an instance, typed once, and in place before the class's own initialisers.
+- **Declarations are data.** Every builder returns an entry. `declarationOf(class)` (`src/js/script.js`) merges a class chain's entries, base first, into one object. The builders call no engine method.
+- **The intermediate class.** `script(Base, …)` returns `class extends Base`, holding the declarations under a symbol. Each class's merged declaration is cached in a `WeakMap`.
+- **The tables are immutable.** `declarations_from_entry` builds a `ScriptDeclarations`, held through a `shared_ptr`. So any thread may read it, and a recompile can't free a list the engine is still reading.
+
+### The language
+
+- **Godot's dialog creates `.ts` files** (`_get_extension()`), in kebab-case, from typed templates that name the class for the file and import its base.
+- **Only `.ts` is a script.** The language claims the `ts` extension alone, so Godot's scan skips a `.js` file (a `node_modules/` package, a web export's own files). It gets no `.uid`, and no loader or export takes it.
+- **A `.d.ts` isn't a script.** The loader recognises it but gives it no type, so Godot neither lists, loads nor exports it.
+- **There's one import rule.** `resolve_import` (`src/shared/script_files.cpp`) resolves every import natively and the web export's import map, so the two can't disagree. A specifier names its `.ts` file. Nothing guesses an extension.
+- **A missing file** returns the open error instead of an empty source. So a scene naming it fails to load the script, as with a missing `.gd`.
+- **The script instance holds a reference to its script,** since Godot 4.7's `get_script()` goes through the instance.
+- **Constructing works from either side.** From the engine, the JavaScript class is constructed around the existing object. From `new Bunny()`, the engine object is created first, and the script is attached while the JavaScript constructor runs.
+
+### Fields the engine reads and writes
+
+Godot's `set` and `get` ask the script instance first, so an AnimationPlayer track or a Tween reaches the extension.
+
+- **A declared name is the script's.** A property of the native base class (`position`) is the engine's. The call returns false without asking V8, as GDScript forbids such a member. Any other name is the script's if the JavaScript object has it as an own property, checked on every call.
+- **Accessors.** A `get` or `set` accessor lives on the prototype. So compiling records each script class's accessor names, checked only after the own-property check fails.
+- **A field named like a native property** is rejected by TypeScript (TS2610), and warned about once in plain JavaScript.
+- **Property keys are cached** as internalized V8 strings per `StringName`, up to `PROPERTY_KEYS_KEPT`.
+- **Whether a name is a field isn't cached.** A per-script cache would miss a field added after the constructor, and it saved only 0.3–0.7 ms a frame on the tablet.
+
+### Defaults, groups and statics
+
+- **Defaults live only in the declaration.** The innermost `script()` installs them per instance. Arrays, objects and maps are copied (`copyDefault`), and values and primitives are shared.
+- **`inspect_range` is a `float`** unless its default is `int(…)`. Guessing from whole-number bounds left no way to ask for a `float`.
+- **A resource default is a path.** `default_of` loads it the first time anything asks, and holds it for the script's lifetime, so every instance shares one resource. It touches no V8 and holds no lock across the load. So a loader thread may call it, and a re-entrant ask gets `null` instead of a deadlock.
+- **No engine object as a default.** It would be made at module evaluation, in the editor too, and shared by every instance.
+- **An initialiser that contradicts its declaration** (`speed = 5` beside `speed: inspect(120)`) is compared on the first instance of each script the engine constructs, and warned about once.
+- **Groups** are spread entries with keys `"group#<n>: <name>"` and `"group end#<n>"`, numbered per call. Object spread keeps a repeated key in its first place, which would move a second group of the same name.
+- **`static rpc` and `static buttons`** are statics checked with `satisfies` against the class's methods. Each class in the chain contributes its own, and the subclass wins. A button's `press` and an rpc name must be methods on the prototype, since Godot calls them through `instance_call`.
+- **`abstract`** comes only from the class's own `script()`. `tool` and `icon` are inherited.
+- **Onready fields** are set in `instance_call` before `_ready` is looked up, as `GDScriptInstance::callp` does. That happens also when the script has no `_ready`.
+
+### Modules
+
+- **No top-level `await` in a static import graph.** Godot asks for a script's class synchronously. After instantiating a module, the runtime asks V8 (`Module::IsGraphAsync()`), and refuses an async graph before any of its code runs, as Node's `require()` of an ES module does. `import()` is untouched.
+- **A class imported before its script compiled.** The first `new` of such a class compiles the loaded script whose module exports it, then attaches it.
+- **The `godot` module** is a synthetic module whose evaluation creates every class, so an import binds once. Its 2,000 lazy properties are set on object templates. Adding them one by one would copy a growing descriptor array each time.
+- **Modules evaluated ahead.** The web can't evaluate a module at the moment Godot asks for a script, so every platform can evaluate a game's modules first. `evaluate_ahead` (`src/js/modules.js`) imports every module of the manifest under the given folders. A native run that compiles a script no one evaluated still evaluates it, and warns once. When `typescript/modules/evaluate_at_start` names the module but the declarations file's list lacks it, the warning says the list is out of date.
+
+### The declarations file
+
+No JavaScript runs off the main thread. So Godot's questions about a script there are answered from data, its entry in `res://.godot/typescript/declarations.json`.
+
+- **One shape, two sources.** `declarations_from_entry` builds the tables whether the entry comes from the main thread's compile or the file, so they can't disagree.
+- **The file** is `{ format, layer, settings, modules, scripts, failed }`, with keys sorted, and with `stripped_at_export: true` in an export's copy. `layer` is the JavaScript layer's hash, and `settings` hashes the import map and the prelude. A reader whose `layer` or `settings` differs treats every entry as stale. Each entry hashes every file its module evaluated, so a changed import makes it stale.
+- **The writers are the extension's own engine.** The editor writes the file after its compiles, the export completes and ships it, and `--write-declarations` does the same headless. No Node step writes it, or every exporting machine would need a matching Node.
+- **A script with no usable entry is blind** off the main thread. Its objects keep every value Godot sets, with one warning, and the values are checked at set-up.
+- **`typescript/modules/expected_to_fail`** lists modules that throw on purpose. Any other module that throws fails the export.
+
+### Type stripping
+
+`src/v8/type_stripper.cpp` runs amaro in strip-only mode. Each type becomes spaces, so every line and column of the `.ts` is kept. Stacks and the debugger name the `.ts`, with no source map.
+
+- **It has its own context.** amaro runs in a second V8 context of the scripts' isolate, never announced to the inspector. So a debugger doesn't pause in it, and scripts can't reach its heap. A second isolate would need its own heap.
+- **The glue's prelude.** amaro's glue asks `require` for `TextDecoder`, `TextEncoder` and `Buffer.from`. A small function answers those, backed by three native functions.
+- **The wasm is split at build time,** and sits in `amaro/` beside the library (`amaro_folder()`), never inside it. Embedded, it would add 2.8 MB to every APK.
+- **There's one error format,** `<path>:<line>:<column>: <message>`, from amaro or from V8 (`compile_error_text`).
+
+### Stripping at export
+
+`src/v8/export_plugin.cpp` is an `EditorExportPlugin`, so it exists in the editor only. Every export strips, so no export needs amaro.
+
+- **In place.** Each `.ts` is added under its own path, holding its stripped JavaScript. So `res://x.ts`, its imports and its stacks are the same as in the editor. On the web, the pack holds an empty file there, and the page runs the module from `scripts/`.
+- **One mark per pack.** The export writes the declarations file in `_export_begin`, before it strips any script, with `"stripped_at_export": true`. A runtime that reads the mark compiles each `res://` `.ts` as it is, though a type stripper is present. It skips the entries' source hashes, since an exported pack's files never change.
+- **A failed strip fails the export.** Godot 4.7.2 gives a plugin no way to fail one. So the plugin reports the file and removes what the export wrote. A command-line export also sets a flag that `TypeScriptEditorPlugin::_exit_tree` reads, to call `SceneTree::quit(1)` after the editor's own `quit(0)`.
+
+## Memory
+
+Each engine object has at most one JavaScript wrapper. A `RefCounted` object that only JavaScript holds is freed after V8 collects its wrapper, within `typescript/release_budget_ms` a frame. So a collection doesn't add one long frame. Engine objects then peak higher than with GDScript ([performance.md](performance.md#garbage-collection)).
+
+- **The wrapper is the instance binding,** Godot's slot on an object for an extension's data. So it's found in O(1), and told when the object is freed. Using a freed object's wrapper throws a `TypeError`.
+- **A `RefCounted` wrapper holds one reference.** It's weak while JavaScript holds the only reference, so the collector may free it. It's strong as soon as the engine holds another. Godot reports count changes through the binding's reference callback.
+- **Two callbacks free a wrapper.** `weak_first_pass` empties the handle during the collection. `weak_second_pass` queues the object's release after it. If JavaScript wraps the object again in between, the new wrapper takes its own reference.
+- **The release queue** (`src/shared/bindings.cpp`) is drained by `TypeScriptLanguage::_frame` until the budget runs out. A time budget costs every device the same each frame, where a count would cost a slower device more. Nothing caps the queue.
+- **Bookkeeping is a few pointer writes.** Each binding sits in an intrusive list of live bindings, with a `holds_reference` flag. That's because a scavenge can collect tens of thousands of wrappers at once, and shut-down must find them all.
+- **Nodes.** Collecting a node's wrapper frees nothing in the engine. So it's weak unless the object has a script, which keeps its wrapper and so its state.
+
+## Frames
+
+JavaScript runs only on the main thread. Its event loop turns once per Godot frame, and promise callbacks run once, after the frame.
+
+- **Each frame,** `TypeScriptLanguage::_frame` destroys V8 handles other threads handed over, runs V8's platform tasks, runs the microtask checkpoint, and releases from the release queue. Godot calls it after drawing, near the end of `Main::iteration`.
+- **The microtask policy is explicit,** so V8 runs promise callbacks only at that checkpoint. A browser runs them when its stack is empty, and Godot's whole web frame is one `requestAnimationFrame` callback. So this is the one timing every platform shares.
+- **At quit,** one more checkpoint runs the callbacks queued while the tree was freed.
+- **Unhandled rejections** are reported after the checkpoint, unless a handler arrived in the meantime.
+
+## Threads
+
+JavaScript runs on one thread, the main thread (`jsb::on_main_thread`, `src/shared/threads.h`). No other thread runs script code or waits for it. A script on an object another thread makes starts as a placeholder, and is set up on the main thread.
+
+- **What Godot calls off the main thread.** A background load calls the loader, the script's queries, `_instance_create` and the instance's `set`. Each answers without V8, from the compiled tables or the declarations file. `Runtime::get()` refuses off the main thread, and counts it.
+- **A placeholder** (`src/shared/placeholders.h`) is C++ state that answers from the declarations, and records the values Godot sets. It isn't Godot's editor placeholder. It reports `instance_is_placeholder` false, since true changes how `Object::get` and `set` treat it.
+- **Set-up** makes the JavaScript object around the owner on the main thread. Then it applies the recorded values in order, through the script's own `set`.
+- **When set-up happens.** It's at the placeholder's first use on the main thread. For everything a background load returned, it's also when the binding of `ResourceLoader.load_threaded_get` or `ResourceLoader.load` returns. That walk gathers every reachable object first, then sets them up inner first. A frame end wouldn't do, because Godot tells an extension nothing when a load finishes.
+- **One lock,** `placeholder_mutex`, guards placeholders. An object made on the main thread tests one `bool` and never takes it. Set-up never holds it across JavaScript.
+- **V8 handles are released on the main thread.** Off it, the extension queues the handles' owner whole, and `Runtime::frame` destroys it.
+- **The binding callbacks aren't covered yet.** Godot calls `binding_reference` and `binding_free` on the thread that changes an object's count or frees it, and they touch the wrapper there unsynchronised. Queuing them to the main thread would let a collection drop a wrapper a worker just made strong again. So the fix needs its own design.
+- **ThreadSanitizer** (`test/threads/run_tsan.sh`, with Godot built `use_tsan=yes`) reports two races, both in the engine, and both suppressed.
+
+## Startup
+
+The JavaScript layer, about 1.9 MB of source, compiles at the first use of JavaScript in each run. V8's code cache of it is kept on disk, so later runs start faster ([performance.md](performance.md#startup)).
+
+- **Where.** The cache goes in `OS.get_cache_dir()`, then the project's user-data folder name, then `v8`. On Android it's the app's own cache. Otherwise it's `user://v8_cache`.
+- **When.** It's written `LAYER_CODE_CACHE_DELAY_FRAMES` (30) frames after the `godot` module evaluates. So the cache also holds the class installers that ran, and the cost lands after the first scene loads. It's written to a temporary file and renamed.
+- **The name is the key.** V8 checks only its version, flags and the source's length. So the file is named by a hash of the layer's hash, Godot's version, V8's version and every flag. A cache for anything else is never read. The newest `LAYER_CODE_CACHES_KEPT` (3) files are kept.
+- **The checksum flag.** Release V8 skips a code cache's checksum, and a damaged file would abort every launch. `--verify-snapshot-checksum` makes V8 reject it, for about 0.5 ms.
+- **Turning it off.** `typescript/v8/code_cache=false` reads and writes no file. `--verbose` prints whether the cache was accepted, rejected or written.
+
+## The web
+
+The web build is the extension compiled to a wasm32 side module. Godot's stock `web_dlink_nothreads_release` template loads it when a preset has Extensions Support on. It's single-threaded. Scripts are ordinary ES modules of the page, so the browser's DevTools debug them.
+
+- **The export's page.** The export plugin gathers each module, and plans the page in one pure function (`web_export_plan`, `src/v8/web_export.cpp`). It writes the page after Godot writes `index.html`. The page holds:
+  - each module under `scripts/`, with one appended line that registers it with the page
+  - an import map with an exact entry per module (`res:` isn't a special scheme, so a prefix key wouldn't match)
+  - a `modulepreload` link per start module
+  - the loader, and a hook that makes Godot's engine wait for the loader.
+- **Calls cross as numbers.** Strings cross as UTF-32 in a byte area of wasm memory. `Variant`s cross as `[tag, payload…]` doubles in a values area (`src/page/areas.cpp`, `values.cpp`). Objects cross as handles. The generator writes one wasm export per call shape, and vararg methods go through `callBind`.
+- **Binds are looked up on first call** (`methodBind`), since all 14,863 at start would take 130–134 ms.
+- **Checks come first.** An export checks every handle and throws through `typescriptPage.throwError` before any C++ object with a destructor exists. That's because a JavaScript exception unwinds wasm frames without running destructors.
+- **Memory.** A handle is a slot of the page's table (`src/page/handles.cpp`). `page.js` keeps each wrapper in a `WeakRef`, and registers it with a `FinalizationRegistry` whose callback only queues the handle. `_frame` takes the queue, so the engine never frees an object from a browser task. A freed object's slot stays reserved until every wrapper of it is collected.
+- **Startup and modules.** The page imports `page.js`, the `godot` module and the start modules before the engine starts, so a module's top level must not touch the engine. `load_class` reads only the page's registry of evaluated modules. Godot loads a script synchronously and the browser imports asynchronously. So a script no one evaluated fails to load, naming the fix.
+- **The `godot` module** (`generator/emit-godot-module.ts`) builds the namespace from `page.js`'s natives, and runs the same layer text as V8.
+
+## The debugger
+
+V8's inspector serves Node's debugging protocol, so VS Code, Zed and Chrome attach unchanged. It listens on loopback only. A release build refuses it unless the project allows it, because whoever reaches the port can run any code in the game.
+
+- **Loopback by construction.** `Inspector` takes a `LoopbackEndpoint`, which only `LoopbackEndpoint::from_address` builds, and only for `127.0.0.0/8`, `::1` or `localhost`. A device is reached through `adb forward`, which ends at its loopback.
+- **DNS rebinding.** `is_host_header_without_dns_name` accepts a `Host` header only for `localhost` or an IP address, as Node does.
+- **Off costs nothing.** Without `--inspect`, the runtime keeps one null pointer. `TYPESCRIPT_V8_INSPECTOR=OFF` replaces the inspector with an empty stub, and saves 0.77 MB.
+- **One thread.** The endpoint is Godot's `TCPServer`, polled from the frame, and from `runMessageLoopOnPause` while paused.
+- **Script URLs.** V8 knows a script by its `res://` path, which no client can open. So the inspector reports `file://<project>/…` (`resourceNameToUrl`). An export reports `file:///res/…`, which `.vscode/launch.json` maps with `remoteRoot`.
+- **Uncaught exceptions.** Every call into JavaScript holds a verbose `v8::TryCatch` while the inspector runs, so "pause on uncaught" stops at the throw.
+- **Break on start stays out of amaro.** A scheduled pause is suspended around every call into the stripper's context (`suspend_scheduled_pause`). Otherwise V8 would step through the glue and the wasm.
+- **Godot's Debugger panel.** When the editor's debugger is attached, an error the runtime reports calls `EngineDebugger.script_debug`. It's answered from V8's stack trace for that error (`stack_levels_from_trace`). It's compiled into every build, and costs nothing until an error.

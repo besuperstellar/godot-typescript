@@ -1,0 +1,170 @@
+# TypeScript for Godot
+
+A GDExtension for Godot that lets you write video games in TypeScript. Well-typed, faster than GDScript in many benchmarks, and a minimal GC step suitable to most small games.
+
+This extension reads your `.ts` files as a valid Godot script language, and gives you what you need for `tsc` to check each script against Godot's API.
+
+## Code example
+
+A simple "game" that moves a node:
+
+```ts
+import { Color, inspect, Node2D, script, Vector2 } from "godot";
+
+export default class Ball extends script(Node2D, {
+  speed: inspect(60), // equivalent to GDScript's @export
+}) {
+  override _ready(): void {
+    console.log(`ball ready at ${this.position.x}, speed ${this.speed}`);
+  }
+
+  override _draw(): void {
+    this.draw_circle(Vector2.ZERO, 16, Color.WHITE);
+  }
+
+  override _process(delta: number): void {
+    this.position = this.position.add(new Vector2(this.speed * delta, 0));
+  }
+}
+```
+
+To make that work, you'll need a scene that attaches the `.ts` file:
+
+```ini
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/ball.ts" id="1"]
+
+[node name="Ball" type="Node2D"]
+position = Vector2(100, 300)
+script = ExtResource("1")
+```
+
+Note that there is no build step.
+
+## Check that it runs where you need it
+
+The extension works with one version of Godot, on the platforms below.
+
+- **Godot 4.7.2** only. The extension is built against its API.
+- **macOS arm64, Linux x86_64 (glibc 2.35 or later) and Android arm64** run your scripts on V8, the JavaScript engine of Chrome and Node.
+- **The web** runs your scripts on the browser's own JavaScript engine, in a single-threaded export.
+- **Not Windows, iOS or Intel Macs.** There is no library for them.
+- **It's experimental.** The API may still change between releases.
+
+## Weigh the cost
+
+Calls into the engine are faster than GDScript's, and a game frame takes about as long. In return, your game gets bigger, uses more memory and starts a little later.
+
+Measured on a Galaxy Tab S10 FE (Android) against typed GDScript:
+
+|  | GDScript | TypeScript |
+| --- | --- | --- |
+| [A call into the engine](docs/performance.md#single-operations) | 57–144 ns | 35–103 ns |
+| [10,000 nodes, each with a script](docs/performance.md#a-game-frame) | 32.0 ms a frame | 33.3 ms a frame |
+| [APK size](docs/performance.md#size) |  | 50 MB more |
+| [Memory](docs/performance.md#memory) |  | 127 MB more |
+| [Startup](docs/performance.md#startup) |  | 159 ms more, at the first script |
+
+GDScript frees each object as soon as its last reference goes. V8 frees memory in garbage collection pauses instead, so a frame with a collection takes about 5 ms more ([performance.md](docs/performance.md#garbage-collection)).
+
+## Try it
+
+You'll need Godot 4.7.2 on your `PATH` as `godot`, and Node 24 for `tsc`.
+
+1. Make a project folder, `try-typescript/`, with this `project.godot`. The web needs its `[typescript]` setting ([scripting.md](docs/scripting.md#organize-code-in-modules)).
+
+   ```ini
+   config_version=5
+
+   [application]
+
+   config/name="try-typescript"
+   run/main_scene="res://ball.tscn"
+   config/features=PackedStringArray("4.7")
+
+   [typescript]
+
+   ; evaluates the scripts' modules at start
+   modules/evaluate_at_start=PackedStringArray("res://scripts/")
+   ```
+
+2. In the project, download `godot-typescript.zip` from the latest release, unzip it, and delete the download.
+
+   ```sh
+   cd try-typescript
+   curl -fLO https://github.com/besuperstellar/godot-typescript/releases/latest/download/godot-typescript.zip
+   unzip godot-typescript.zip && rm godot-typescript.zip   # the zip holds addons/typescript/
+   ```
+
+3. Save the script above as `scripts/ball.ts` and the scene as `ball.tscn`.
+4. Save this `tsconfig.json` in the project. Its `include` names the folders `tsc` checks, so add each new script folder to it.
+
+   ```json
+   {
+     "compilerOptions": {
+       "target": "ES2022",
+       "lib": ["ES2022"],
+       "module": "preserve",
+       "moduleResolution": "bundler",
+       "allowImportingTsExtensions": true,
+       "verbatimModuleSyntax": true,
+       "erasableSyntaxOnly": true,
+       "strict": true,
+       "noEmit": true,
+       "types": [],
+       "noUncheckedIndexedAccess": true,
+       "noImplicitOverride": true
+     },
+     "include": ["scripts/**/*.ts", "addons/typescript/types/godot.d.ts"]
+   }
+   ```
+
+   Then check the script:
+
+   ```sh
+   npx --yes --package typescript@6 tsc   # prints nothing when the script is right
+   ```
+
+5. List the extension, then let the editor import the project and write its module list. Listing it first avoids a crash in Godot 4.7.2's first import ([contributing.md](docs/contributing.md#godot-472s-first-import-crash)).
+
+   ```sh
+   # list the extension
+   mkdir -p .godot && echo res://addons/typescript/typescript.gdextension > .godot/extension_list.cfg
+   # import the project and write .godot/typescript/declarations.json
+   godot --headless --editor --path . -- --write-declarations
+   ```
+
+   It prints `TypeScript: declarations of 1 scripts (1 modules) written`. After the `mkdir` line, you can open the project in the editor instead of running the second command. The editor writes the list too.
+
+   Write the list again after you add or rename a script, with the second command or by opening the editor. Until then, a run warns that the new script `was evaluated when Godot first needed it` and that the module list is out of date. Exports write the list themselves.
+
+6. Run the scene with `godot --path .`, or press Run (F5) in the editor. A white circle drifts right, and the console prints `ball ready at 100, speed 60`.
+
+For a whole small game set up the same way, with export presets for every platform, see [`examples/hello/`](examples/hello/). To export your game, see [game-setup.md](docs/game-setup.md).
+
+## Avoid the first surprises
+
+- **Value types are immutable.** `this.position.x += 1` is a type error. Write `this.position = this.position.add(new Vector2(1, 0))` instead.
+- **There's no top-level `await`** in a script or anything it imports. Await inside a method, such as `override async _ready()`.
+- **JavaScript runs on the main thread only.** A `WorkerThreadPool` task that calls a JavaScript function prints an error instead. Use GDScript for work on other threads.
+
+The rest are in [scripting.md](docs/scripting.md#know-what-works-differently).
+
+## Read next
+
+- [docs/scripting.md](docs/scripting.md) shows you how to write scripts, coming from GDScript.
+- [docs/game-setup.md](docs/game-setup.md) installs the extension in a game, type-checks it and exports it.
+- [docs/performance.md](docs/performance.md) has the measurements, and how to tune and measure again.
+- [docs/design.md](docs/design.md) explains how the extension works and why, before you change it.
+- [docs/glossary.md](docs/glossary.md) defines the words the docs and the code use.
+- [docs/contributing.md](docs/contributing.md) builds, tests and releases the extension.
+
+To build it from source, you'll need cmake, ninja, Node 24 and Python 3:
+
+```sh
+make        # builds this computer's library into build/addon/
+make test   # the type checks, the suite and the hello game, headless
+```
+
+The extension is MIT licensed (`LICENSE`). A release's `licenses/` folder holds its licence and those of the libraries it links. Ship them with your game.

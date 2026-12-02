@@ -1,0 +1,249 @@
+# Contributing
+
+If you just want to use godot-typescript, follow the README's [Try it](../README.md#try-it) section.
+
+This guide is for those who want to build godot-typescript locally and/or modify it.
+
+See the [design.md](design.md) doc if you're looking for the architecture and trade-offs made during the design of godot-typescript.
+
+## Get set up
+
+You can build on macOS (Apple Silicon) or Linux (x86_64). Windows isn't supported.
+
+You'll need cmake 3.24 or later, ninja, Node 24 or later, Python 3, and Godot 4.7.2 on your `PATH` as `godot` (or named by `GODOT=`). The first build downloads 344 MB for V8, and takes about 15 minutes.
+
+## Building and testing
+
+```sh
+make                                   # this computer's library into build/addon/
+make test                              # the type checks, the tools' tests, the suite, the editor and export checks, the hello game
+make test-debugger                     # the debugger, through the adapter VS Code and Zed use
+make test-export PLATFORMS="macos web android"   # export the test project and the hello game, and run them
+make help                              # every target
+```
+
+- **A change ends with `make test` and `make test-debugger` passing.** A change that reaches exports also runs `make test-export PLATFORMS="<this computer's> web android"`.
+- **`PLATFORMS`** lists any of `macos`, `linux`, `android` and `web`. It's this computer's by default, and means the same in every target. This computer's library is always built, because Godot's editor loads it to export anything.
+
+## Making a change
+
+### Where the code lives
+
+| Folder | What it holds |
+| --- | --- |
+| `src/` | the runtime, in C++, with the JavaScript layer in `src/js/` ([design.md](design.md#where-each-part-lives)) |
+| `generator/` | the TypeScript generator that writes the bindings and `godot.d.ts` from Godot's `extension_api.json` |
+| `CMakeLists.txt`, `cmake/`, `CMakePresets.json` | the build, whose install rules declare every file of the addon |
+| `addon/` | the addon's hand-written files, `typescript.gdextension` and the export checks in `checks/` |
+| `test/` | the test project, a Godot project of its own ([below](#the-tests)) |
+| `examples/hello/` | the hello game, set up as a game is |
+| `tools/` | the release's assembler, Emscripten's install, Android settings, `adb`, the web server, with their tests in `tools/tests/` |
+
+### The bindings
+
+The generator (`generator/`) is TypeScript that Node 24 runs as written. It reads `generator/extension_api.json`, Godot 4.7.2's API, and writes these into `build/intermediate/generated/`:
+
+- **`marshallers.gen.cpp`** and **`classes.gen.cpp`** hold a C++ function per call signature, and the tables of classes, methods and singletons.
+- **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
+- **`page/`** holds the web build's tables, typed exports and `godot` module.
+- **`godot.d.ts`** holds the declarations, installed as the addon's `types/godot.d.ts`.
+
+The generated files are build output. Change the generator, never its output.
+
+#### Read the exceptions file
+
+The generator also writes `generator/extension_api.exceptions.txt`, the one committed file. It lists everything that doesn't map straight from Godot's API. Read its diff in review after any change to the generator or to `extension_api.json`.
+
+Its first line counts what was bound. Each line after it is one exception, whose first word is the kind:
+
+```text
+skipped GDExtensionManager.load_extension_from_function: argument type const GDExtensionInitializationFunction*
+bigint AnimationNode.get_processing_animation_tree_instance_id: return
+engine AnimationNode.filters: get and set
+non-null CallbackTweener.set_delay: error
+value Vector2.slerp: engine
+```
+
+In order, these say that a method isn't bound and why, a return crosses as a `bigint`, a property goes through `Object.get` and `Object.set`, a result is typed non-null, and a value-type method calls the engine. [design.md](design.md#calls) explains each kind.
+
+The generator itself runs only as erasable TypeScript, with imports that name their `.ts` file. `generator/tsconfig.json` holds it to that, and `make test` type-checks it.
+
+### Adding a file to the addon
+
+The install rules are the list of the addon's files. Each rule in `CMakeLists.txt` and `cmake/engine_*.cmake` names one file and its component, `common` or a platform's own. A new file is a new rule.
+
+### What games rely on
+
+Some things can't change without breaking every game: the checks' command lines and exit codes, `make install`'s variables and output (one installed path per line), the zip's name `godot-typescript.zip` and its `addons/typescript/` root, and `release-files.txt`'s format. If your change touches one, say so in its description, so the release's notes can warn games.
+
+## Submitting a change
+
+Fork the repository, make your change on a branch, and open a pull request against `main`.
+
+### Describing a change
+
+Describe each commit with an active verb phrase of 50 characters or fewer. Then write one short paragraph saying what the change does and why:
+
+```text
+Release a collected wrapper's object over frames
+
+A scavenge can collect tens of thousands of Tween wrappers at once, and releasing them in the collection's frame
+stalls it. Queue each release and release within typescript/release_budget_ms a frame.
+```
+
+### What CI runs
+
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It builds the Linux library and runs `make test` and `make test-debugger` on it. It also runs the exports for Linux, macOS and the web, the hello game's APK, and the comparison of the hello game's screenshots. A cold build takes 8 to 18 minutes. With its caches warm, the job takes under 2 minutes.
+
+## The tests
+
+`make test` runs these, in order:
+
+1. `tsc` over the generator, the test project and the hello game.
+2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
+3. The test project (`test/run.sh`), and the hello game headless.
+
+### The test project
+
+- **The suite** (`test/suite.tscn`, with its checks in `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after an `[expected error]` line comes from a check that causes an error, to show that the extension reports it.
+- **`test/run.sh`** deletes `test/.godot` and imports again on each run. Then it runs the suite, the code cache's check (`test/code_cache/check.py`), the threads runner (`test/threads/run.sh`), the editor check (`[editor-check] end passed=… failed=0`) and the export check (`test/export/check.py`).
+- **The scripts run as written.** Scenes attach the `.ts` files, and `make test` only type-checks them.
+- **A check that differs by design on the web** asserts each platform's own behaviour (`onTarget` in `test/src/check.ts`). A check the web lacks prints `[typescript-test] skipped: <name>: on the web: <reason>`, and `test/web/expected-skips.txt` lists them.
+
+### The hello game
+
+The hello game (`examples/hello/`) is a yellow square that moves one cell per arrow key until it reaches the goal. `make test` and `make test-export` install this build into its `addons/typescript/` with `make install`, as a game installs.
+
+Its scripted play presses keys and prints `[hello]` lines. They must equal `examples/hello/expected-events.txt`, with no error line and no module evaluated on demand.
+
+```sh
+godot --path examples/hello                  # play it with the arrow keys
+godot --path examples/hello -- --scripted    # the scripted play, in a window
+make test-export PLATFORMS=web               # export it and the suite for the web, and run both in headless Chrome
+python3 tools/serve_web.py build/hello/web 8060   # then open http://127.0.0.1:8060/
+```
+
+### Exports
+
+`make test-export` exports the test project and the hello game for each platform (`test/export/run_export.py`), and runs them. It runs the suite, and the hello game, whose screenshots it compares across platforms, no channel more than 2 of 255 apart.
+
+Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports and checks the hello game's APK, with no device.
+
+An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web. Every runner writes the same presets file, `test/export_presets.cfg`, from `test/export/export_presets.py`.
+
+### On an Android device
+
+You can run on an Android device attached by USB with USB debugging on, or on an emulator:
+
+```sh
+make test-device                     # the suite
+make test-device RUN=bench           # the benchmarks
+make test-device RUN=debugger        # the debugger's protocol checks
+make debug-device                    # the debugger demo, waiting for a debugger on port 9229
+```
+
+`DEVICE=emulator` or `DEVICE=<serial>` picks another device. An Android app has no command line. So the runner (`test/android/run_on_android.py --help`) exports the test project once, and gives each run a copy of the APK with its own arguments.
+
+### The debugger
+
+To try the debugger:
+
+1. Run `make` and `make test` once.
+2. Start "Godot TypeScript: run the demo" from `.vscode/launch.json` (F4 in Zed, Run and Debug in VS Code).
+3. Set a breakpoint in `count()` in `test/src/debugger/demo.ts`.
+4. Click **Count** in the demo's window.
+
+## Platforms
+
+Most changes need only this computer's build. Building for Android or the web needs a toolchain of its own.
+
+- **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17). Godot's Android export templates must be installed.
+- **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its test needs Godot's `web_dlink_nothreads_release` export template and Google Chrome.
+- **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
+
+Here's what each platform's build does:
+
+- **macOS arm64.** The library loads on macOS 12 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). The release job fails a library whose minimum is higher.
+- **Linux x86_64.** CI builds it on Ubuntu 22.04 with g++ 12, so it needs glibc 2.35 or later. The job fails a library that needs newer. Ubuntu 22.04's default g++ 11.4 fails to compile `src/v8/runtime.cpp`.
+- **Android arm64.** The `android` preset builds for API 29 with a static C++ library, and aligns every segment to 16 KB (`readelf -lW` shows `0x4000`). It links V8 from the same `libnode.zip`.
+- **The web.** The `web` preset builds a single-threaded wasm32 side module with Emscripten 4.0.20. That's the version Godot 4.7.2's web templates were built with, and a side module must match it. `typescript.gdextension` names only `web.nothreads.wasm32`.
+- **Windows and iOS** aren't built. iOS allows no JIT, so V8 would run as an interpreter.
+
+## Where builds go
+
+Everything a build writes goes in `build/`, which git ignores and `make clean` deletes:
+
+| Folder | What it holds |
+| --- | --- |
+| `build/addon/` | the extension, installed. A game copies it into `addons/typescript/`, and the test project links to it as `test/addons/typescript`. |
+| `build/hello/` | the hello game's exports, `macos/hello.app`, `linux/hello.x86_64`, `web/` and `android/hello.apk` |
+| `build/test-results/` | what the test runs saw, as logs and screenshots per platform, and BunnyMark's reports |
+| `build/intermediate/` | CMake's builds (`cmake/<preset>/`), the generated files (`generated/`), the test exports, Godot's settings for Android exports |
+
+Downloads (V8, amaro, Emscripten, the debugger test's adapter) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
+
+## Upgrading a pin
+
+Every version this repository depends on is pinned:
+
+| Pin | Where |
+| --- | --- |
+| Godot's API, 4.7.2 | `generator/extension_api.json`, and `GODOT_VERSION` in `.github/workflows/ci.yml` and `release.yml` |
+| godot-cpp, a master commit for API 4.7 | `GIT_TAG` in `CMakeLists.txt` |
+| V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
+| amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
+| Emscripten 4.0.20 | `tools/install-emscripten.sh` |
+| `tsc` and `@types/node` | `package.json` and `package-lock.json` |
+| vscode-js-debug 1.140.1 | the top of `test/debugger/editor-adapter-test.mjs` |
+
+### Godot
+
+1. Dump the new API with `godot --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
+2. Move godot-cpp's `GIT_TAG` to a commit that builds for that API.
+3. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
+4. Change `GODOT_VERSION` in both workflows. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
+5. Run every test, and `make test-device` on a device.
+
+### V8 and ICU
+
+1. Put the new libnode release's `libnode.zip`, and Node's `LICENSE` for that version, in a new folder named by the archive's SHA-256, where `V8_LIBNODE_URL` points. Never replace a file already there.
+2. Change the three `V8_LIBNODE_*` values in `CMakeLists.txt`.
+3. If ICU's version moved, rename `icusmdt78_dat` and `udata_setCommonData_78` in `src/v8/runtime.cpp`. Until then, the build fails to link.
+4. Run every test.
+
+### amaro
+
+amaro moves with the Node you develop with, so scripts strip in Godot as they do in Node. Change `AMARO_VERSION` and `AMARO_SHA512` (npm's `integrity` for the version, as hex), then run `make test`. Its export check compares each exported script with the pinned package's output. Its last line says whether the Node running it bundles the same amaro.
+
+## Releases
+
+To release, tag the commit and push the tag:
+
+```sh
+git tag v2 <commit>
+git push origin v2
+```
+
+`.github/workflows/release.yml` builds the macOS, Linux and Android libraries and the web side module, and tests the Linux one. Then it publishes `v2` with:
+
+- `godot-typescript.zip`, the addon under `addons/typescript/`, which a person unzips into a project
+- every file of the addon, under its asset name
+- `release-files.txt` and `SHA256SUMS`.
+
+Running the workflow by hand builds the same files as an artifact, and publishes nothing.
+
+`tools/release.py` puts every file in once, under its path with `/` made `-` (`bin-web-page.js`), and writes `release-files.txt`. Then it puts the same files into `godot-typescript.zip`, so the zip and the per-file assets hold the same bytes. It refuses a file whose bytes differ between jobs, and a library `typescript.gdextension` names that no job built.
+
+## Known issues
+
+### Godot 4.7.2's first-import crash
+
+Godot 4.7.2 crashes with exit code 134 as it exits from the first `--import` (or export) that finds an extension.
+
+Here's why. Without `.godot/extension_list.cfg`, the editor finds the `.gdextension` during its first scan and loads it there. That defers a call that adds the extension's classes to the docs. The import quits right after the scan, which frees the docs. The deferred call then runs on docs that are gone.
+
+A second import loads the extension at startup from `extension_list.cfg`, so nothing is deferred. `test/import.sh` and `test/export/run_export.py` write that file before importing. `test/run.sh` deletes `test/.godot` first, so every suite run checks a first import.
+
+The extension can't avoid the crash itself. Hiding its classes from `ClassDB` would change what the editor shows, and another extension would still set it off.
+
+Godot 4.8 doesn't crash here (4.8-rc1, checked 2 December 2026). When the extension moves to 4.8, the workaround can go from these scripts, the README and [game-setup.md](game-setup.md).
