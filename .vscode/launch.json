@@ -1,0 +1,50 @@
+{
+	"version": "0.2.0",
+	"configurations": [
+		{
+			"name": "Godot TypeScript: run the demo",
+			"type": "node",
+			"request": "launch",
+			"runtimeExecutable": "godot",
+			"runtimeArgs": ["--path", "${workspaceFolder}/test", "res://debugger/demo.tscn", "--", "--inspect-brk"],
+			"attachSimplePort": 9229,
+			"continueOnAttach": true,
+			"enableContentValidation": false,
+			"skipFiles": ["<node_internals>/**", "**/godot-inspector-console.js"]
+		},
+		{
+			"name": "Godot TypeScript: attach",
+			"type": "node",
+			"request": "attach",
+			"address": "127.0.0.1",
+			"port": 9229,
+			"continueOnAttach": true,
+			"restart": true,
+			"enableContentValidation": false,
+			"skipFiles": ["<node_internals>/**", "**/godot-inspector-console.js"]
+		},
+		{
+			"name": "Godot TypeScript: attach to Android",
+			"type": "node",
+			"request": "attach",
+			"address": "127.0.0.1",
+			"port": 9229,
+			"continueOnAttach": true,
+			"localRoot": "${workspaceFolder}/test",
+			"remoteRoot": "/res",
+			"enableContentValidation": false,
+			"skipFiles": ["<node_internals>/**", "**/godot-inspector-console.js"]
+		},
+		{
+			"name": "Godot TypeScript: run the test target",
+			"type": "node",
+			"request": "launch",
+			"runtimeExecutable": "godot",
+			"runtimeArgs": ["--headless", "--path", "${workspaceFolder}/test", "res://debugger/target.tscn", "--", "--inspect-brk"],
+			"attachSimplePort": 9229,
+			"continueOnAttach": true,
+			"enableContentValidation": false,
+			"skipFiles": ["<node_internals>/**", "**/godot-inspector-console.js"]
+		}
+	]
+}

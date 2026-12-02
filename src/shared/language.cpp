@@ -6,6 +6,7 @@
 
 #include <godot_cpp/classes/class_db_singleton.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/engine_debugger.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
@@ -1057,6 +1058,25 @@ void TypeScriptLanguage::_add_named_global_constant(const StringName&, const Var
 void TypeScriptLanguage::_remove_named_global_constant(const StringName&) {}
 void TypeScriptLanguage::_thread_enter() {}
 void TypeScriptLanguage::_thread_exit() {}
+bool TypeScriptLanguage::is_editor_debugger_active() const {
+	EngineDebugger* debugger = EngineDebugger::get_singleton();
+	return debugger != nullptr && debugger->is_active();
+}
+
+void TypeScriptLanguage::break_in_editor_debugger(const String& error, const std::vector<TypeScriptStackLevel>& levels) {
+	if (!is_editor_debugger_active()) return;
+	debug_error = error;
+	debug_stack = levels;
+	EngineDebugger::get_singleton()->script_debug(this, true, true);
+	debug_stack.clear();
+	debug_error = String();
+}
+
+String TypeScriptLanguage::_debug_get_error() const { return debug_error; }
+int32_t TypeScriptLanguage::_debug_get_stack_level_count() const { return static_cast<int32_t>(debug_stack.size()); }
+int32_t TypeScriptLanguage::_debug_get_stack_level_line(int32_t level) const { return level >= 0 && level < static_cast<int32_t>(debug_stack.size()) ? debug_stack[level].line : 0; }
+String TypeScriptLanguage::_debug_get_stack_level_function(int32_t level) const { return level >= 0 && level < static_cast<int32_t>(debug_stack.size()) ? debug_stack[level].function : String(); }
+String TypeScriptLanguage::_debug_get_stack_level_source(int32_t level) const { return level >= 0 && level < static_cast<int32_t>(debug_stack.size()) ? debug_stack[level].source : String(); }
 Dictionary TypeScriptLanguage::_debug_get_stack_level_locals(int32_t, int32_t, int32_t) { return Dictionary(); }
 Dictionary TypeScriptLanguage::_debug_get_stack_level_members(int32_t, int32_t, int32_t) { return Dictionary(); }
 void* TypeScriptLanguage::_debug_get_stack_level_instance(int32_t) { return nullptr; }

@@ -43,6 +43,7 @@ void function_callable_call(void* userdata, const GDExtensionConstVariantPtr* ar
 	}
 	for (GDExtensionInt at = 0; at < count; ++at) argv[at] = to_js(*static_cast<const Variant*>(arguments[at]));
 	v8::TryCatch caught(isolate);
+	runtime->mark_engine_boundary(caught);
 	v8::Local<v8::Value> returned;
 	if (!callable->function.Get(isolate)->Call(runtime->local_context(), v8::Undefined(isolate), static_cast<int>(count), argv).ToLocal(&returned)) {
 		runtime->report(caught, "a function called through a Callable");

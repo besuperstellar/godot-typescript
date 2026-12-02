@@ -22,6 +22,8 @@ class TypeScript;
 
 namespace jsb {
 
+class Inspector;
+
 // The shared Binding with V8's wrapper. A script instance attached to an object already wrapped makes the script's
 // object the wrapper; the old one, which may still be reachable, is kept in `replaced` so freeing the object clears
 // its internal field too.
@@ -118,6 +120,7 @@ public:
 	const MethodData* init_ref_method = nullptr;
 	const MethodData* set_script_method = nullptr;
 	const MethodData* notification_method = nullptr;
+	Inspector* inspector = nullptr;
 	std::unique_ptr<TypeStripper> type_stripper;
 	std::vector<std::pair<int, int64_t>> collections_started;
 	std::vector<GarbageCollection> collections;
@@ -146,6 +149,9 @@ public:
 
 	godot::String exception_text(v8::TryCatch& caught) const;
 	void report(v8::TryCatch& caught, const godot::String& where) const;
+	void mark_engine_boundary(v8::TryCatch& caught) const {
+		if (inspector != nullptr) caught.SetVerbose(true);
+	}
 	godot::String value_text(v8::Local<v8::Value> value) const;
 	void forget_rejection(v8::Local<v8::Promise> promise);
 	// resolve_import (src/shared/script_files.h) with typescript/imports.
@@ -173,6 +179,7 @@ private:
 	void install_layer();
 	void run_prelude();
 	void evaluate_at_start();
+	void start_inspector_if_requested(v8::Local<v8::Context> inspected_context);
 	void report_unhandled_rejections();
 };
 

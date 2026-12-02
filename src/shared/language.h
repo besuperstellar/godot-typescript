@@ -20,10 +20,18 @@
 
 namespace godot {
 
+struct TypeScriptStackLevel {
+	String source;
+	int32_t line = 0;
+	String function;
+};
+
 class TypeScriptLanguage : public ScriptLanguageExtension {
 	GDCLASS(TypeScriptLanguage, ScriptLanguageExtension)
 
 	static TypeScriptLanguage* singleton;
+	String debug_error;
+	std::vector<TypeScriptStackLevel> debug_stack;
 
 protected:
 	static void _bind_methods() {}
@@ -32,6 +40,8 @@ public:
 	static TypeScriptLanguage* get_singleton() { return singleton; }
 	TypeScriptLanguage();
 	~TypeScriptLanguage();
+	bool is_editor_debugger_active() const;
+	void break_in_editor_debugger(const String& error, const std::vector<TypeScriptStackLevel>& levels);
 
 	String _get_name() const override;
 	void _init() override;
@@ -66,6 +76,11 @@ public:
 	void _remove_named_global_constant(const StringName& name) override;
 	void _thread_enter() override;
 	void _thread_exit() override;
+	String _debug_get_error() const override;
+	int32_t _debug_get_stack_level_count() const override;
+	int32_t _debug_get_stack_level_line(int32_t level) const override;
+	String _debug_get_stack_level_function(int32_t level) const override;
+	String _debug_get_stack_level_source(int32_t level) const override;
 	Dictionary _debug_get_stack_level_locals(int32_t level, int32_t max_subitems, int32_t max_depth) override;
 	Dictionary _debug_get_stack_level_members(int32_t level, int32_t max_subitems, int32_t max_depth) override;
 	void* _debug_get_stack_level_instance(int32_t level) override;

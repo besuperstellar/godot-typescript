@@ -222,6 +222,7 @@ bool declaration_entry(ClassRef script_class, const String& path, String& json, 
 	v8::HandleScope scope(isolate);
 	v8::Local<v8::Context> local = rt->local_context();
 	v8::TryCatch caught(isolate);
+	rt->mark_engine_boundary(caught);
 	v8::Local<v8::Value> class_argument = slot_of(rt, script_class).constructor.Get(isolate);
 	v8::Local<v8::Value> entry_value;
 	v8::Local<v8::String> entry_text;
@@ -323,6 +324,7 @@ bool instantiate(Binding& self, ClassRef script_class) {
 	v8::Isolate* isolate = rt->isolate;
 	v8::HandleScope scope(isolate);
 	v8::TryCatch caught(isolate);
+	rt->mark_engine_boundary(caught);
 	GDExtensionObjectPtr owner = self.owner;
 	// An object made with `new` gets its script inside its native constructor, before its fields are defined.
 	bool engine_constructed = rt->constructing_owner != owner;
@@ -366,6 +368,7 @@ CallResult call(Binding& self, ClassRef script_class, int32_t method, const GDEx
 	}
 	for (int32_t at = 0; at < count; ++at) argv[at] = to_js(*static_cast<const Variant*>(arguments[at]));
 	v8::TryCatch caught(isolate);
+	rt->mark_engine_boundary(caught);
 	v8::Local<v8::Value> returned;
 	if (!slot.method_functions[static_cast<size_t>(method)].Get(isolate)->Call(rt->local_context(), binding.wrapper.Get(isolate), count, argv).ToLocal(&returned)) {
 		rt->report(caught, slot.script->get_path() + String(":") + String(slot.method_names[static_cast<size_t>(method)]));
@@ -415,6 +418,7 @@ bool resolve_onready(Binding& self, ClassRef script_class, const StringName& nam
 	v8::Local<v8::Context> local = rt->local_context();
 	v8::Local<v8::Object> object = binding.wrapper.Get(isolate);
 	v8::TryCatch caught(isolate);
+	rt->mark_engine_boundary(caught);
 	v8::Local<v8::Value> arguments[3] = {object, slot.constructor.Get(isolate), string_to_js(isolate, name)};
 	v8::Local<v8::Value> node;
 	if (!rt->resolve_onready_function.Get(isolate)->Call(local, v8::Undefined(isolate), 3, arguments).ToLocal(&node)) {

@@ -48,6 +48,7 @@ help:
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
 	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
+	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
 	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
 	@echo "make clean                   delete build/ (the downloads in $(TYPESCRIPT_CACHE_DIR) stay)"
 
@@ -72,6 +73,11 @@ test: node_modules
 	node_modules/.bin/tsc -p test/tsconfig.json
 	python3 -m unittest discover -s test/export
 	GODOT=$(GODOT) test/run.sh
+
+test-debugger: node_modules
+	@$(MAKE) --no-print-directory build PLATFORMS=$(HOST)
+	GODOT=$(GODOT) test/debugger/run.sh
+	@echo "make test-debugger: passed; its checks are above"
 
 # BunnyMark takes DURATION, WARMUP, COUNT, MODES, LANGUAGES, ANIMATIONS, HUD and OUT, and on this computer HEADLESS
 # (docs/performance.md, "BunnyMark"). The emulator renders in software: COUNT=500 DURATION=10 proves the path there

@@ -12,6 +12,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(V8_INCLUDE_DIR "" CACHE PATH "V8's headers; with V8_LIBRARY, replaces the download")
 set(V8_LIBRARY "" CACHE FILEPATH "A static library holding V8 (and ICU, unless V8_ICU is OFF)")
 option(V8_ICU "Hand ICU the small (English) data built into the library, for \\p{...} and Intl" ON)
+option(TYPESCRIPT_V8_INSPECTOR "Link V8's inspector and serve the Chrome DevTools Protocol when a run passes --inspect" ON)
 set(V8_LIBNODE_VERSION "24.21.0")
 set(V8_LIBNODE_SHA256 "f8c3cc7fe5174f598a56e41665ff0fbae7e5fcd04fd63318ee3afaf7fda4fa7d")
 set(V8_LIBNODE_URL "https://public-assets.dev.learnwithloomi.com/native-libraries/libnode/${V8_LIBNODE_SHA256}/libnode.zip"

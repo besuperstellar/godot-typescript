@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/class_db_singleton.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/engine_debugger.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
@@ -15,6 +16,7 @@
 #include <godot_cpp/classes/time.hpp>
 
 #include "declarations.h"
+#include "inspector.h"
 #include "language.h"
 #include "placeholders.h"
 #include "script_engine.h"
@@ -103,6 +105,33 @@ void remove_old_layer_code_caches(const String& directory) {
 	}
 	std::sort(caches.begin(), caches.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 	for (size_t at = LAYER_CODE_CACHES_KEPT; at < caches.size(); ++at) godot::DirAccess::remove_absolute(caches[at].second);
+}
+
+String text_or_empty(v8::Isolate* isolate, v8::Local<v8::Value> value) {
+	return value.IsEmpty() || value->IsNullOrUndefined() ? String() : string_from_js(isolate, value);
+}
+
+std::vector<godot::TypeScriptStackLevel> stack_levels_from_trace(v8::Isolate* isolate, v8::Local<v8::StackTrace> trace) {
+	std::vector<godot::TypeScriptStackLevel> levels;
+	for (int at = 0; at < trace->GetFrameCount(); ++at) {
+		v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, at);
+		godot::TypeScriptStackLevel level;
+		level.source = text_or_empty(isolate, frame->GetScriptName());
+		level.line = frame->GetLineNumber();
+		level.function = text_or_empty(isolate, frame->GetFunctionName());
+		levels.push_back(level);
+	}
+	return levels;
+}
+
+std::vector<godot::TypeScriptStackLevel> stack_levels_from_message(v8::Isolate* isolate, v8::Local<v8::Context> context, v8::Local<v8::Message> message) {
+	if (message.IsEmpty()) return {};
+	v8::Local<v8::StackTrace> trace = message->GetStackTrace();
+	if (!trace.IsEmpty() && trace->GetFrameCount() > 0) return stack_levels_from_trace(isolate, trace);
+	godot::TypeScriptStackLevel level;
+	level.source = text_or_empty(isolate, message->GetScriptResourceName());
+	level.line = message->GetLineNumber(context).FromMaybe(0);
+	return {level};
 }
 
 void weak_second_pass(const v8::WeakCallbackInfo<V8Binding>& info) {
@@ -338,6 +367,7 @@ void Runtime::frame() {
 	runtime->isolate->PerformMicrotaskCheckpoint();
 	if (runtime->layer_code_cache_frames_left > 0 && --runtime->layer_code_cache_frames_left == 0) runtime->write_layer_code_cache();
 	runtime->report_unhandled_rejections();
+	if (runtime->inspector != nullptr) runtime->inspector->poll_between_frames();
 }
 
 void Runtime::finish() {
@@ -384,6 +414,8 @@ void Runtime::shut_down() {
 		instance->type_stripper.reset(); // its v8::Globals must go before the isolate does
 		v8::HandleScope scope(instance->isolate);
 		shut_down_bindings();
+		delete instance->inspector;
+		instance->inspector = nullptr;
 	}
 	shut = true;
 	running = nullptr;
@@ -497,13 +529,21 @@ Runtime::Runtime() {
 	v8::Local<v8::Context> created = v8::Context::New(isolate);
 	created->Enter();
 	context.Reset(isolate, created);
+	start_inspector_if_requested(created);
+	godot::EngineDebugger* editor_debugger = godot::EngineDebugger::get_singleton();
+	if (inspector != nullptr || (editor_debugger != nullptr && editor_debugger->is_active())) isolate->SetCaptureStackTraceForUncaughtExceptions(true, 32);
 	isolate->SetPromiseRejectCallback(promise_rejected);
 	isolate->AddGCPrologueCallback(collection_started, this);
 	isolate->AddGCEpilogueCallback(collection_finished, this);
 	isolate->SetHostImportModuleDynamicallyCallback(import_dynamically);
 	isolate->SetHostInitializeImportMetaObjectCallback(initialize_import_meta);
 	install_layer();
+	if (inspector != nullptr) {
+		inspector->forward_console();
+		inspector->wait_for_debugger();
+	}
 	run_prelude();
+	if (inspector != nullptr) inspector->break_on_start();
 	evaluate_at_start();
 }
 
@@ -519,7 +559,19 @@ void Runtime::evaluate_at_start() {
 	if (!namespace_object.Get(isolate)->Get(local, v8::String::NewFromUtf8Literal(isolate, "evaluate_ahead")).ToLocal(&evaluate_ahead) || !evaluate_ahead->IsFunction()) return;
 	v8::TryCatch caught(isolate);
 	v8::Local<v8::Value> argument = to_js(godot::Variant(prefixes));
+	// --inspect-brk's pause skips the layer's evaluate_ahead and lands in the first module it evaluates:
+	// import_dynamically schedules it again just before a module evaluates.
+	if (inspector != nullptr) inspector->suspend_scheduled_pause();
 	if (evaluate_ahead.As<v8::Function>()->Call(local, v8::Undefined(isolate), 1, &argument).IsEmpty()) report(caught, "evaluating typescript/modules/evaluate_at_start");
+	if (inspector != nullptr) inspector->resume_scheduled_pause();
+}
+
+void Runtime::start_inspector_if_requested(v8::Local<v8::Context> inspected_context) {
+	godot::OS* os = godot::OS::get_singleton();
+	bool is_allowed_in_release = godot::ProjectSettings::get_singleton()->get_setting("typescript/v8/debugger/allow_in_release", false);
+	InspectorRequest request = inspector_request_from(os->get_cmdline_user_args(), os->is_debug_build(), is_allowed_in_release);
+	if (const InspectorRefused* refused = std::get_if<InspectorRefused>(&request)) godot::UtilityFunctions::push_error(refused->reason);
+	if (const InspectorListen* listen = std::get_if<InspectorListen>(&request)) inspector = Inspector::start(isolate, inspected_context, *listen);
 }
 
 namespace {
@@ -826,6 +878,11 @@ String Runtime::exception_text(v8::TryCatch& caught) const {
 void Runtime::report(v8::TryCatch& caught, const String& where) const {
 	String text = exception_text(caught);
 	godot::UtilityFunctions::push_error("JavaScript error in ", where, ": ", text);
+	if (inspector != nullptr) inspector->report_exception(local_context(), caught.Message(), caught.Exception(), text);
+	godot::TypeScriptLanguage* language = godot::TypeScriptLanguage::get_singleton();
+	if (language == nullptr || !language->is_editor_debugger_active()) return;
+	String error = String("JavaScript error in ") + where + String(": ") + string_from_js(isolate, caught.Exception());
+	language->break_in_editor_debugger(error, stack_levels_from_message(isolate, local_context(), caught.Message()));
 }
 
 void Runtime::forget_rejection(v8::Local<v8::Promise> promise) {
@@ -1170,6 +1227,7 @@ v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v
 		resolver->Reject(context, caught.HasCaught() ? caught.Exception() : v8::Exception::Error(string_to_js(isolate, String("import('") + name + String("') failed")))).Check();
 		return scope.Escape(resolver->GetPromise());
 	}
+	if (runtime->inspector != nullptr) runtime->inspector->resume_scheduled_pause();
 	if (!module->Evaluate(context).ToLocal(&evaluated)) {
 		resolver->Reject(context, caught.HasCaught() ? caught.Exception() : v8::Exception::Error(string_to_js(isolate, String("import('") + name + String("') failed")))).Check();
 		return scope.Escape(resolver->GetPromise());
