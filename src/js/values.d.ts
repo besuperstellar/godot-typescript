@@ -1,5 +1,7 @@
-/** The fields of T you can read, each optional and writable: what a value type's with() takes. */
-export type FieldChanges<T> = { -readonly [K in keyof T as T[K] extends (...args: never[]) => unknown ? never : K]?: T[K] };
+/** The fields of T you can read, each optional and writable: what a value type's with() takes. Symbol keys are skipped, so the generated [FIELDS] member isn't one. */
+export type FieldChanges<T> = { -readonly [K in keyof T as K extends symbol ? never : T[K] extends (...args: never[]) => unknown ? never : K]?: T[K] };
+/** The key of the member the generator adds to each value type with with(): its writable fields, as edit()'s block sees them. Not importable. */
+const FIELDS: unique symbol;
 export class Vector2 {
 	constructor(x?: number, y?: number);
 	readonly x: number;

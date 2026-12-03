@@ -145,10 +145,16 @@ const singletonHandled = new WeakSet(); // singletons whose $h is known
 let pendingOwner = 0; // instantiate: the handle the class being constructed attaches to
 let constructing = null; // construct: the object JavaScript is constructing, which a set_script attaches to
 
+// The key of every object's slot for its editable (src/js/edit.js), given to the layer as G.$editable. Each object has
+// the slot from the start, as natively (src/v8/runtime.cpp, Runtime::build_classes).
+const EDITABLE = Symbol('editable');
+const giveEditableSlot = (object) => Object.defineProperty(object, EDITABLE, { value: undefined, writable: true, configurable: true, enumerable: false });
+
 // $h can't be written or redefined (a class field named $h throws), so a script can't point a wrapper at another
 // object; only a singleton's $h, a getter until first read, is redefined, once.
 function register(object, handle, strong) {
 	Object.defineProperty(object, '$h', { value: handle, writable: false, configurable: false, enumerable: false });
+	if (!Object.hasOwn(object, EDITABLE)) giveEditableSlot(object);
 	weakRefs[handle] = new WeakRef(object);
 	if (strong) strongRefs[handle] = object;
 	else strongRefs[handle] = undefined;
@@ -665,6 +671,7 @@ export function pageNatives(tables) {
 				return singleton.$h;
 			},
 		});
+		giveEditableSlot(singleton);
 		G[name] = singleton;
 		if (!singletonOfClass.has(classIndex)) singletonOfClass.set(classIndex, singleton);
 		singletons.push([singleton, classIndex]);
@@ -736,6 +743,7 @@ export function pageNatives(tables) {
 		return decodeResult();
 	};
 	G.$module_manifest = () => ({ modules: manifest.modules, expected_to_fail: manifest.expected_to_fail });
+	G.$editable = EDITABLE;
 
 	natives = {
 		G,

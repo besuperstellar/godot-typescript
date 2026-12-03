@@ -100,7 +100,7 @@ set(TYPESCRIPT_GENERATED_PAGE
 add_custom_command(
   OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts"
   COMMAND "${NODE_EXECUTABLE}" generator/generate.ts "${TYPESCRIPT_GENERATED_DIR}"
-  DEPENDS ${TYPESCRIPT_GENERATOR} generator/extension_api.json src/js/values.js src/js/values.d.ts src/js/console.js src/js/signals.js src/js/runtime.js src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
+  DEPENDS ${TYPESCRIPT_GENERATOR} generator/extension_api.json src/js/values.js src/js/values.d.ts src/js/edit.js src/js/console.js src/js/signals.js src/js/runtime.js src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   COMMENT "Generating the bindings from extension_api.json")
 

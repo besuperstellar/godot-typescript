@@ -46,6 +46,7 @@ for (const [className, methodName, hash] of HAND_WRITTEN_MARSHALLERS) {
 const bindings = bindingsFromApi(api, {
   valueTypesSource: readText('src/js/values.js'),
   valueTypesDeclarations: readText('src/js/values.d.ts'),
+  editSource: readText('src/js/edit.js'),
   consoleSource: readText('src/js/console.js'),
   signalsSource: readText('src/js/signals.js'),
   runtimeSource: readText('src/js/runtime.js'),

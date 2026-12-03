@@ -525,6 +525,7 @@ Runtime::Runtime() {
 	v8::HandleScope scope(isolate);
 	class_key.Reset(isolate, v8::Private::New(isolate, v8::String::NewFromUtf8Literal(isolate, "godot.class")));
 	script_key.Reset(isolate, v8::Private::New(isolate, v8::String::NewFromUtf8Literal(isolate, "godot.script")));
+	editable_key.Reset(isolate, v8::Symbol::New(isolate, v8::String::NewFromUtf8Literal(isolate, "editable")));
 	build_classes();
 	v8::Local<v8::Context> created = v8::Context::New(isolate);
 	created->Enter();
@@ -640,6 +641,10 @@ void Runtime::build_classes() {
 		v8::Local<v8::FunctionTemplate> created = v8::FunctionTemplate::New(isolate, construct_callback, v8::Integer::New(isolate, index));
 		created->SetClassName(v8::String::NewFromUtf8(isolate, entry.name).ToLocalChecked());
 		created->InstanceTemplate()->SetInternalFieldCount(1);
+		// Every object of a class has the same own properties from the start: an object given its editable's slot at
+		// its first edit would differ from the others of its class, and the layer's accessors, shared by them all,
+		// would slow down.
+		created->InstanceTemplate()->Set(editable_key.Get(isolate), v8::Undefined(isolate), v8::DontEnum);
 		templates[index] = created;
 		classes[index].name = StringName(entry.name);
 		classes[index].tag = godot::gdextension_interface::classdb_get_class_tag(classes[index].name._native_ptr());
@@ -718,6 +723,7 @@ void Runtime::install_layer() {
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$module_manifest"), v8::Function::New(local, module_manifest).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$editable"), editable_key.Get(isolate)).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
 	scratch_data = static_cast<double*>(buffer->Data());

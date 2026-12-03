@@ -1,4 +1,6 @@
-import { Color, float, GradientTexture2D, inspect, inspect_enum, inspect_range, Node, Node2D, Rect2, type Rpcs, script, signal, string, Texture2D, type ToolButtons, Vector2 } from 'godot';
+import { Color, edit, float, GradientTexture2D, inspect, inspect_enum, inspect_range, Node, Node2D, Rect2, type Rpcs, script, signal, string, Texture2D, type ToolButtons, Vector2, Vector3 } from 'godot';
+// @ts-expect-error FIELDS, the key of a value type's fields for edit(), stays inside the godot module
+import type { FIELDS } from 'godot';
 
 // tsc must report each line below @ts-expect-error, each in its own builder or script() call so that one failing
 // overload can't hide another. The export strips this file too; nothing loads it.
@@ -68,4 +70,68 @@ export function refusedValueShortcuts(v: Vector2, rect: Rect2, color: Color): vo
 	rect.with({ end: 3 });
 	// @ts-expect-error a Color's with() of a vector's field
 	color.with({ x: 1 });
+}
+
+export class EditedFields extends script(Node2D, {}) {
+	target: Vector2 | null = null;
+	either: Vector2 | Vector3 = new Vector2();
+	own = new Vector2();
+
+	allowed(): void {
+		edit(this).position((p) => {
+			p.x += 1;
+			p.y += 1;
+		});
+		edit(this).own((o) => {
+			o.x = 2;
+		});
+		edit(this).target((t) => {
+			t.x = 0;
+		});
+		edit(this).either((e) => {
+			e.x = 1;
+		});
+		edit(this).transform((t) => {
+			t.origin.x = 2;
+		});
+		edit(this).transform((t) => {
+			t.origin = this.own;
+		});
+		edit(this).position((p) => (p.x += 1));
+	}
+
+	refused(other: Node2D, later: () => Promise<void>): void {
+		// @ts-expect-error edit() of a field without a block
+		edit(this).position.x += 1;
+		// @ts-expect-error edit() of a misspelt property
+		edit(this).positon((p) => void p);
+		edit(this).position((p) => {
+			// @ts-expect-error edit() of a field the value doesn't have
+			p.z = 1;
+			// @ts-expect-error edit() of a field given the wrong type
+			p.x = '1';
+			// @ts-expect-error a value method called on edit()'s block parameter
+			p.add(this.own);
+			// @ts-expect-error edit()'s block parameter stored where a value goes
+			this.own = p;
+			// @ts-expect-error edit()'s block parameter passed where a value goes
+			other.translate(p);
+		});
+		edit(this).name((n) => {
+			// @ts-expect-error edit()'s block parameter used for a property that holds no value
+			void n.length;
+		});
+		// @ts-expect-error edit() of a value
+		edit(this.transform).origin((o) => void (o.x = 1));
+		// @ts-expect-error edit()'s result used
+		const moved: Vector2 = edit(this).position((p) => void (p.x = 1));
+		// @ts-expect-error an edit() block that returns a value
+		edit(this).position(() => new Vector2(0, 0));
+		// @ts-expect-error an async edit() block
+		edit(this).position(async (p) => {
+			await later();
+			p.x = 1;
+		});
+		void moved;
+	}
 }

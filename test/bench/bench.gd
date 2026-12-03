@@ -10,6 +10,25 @@ const ITERATION_SCALE := {"pure_loop_x10": 10.0, "packed_int64_round_trip": floa
 func _ready() -> void:
 	# The engine behind the scripts: V8 natively, the browser's own on the web (test/web/run.sh --bench).
 	var label := "TypeScript (browser)" if OS.has_feature("web") else "TypeScript (V8)"
+	# `-- edit` runs only the edit() timings; `-- mixed=none` or `-- mixed=edits` only the check that edit() costs other
+	# code nothing, each in a process of its own.
+	var arguments := OS.get_cmdline_user_args()
+	var mixed := ""
+	for argument in arguments:
+		if argument.begins_with("mixed="):
+			mixed = argument.trim_prefix("mixed=")
+	if mixed != "" or "edit" in arguments:
+		var bench := Node.new()
+		bench.set_script(load("res://src/bench/operations.ts"))
+		add_child(bench)
+		if mixed != "":
+			var times: Dictionary = bench.mixedObjects(mixed == "edits")
+			print("%s  by hand, %s: update_four %.1f ns, property_get_vector2 %.1f ns" % [label, "the timed objects edited once" if mixed == "edits" else "nothing edited", times.update_four, times.property_get_vector2])
+		else:
+			_report_edits(label, bench)
+		print("[typescript-test] end bench")
+		get_tree().quit()
+		return
 	var node := Node2D.new()
 	add_child(node)
 	var gd := Node2D.new()
@@ -39,11 +58,23 @@ func _ready() -> void:
 	var mesh := MultiMesh.new()
 	js.multimesh(mesh, COUNT, 3)
 	_report_frame(label, js.multimesh(mesh, COUNT, FRAMES))
+	_report_edits(label, js)
 	# A web build has no threads, so nothing is made off the main thread there.
 	if not OS.has_feature("web"):
 		_report_placeholder_lock()
 	print("[typescript-test] end bench")
 	get_tree().quit()
+
+
+func _report_edits(label: String, target: Node) -> void:
+	print("%s  edit() against the same change by hand, in alternating rounds:" % label)
+	var pairs: Dictionary = target.editPairs()
+	for key in pairs:
+		var times: Array = pairs[key]
+		print("  %s by hand %.1f ns, edit() %.1f ns, difference %+.2f ns" % [key.rpad(24), times[0], times[1], times[2]])
+	var compiles: Dictionary = target.editCompiles()
+	for key in compiles:
+		print("  %s first edit, with its compile: %d µs" % [key.rpad(24), compiles[key]])
 
 
 func _with_packed_round_trip(timings: Dictionary, target: Node) -> Dictionary:

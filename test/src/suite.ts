@@ -9,6 +9,7 @@ import {
 	ClassDB,
 	Color,
 	Control,
+	edit,
 	Engine,
 	Environment,
 	FileAccess,
@@ -49,6 +50,7 @@ import {
 	RichTextLabel,
 	SceneTree,
 	script,
+	Sprite2D,
 	Signal,
 	SceneTreeTimer,
 	type Script,
@@ -91,6 +93,7 @@ import Bunny from './bunny.ts';
 import Counter from './counter.ts';
 import ConcreteShape from './concrete-shape.ts';
 import Declared from './declared.ts';
+import EditHolder from './edit-holder.ts';
 import EncodedDefaults from './encoded-defaults.ts';
 import DeclaredChild from './declared-child.ts';
 import FieldInitializers from './field-initializers.ts';
@@ -133,6 +136,12 @@ function thrownBy(action: () => unknown): unknown {
 		return error;
 	}
 	return null;
+}
+
+// A value of the same class with every stored field 1.75 more.
+function changedValue(value: Variant): Variant {
+	const fields = value as unknown as Record<string, number>;
+	return Reflect.construct(Object.getPrototypeOf(value).constructor, Object.keys(fields).map((key) => (fields[key] ?? 0) + 1.75));
 }
 
 function isRecord(value: Variant): value is { [key: string]: Variant } {
@@ -286,6 +295,9 @@ export default class Suite extends Node {
 			this.methods();
 			this.valueTypes();
 			valueTypeMethodTests();
+			this.edits();
+			this.editAllocations();
+			this.editSameShape();
 			this.containers();
 			this.packedArrays();
 			this.callablesAndSignals();
@@ -451,6 +463,293 @@ export default class Suite extends Node {
 		const box = meta.get_meta('box');
 		check('AABB through a Variant comes back as an AABB', box instanceof AABB && box.depth === 3);
 		meta.free();
+	}
+
+	edits(): void {
+		const holder = new EditHolder();
+		const fields = ['vector2', 'vector2i', 'vector3', 'vector3i', 'vector4', 'vector4i', 'color', 'quaternion', 'rect2', 'rect2i', 'plane', 'aabb', 'transform2d', 'basis', 'transform3d'] as const;
+		const editable = edit(holder) as unknown as Record<string, (block: (fields: Record<string, unknown>) => unknown) => void>;
+		const editField = (name: string, block: (fields: Record<string, unknown>) => unknown): void => editable[name]?.(block);
+		for (const name of fields) {
+			const original = holder[name];
+			const getters = Object.entries(Object.getOwnPropertyDescriptors(Object.getPrototypeOf(original))).filter(([, descriptor]) => descriptor.get !== undefined);
+			for (const field of [...Object.keys(original), ...getters.map(([getter]) => getter)]) {
+				const own: unknown = Reflect.get(original, field);
+				const sameWith: object = Reflect.apply(original.with, original, [{ [field]: own }]);
+				holder[name] = original as never;
+				editField(name, (fields) => {
+					fields[field] = own;
+				});
+				const unchanged = Object.keys(original).every((key) => Reflect.get(sameWith, key) === Reflect.get(original, key));
+				check(`edit() of ${original.constructor.name}'s ${field}, given its own value, ${unchanged ? 'writes nothing' : 'gives what with() gives'}`, unchanged ? holder[name] === original : sameValue(holder[name], sameWith as Variant), JSON.stringify(holder[name]));
+				const different = typeof own === 'number' ? own + 1.75 : changedValue(own as Variant);
+				const expected: Variant = Reflect.apply(original.with, original, [{ [field]: different }]);
+				holder[name] = original as never;
+				editField(name, (fields) => {
+					fields[field] = different;
+				});
+				check(`edit() of ${original.constructor.name}'s ${field} gives what with() gives`, sameValue(holder[name], expected), `${JSON.stringify(holder[name])}, with() ${JSON.stringify(expected)}`);
+			}
+			holder[name] = original as never;
+		}
+
+		holder.countedValue = new Vector2(1, 2);
+		holder.reads = 0;
+		holder.writes = 0;
+		edit(holder).counted((c) => {
+			c.x += 1;
+			c.y += 1;
+		});
+		equal("edit() reads a property once on its first edit, and writes it once for two fields", [holder.reads, holder.writes, holder.countedValue.x, holder.countedValue.y], [1, 1, 2, 3]);
+		edit(holder).counted((c) => {
+			c.x += 1;
+		});
+		equal('edit() reads and writes a property once on a later edit', [holder.reads, holder.writes], [2, 2]);
+		edit(holder).counted((c) => {
+			c.x = c.x + 0;
+		});
+		equal("edit() doesn't write a property when no field changed", [holder.reads, holder.writes], [3, 2]);
+		thrownBy(() =>
+			edit(holder).counted((c) => {
+				c.x = 50;
+				throw new Error('the block failed');
+			}),
+		);
+		equal('edit() writes nothing after a block that throws', [holder.reads, holder.writes, holder.countedValue.x], [4, 2, 3]);
+		const inside: number[] = [];
+		edit(holder).counted((c) => {
+			c.x = 70;
+			inside.push(holder.countedValue.x);
+		});
+		equal('a property read inside its own block still has its old value', inside, [3]);
+		holder.countedValue = new Vector3(1, 2, 3);
+		holder.reads = 0;
+		edit(holder).counted((c) => {
+			c.x += 1;
+		});
+		holder.countedValue = new Vector2(5, 6);
+		edit(holder).counted((c) => {
+			c.x += 1;
+		});
+		holder.countedValue = new Vector3(7, 8, 9);
+		edit(holder).counted((c) => {
+			c.x += 1;
+		});
+		check('edit() follows a field from a Vector3 to a Vector2 and back, reading it once each time', holder.reads === 3 && holder.countedValue instanceof Vector3 && holder.countedValue.x === 8, `${holder.reads} reads, ${JSON.stringify(holder.countedValue)}`);
+		const nullField = thrownBy(() => edit(holder).maybe((m) => void (m.x = 1)));
+		holder.maybe = new Vector2(1, 1);
+		edit(holder).maybe((m) => void (m.x = 4));
+		check('edit() of a field that is null throws, and edits it once it holds a value', nullField instanceof TypeError && /maybe holds null/.test(nullField.message) && holder.maybe.x === 4, String(nullField));
+
+		const node = new Node2D();
+		edit(node).position((p) => {
+			p.x = 3;
+			p.y = 4;
+		});
+		edit(node).modulate((m) => {
+			m.a = 0.5;
+		});
+		edit(node).transform((t) => {
+			t.origin.x += 10;
+		});
+		equal("edit() of a Node2D's position, modulate and transform.origin", [node.position.x, node.position.y, node.modulate.a, node.transform.ox], [13, 4, 0.5, 13]);
+		const spatial = new Node3D();
+		edit(spatial).position((p) => {
+			p.z = 5;
+		});
+		equal("edit() of a Node3D's position", spatial.position.z, 5);
+		const sprite = new Sprite2D();
+		sprite.hframes = 8;
+		sprite.vframes = 8;
+		edit(sprite).frame_coords((c) => {
+			c.x = 3;
+			c.y += 2.5;
+		});
+		edit(sprite).offset((o) => {
+			o.y = -2;
+		});
+		equal("edit() of a Sprite2D's own frame_coords and offset", [sprite.frame_coords.x, sprite.frame_coords.y, sprite.offset.y], [3, 2, -2]);
+		holder.position = new Vector2(1, 1);
+		edit(holder).position((p) => {
+			p.x += 1;
+		});
+		edit(node).position((p) => {
+			p.x += 1;
+		});
+		equal('edit() of the same property on a script class and on its engine base', [holder.position.x, node.position.x], [2, 14]);
+		edit(holder).declared((d) => {
+			d.y = 9;
+		});
+		edit(holder).vector3((v) => {
+			v.z = 9;
+		});
+		edit(holder).counted((c) => {
+			c.y = 9;
+		});
+		equal("edit() of a script's declared property, plain field and accessor property", [holder.declared.y, holder.vector3.z, holder.countedValue.y], [9, 9, 9]);
+
+		const editableOf = edit(holder) as unknown as Record<string, (block: unknown) => void>;
+		const refusals: [string, () => void, RegExp][] = [
+			['a property that holds no value', () => editableOf.name?.(() => undefined), /EditHolder\.name holds a string, not a value with fields/],
+			["a property the object doesn't have", () => editableOf.missing?.(() => undefined), /EditHolder\.missing holds undefined/],
+			['a block that returns a value', () => editableOf.vector2?.(() => new Vector2(0, 0)), /the block returned a value or a promise/],
+			['an async block', () => editableOf.vector2?.(async (v: { x: number }) => void (v.x = 99)), /the block returned a value or a promise/],
+			['a read-only property whose block changes a field', () => edit(holder).fixed((f) => void (f.x = 2)), /fixed/],
+		];
+		for (const [what, action, message] of refusals) {
+			const error = thrownBy(action);
+			check(`edit() of ${what} throws a TypeError saying so`, error instanceof TypeError && message.test(error.message), String(error));
+		}
+		check('a refused block assigned nothing', holder.vector2.x !== 99);
+
+		const saved = holder.vector2;
+		const savedEditable = edit(holder);
+		edit(node).position((p) => {
+			p.x = 0;
+		});
+		savedEditable.vector2((v) => {
+			v.x = 42;
+		});
+		check('a copy saved before an edit is unchanged after it', saved.x === 1.5 && holder.vector2.x === 42);
+		check('a saved editable edits its own object after another object\'s was used', node.position.x === 0);
+
+		const other = new EditHolder();
+		holder.vector2 = new Vector2(1, 2);
+		other.vector2 = new Vector2(10, 20);
+		edit(holder).vector2((p) => {
+			edit(other).vector2((q) => {
+				q.x = p.x;
+				p.y = q.y;
+			});
+		});
+		equal("a block inside a block, on another object, changes each object's own field", [holder.vector2.x, holder.vector2.y, other.vector2.x, other.vector2.y], [1, 20, 1, 20]);
+		holder.vector3 = new Vector3(1, 2, 3);
+		edit(holder).vector2((p) => {
+			edit(holder).vector3((q) => {
+				q.x = p.x + 1;
+				p.y = q.z;
+			});
+		});
+		equal("a block inside a block, on the same object's other property", [holder.vector2.y, holder.vector3.x], [3, 2]);
+		edit(holder).vector2((p) => {
+			edit(holder).vector2((q) => {
+				q.x = 100;
+			});
+			p.y = 5;
+		});
+		equal('a property edited inside its own block ends with the outer block\'s value', [holder.vector2.x, holder.vector2.y], [1, 5]);
+
+		const unedited = new Node2D();
+		check('an edited object shows no new key', JSON.stringify(Object.keys(node)) === JSON.stringify(Object.keys(unedited)) && Object.keys(holder).every((key) => key !== 'editable'));
+		const forIn: string[] = [];
+		for (const key in node) forIn.push(key);
+		const forInUnedited: string[] = [];
+		for (const key in unedited) forInUnedited.push(key);
+		equal('an edited object shows no new key in for…in', forIn, forInUnedited);
+		equal('an object never edited has the same own keys as one that was', Reflect.ownKeys(unedited).map(String), Reflect.ownKeys(node).map(String));
+		check("console.log of an editable doesn't throw", thrownBy(() => console.log(edit(node))) === null);
+
+		const hasSlot = (object: GodotObject): boolean => Object.getOwnPropertySymbols(object).some((key) => key.description === 'editable');
+		const made = new Node2D();
+		made.name = 'Made';
+		this.add_child(made);
+		const handed = this.get_node_or_null('Made');
+		const fresh = new EditHolder();
+		check('every object has its editable slot before its first edit: made with new, handed over by the engine, a singleton, a script instance', hasSlot(made) && handed !== null && hasSlot(handed) && hasSlot(this.get_tree().root) && hasSlot(Engine) && hasSlot(fresh));
+		for (const each of [made, fresh, unedited, node, spatial, sprite, holder, other]) each.free();
+	}
+
+	// Editing an object leaves its hidden class as it was, since every object has the editable's slot from the start. If
+	// edited and unedited objects of a class had two shapes, the layer's accessors, which they share, would turn
+	// polymorphic and slow every property access on the class (docs/design.md, "Values"). V8's own map comparison says so
+	// exactly, where a timing could not.
+	editSameShape(): void {
+		return onTarget("edit() leaves an object's hidden class as it was", {
+			native: () => {
+				const haveSameMap = new Function('a', 'b', 'return %HaveSameMap(a, b);') as (a: object, b: object) => boolean;
+				const pairs: [string, GodotObject, GodotObject][] = [
+					['a Node2D', new Node2D(), new Node2D()],
+					['a Sprite2D', new Sprite2D(), new Sprite2D()],
+					['a script instance', new EditHolder(), new EditHolder()],
+				];
+				for (const [what, edited, untouched] of pairs) {
+					edit(edited as Node2D).position((p) => {
+						p.x += 1;
+					});
+					check(`an edited and an unedited ${what} have the same hidden class`, haveSameMap(edited, untouched));
+				}
+				const marked = new Node2D();
+				const plain = new Node2D();
+				Object.defineProperty(marked, Symbol('mark'), { value: 1 });
+				check('the hidden-class check tells an object with an added property from one without', !haveSameMap(marked, plain));
+				for (const [, edited, untouched] of pairs) {
+					edited.free();
+					untouched.free();
+				}
+				marked.free();
+				plain.free();
+			},
+			web: { skip: "the browser's engine has no %HaveSameMap" },
+		}) as void;
+	}
+
+	// An edit whose block uses its function's parameters, `this` and fields allocates nothing once V8 has optimized it:
+	// the heap's used bytes around 100 edits equal those around 100 of the same change by hand. Each loop is called until
+	// V8 reports TurboFan code for it, since code that isn't optimized yet allocates.
+	editAllocations(): void {
+		return onTarget('edit() allocates no more than the same change by hand', {
+			native: () => {
+				const optimizationStatus = new Function('f', 'return %GetOptimizationStatus(f);') as (f: unknown) => number;
+				const TURBOFAN = 1 << 6;
+				const holder = new EditHolder();
+				const loops = {
+					editByParameter: (count: number): void => {
+						for (let at = 0; at < count; at++) holder.moveByParameter(at & 1 ? 1 : -1);
+					},
+					byHandByParameter: (count: number): void => {
+						for (let at = 0; at < count; at++) holder.moveByParameterByHand(at & 1 ? 1 : -1);
+					},
+					editBySpeed: (count: number): void => {
+						for (let at = 0; at < count; at++) holder.moveBySpeed(at & 1 ? 1 : -1);
+					},
+					byHandBySpeed: (count: number): void => {
+						for (let at = 0; at < count; at++) holder.moveBySpeedByHand(at & 1 ? 1 : -1);
+					},
+				};
+				const heap = (): [used: number, collections: number] => {
+					const statistics = TypeScript.runtime_statistics(false);
+					return [statistics.heap?.used ?? 0, statistics.collections?.count ?? 0];
+				};
+				const optimized = (name: string, loop: (count: number) => void): boolean => {
+					let calls = 0;
+					for (; (optimizationStatus(loop) & TURBOFAN) === 0 && calls < 200_000; calls += 1000) loop(1000);
+					if ((optimizationStatus(loop) & TURBOFAN) !== 0) return true;
+					check(`V8 optimizes ${name} for the allocation check`, false, `no TurboFan code after ${calls} calls`);
+					return false;
+				};
+				// Each count starts after a full collection, so no sweep of earlier garbage frees memory inside it, and with
+				// the statistics' list of collections drained, so the two reads build the same object. The smallest of five
+				// counts that no collection ran in: now and then something else in the process allocates during one.
+				const bytes: Record<string, number> = {};
+				for (const [name, loop] of Object.entries(loops)) {
+					for (let attempt = 0; attempt < 5; attempt++) {
+						TypeScript.collect_garbage();
+						if (!optimized(name, loop)) break;
+						TypeScript.runtime_statistics(true);
+						const [usedBefore, collectionsBefore] = heap();
+						loop(100);
+						const [usedAfter, collectionsAfter] = heap();
+						if (collectionsAfter === collectionsBefore) bytes[name] = Math.min(bytes[name] ?? Infinity, usedAfter - usedBefore);
+					}
+				}
+				// An edit whose block V8 left as an object adds 70 bytes or more a call, so 100 calls are plenty.
+				const noMore = (what: string, edited = Infinity, byHand = 0): void => check(`100 edits whose block ${what} allocate no more than 100 changes by hand`, edited <= byHand, `${edited} bytes, by hand ${byHand}`);
+				noMore('uses a parameter', bytes.editByParameter, bytes.byHandByParameter);
+				noMore('reads this', bytes.editBySpeed, bytes.byHandBySpeed);
+				holder.free();
+			},
+			web: { skip: 'the browser reports no heap' },
+		}) as void;
 	}
 
 	containers(): void {

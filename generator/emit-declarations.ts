@@ -197,6 +197,22 @@ const RUNTIME_DECLARATION = [
   '};',
 ]
 
+// FieldsOf is a conditional type, which TypeScript leaves unresolved over a class's `this`: fine for the block's
+// parameter, which resolves when the block is checked, and why Editable keeps every key of O instead of filtering
+// them. The block's return type refuses a block that returns a value or a promise: every field is a number.
+const EDIT_DECLARATION = [
+  'type FieldsOf<V> = V extends { readonly [FIELDS]: infer F } ? F : never;',
+  '/** A block for edit(): it changes the fields of its parameter, a copy of the property\'s value. */',
+  'export type EditBlock<F> = (fields: F) => void | number;',
+  '/** What edit(object) returns: a method per property, each running a block on that property\'s fields. */',
+  'export type Editable<O> = { readonly [K in keyof O]: (block: EditBlock<FieldsOf<O[K]>>) => void };',
+  '/**',
+  ' * `edit(this).position((p) => { p.x += 1; })`: reads the property once, runs the block on a copy of its value\'s fields,',
+  ' * and assigns the property once if a field changed.',
+  ' */',
+  'export function edit<O extends GodotObject>(object: O): Editable<O>;',
+]
+
 const VARIANT_DECLARATION =
   'export type Variant = null | boolean | number | bigint | string | GodotObject | Vector2 | Vector2i | Vector3 | Vector3i | Vector4 | Vector4i | Color | Rect2 | Rect2i | Transform2D | Transform3D | Basis | Quaternion | Plane | AABB | Projection | RID | Callable | Variant[] | { [key: string]: Variant } | Map<Variant, Variant> | Uint8Array | Int32Array | BigInt64Array | Float32Array | Float64Array;'
 
@@ -216,6 +232,8 @@ export function declarationsSource(
   const lines = [
     ...CONSOLE_DECLARATION,
     "declare module 'godot' {",
+    // Only what is marked export can be imported: FIELDS and the helper types stay inside the module.
+    'export {};',
     VARIANT_DECLARATION,
     'export type Callable = (...args: any[]) => any;',
     ...SIGNAL_DECLARATION,
@@ -230,6 +248,7 @@ export function declarationsSource(
     'export function is_instance_valid(value: unknown): boolean;',
     'export function to_signal<A extends unknown[]>(signal: Signal<A>): Promise<A>;',
     'export function to_signal(source: GodotObject, signal: string): Promise<Variant[]>;',
+    ...EDIT_DECLARATION,
     'export interface EvaluatedModules {',
     '\treadonly evaluated: readonly string[]; // res:// paths, sorted (the manifest\'s order)',
     '\treadonly failed: { readonly [path: string]: string }; // each module that threw, with its message',

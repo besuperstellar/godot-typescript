@@ -36,6 +36,7 @@ imports={
 modules/evaluate_at_start=PackedStringArray("res://src/")
 modules/expected_to_fail=PackedStringArray("res://ahead/throws-at-load.ts", "res://src/modules/late-script.ts", "res://src/modules/imports-later.ts")
 prelude="res://src/prelude.ts"
+v8/flags="--allow-natives-syntax"
 
 [editor_plugins]
 

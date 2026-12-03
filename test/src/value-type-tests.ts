@@ -1,5 +1,6 @@
-import { Basis, Color, GDScript, Plane, Quaternion, Rect2, Rect2i, RefCounted, Transform2D, Transform3D, Vector2, Vector2i, Vector3, Vector3i, type Variant } from 'godot';
+import { Basis, Color, edit, type Editable, GDScript, Plane, Quaternion, Rect2, Rect2i, RefCounted, Transform2D, Transform3D, Vector2, Vector2i, Vector3, Vector3i, type Variant } from 'godot';
 import { check } from './check.ts';
+import EditHolder from './edit-holder.ts';
 
 interface Case {
 	readonly name: string;
@@ -40,6 +41,16 @@ const across = new Rect2i(3, 1, 6, 6);
 const tint = new Color(0.9, 0.4, 0.1, 0.8);
 const placedRect = new Rect2(1.5, -2, 4, 3);
 const sheared = new Transform2D(1.5, 0.3, -0.4, 2, 5, -3);
+
+// A field of a fresh EditHolder set to value, then edited: what `change` leaves in it.
+function edited<K extends 'vector2' | 'vector2i' | 'color' | 'rect2' | 'rect2i' | 'transform2d' | 'transform3d'>(field: K, value: EditHolder[K], change: (editable: Editable<EditHolder>) => void): Variant {
+	const holder = new EditHolder();
+	holder[field] = value;
+	change(edit(holder));
+	const result = holder[field];
+	holder.free();
+	return result;
+}
 
 const CASES: readonly Case[] = [
 	{ name: 'Vector3.direction_to', gdscript: 'a.direction_to(b)', inputs: [v, w], typescript: () => v.direction_to(w) },
@@ -141,6 +152,16 @@ const CASES: readonly Case[] = [
 	{ name: 'Transform2D.with({ x })', statements: ['a.x = b'], gdscript: 'a', inputs: [sheared, new Vector2(7, -8)], typescript: () => sheared.with({ x: new Vector2(7, -8) }) },
 	{ name: 'Basis.with({ y })', statements: ['a.y = b'], gdscript: 'a', inputs: [skewed, w], typescript: () => skewed.with({ y: w }) },
 	{ name: 'Vector2i.with({ x }) truncates', statements: ['a.x = 1.5'], gdscript: 'a', inputs: [new Vector2i(3, 4)], typescript: () => new Vector2i(3, 4).with({ x: 1.5 }) },
+	{ name: 'edit() of two fields of a Vector2', statements: ['a.x += 1.5', 'a.y -= 2'], gdscript: 'a', inputs: [new Vector2(1.25, -3)], typescript: () => edited('vector2', new Vector2(1.25, -3), (e) => e.vector2((v) => { v.x += 1.5; v.y -= 2; })) },
+	{ name: "edit() of a Color's h then a", statements: ['a.h = 0.3', 'a.a = 0.5'], gdscript: 'a', inputs: [tint], typescript: () => edited('color', tint, (e) => e.color((c) => { c.h = 0.3; c.a = 0.5; })) },
+	{ name: "edit() of a Color's r8 with a fraction", statements: ['a.r8 = 127.6'], gdscript: 'a', inputs: [tint], typescript: () => edited('color', tint, (e) => e.color((c) => { c.r8 = 127.6; })) },
+	{ name: "edit() of a Rect2's position then end", statements: ['a.position = b', 'a.end = c'], gdscript: 'a', inputs: [placedRect, new Vector2(-1, 0), new Vector2(6, 7)], typescript: () => edited('rect2', placedRect, (e) => e.rect2((r) => { r.position = new Vector2(-1, 0); r.end = new Vector2(6, 7); })) },
+	{ name: "edit() of a Rect2's end then position", statements: ['a.end = c', 'a.position = b'], gdscript: 'a', inputs: [placedRect, new Vector2(-1, 0), new Vector2(6, 7)], typescript: () => edited('rect2', placedRect, (e) => e.rect2((r) => { r.end = new Vector2(6, 7); r.position = new Vector2(-1, 0); })) },
+	{ name: "edit() of a Transform2D's origin.x", statements: ['a.origin.x = 7'], gdscript: 'a', inputs: [sheared], typescript: () => edited('transform2d', sheared, (e) => e.transform2d((t) => { t.origin.x = 7; })) },
+	{ name: "edit() of a Transform3D's basis.x.y", statements: ['a.basis.x.y = 2'], gdscript: 'a', inputs: [placed], typescript: () => edited('transform3d', placed, (e) => e.transform3d((t) => { t.basis.x.y = 2; })) },
+	{ name: "edit() of a Vector2i's x += 0.5 twice", statements: ['a.x += 0.5', 'a.x += 0.5'], gdscript: 'a', inputs: [new Vector2i(3, 4)], typescript: () => edited('vector2i', new Vector2i(3, 4), (e) => e.vector2i((v) => { v.x += 0.5; v.x += 0.5; })) },
+	{ name: "edit() of a negative Vector2i's x += 0.5 twice", statements: ['a.x += 0.5', 'a.x += 0.5'], gdscript: 'a', inputs: [new Vector2i(-3, 4)], typescript: () => edited('vector2i', new Vector2i(-3, 4), (e) => e.vector2i((v) => { v.x += 0.5; v.x += 0.5; })) },
+	{ name: "edit() of a Rect2i's width += 0.5 twice", statements: ['a.size.x += 0.5', 'a.size.x += 0.5'], gdscript: 'a', inputs: [area], typescript: () => edited('rect2i', area, (e) => e.rect2i((r) => { r.width += 0.5; r.width += 0.5; })) },
 ];
 
 export function valueTypeMethodTests(): void {

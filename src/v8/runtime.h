@@ -94,6 +94,8 @@ public:
 	v8::Global<v8::Object> installers;
 	v8::Global<v8::Private> class_key;
 	v8::Global<v8::Private> script_key;
+	// The key of every object's slot for its editable (src/js/edit.js), given to the layer as G.$editable.
+	v8::Global<v8::Symbol> editable_key;
 	v8::Global<v8::Float64Array> scratch_array;
 	double* scratch_data = nullptr;
 	std::vector<ClassState> classes;

@@ -8,7 +8,8 @@ const clampNumber = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
 const isZeroApprox = (v) => Math.abs(v) < EPSILON;
 
 // The keys of new C() are in the order C's constructor takes them, which holds while every constructor assigns its
-// fields in parameter order. copyWith passes them back to the constructor in that order.
+// fields in parameter order. copyWith, and edit()'s drafts and compiled methods (src/js/edit.js), pass them back to the
+// constructor in that order.
 const storedFieldsByClass = new Map();
 const storedFields = (C) => {
 	let fields = storedFieldsByClass.get(C);

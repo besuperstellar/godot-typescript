@@ -42,6 +42,7 @@ const JS_MEMBER = /^\t(static )?(?:get )?(\w+)\(/gm
 const JS_CONSTANT = /^(\w+)\.(\w+) = /gm
 const DECLARED_CLASS = /export class (\w+) \{\n([\s\S]*?)\n\}/g
 const DECLARED_MEMBER = /^\t(static )?(?:readonly )?(?:get )?(\w+)[(:?<]/gm
+const DECLARED_FIELD = /readonly (\w+): (\w+);/g
 
 function memberKey(isStatic: boolean, name: string): string {
   return isStatic ? `static ${name}` : name
@@ -115,6 +116,19 @@ function methodDeclaration(method: ValueTypeMethod, index: ApiIndex): string {
   return `\t${method.isStatic ? 'static ' : ''}${method.method.name}(${parameters.join(', ')}): ${returned};`
 }
 
+// A value type's fields as an object type, from its non-static `readonly name: Type;` lines: a field holding another
+// value type becomes that type's own fields. edit()'s block parameter reads it through the class's [FIELDS] member.
+function fieldsType(body: string, bodies: ReadonlyMap<string, string>): string {
+  const fields = body
+    .split('\n')
+    .filter(line => line.startsWith('\treadonly '))
+    .flatMap(line => Array.from(line.matchAll(DECLARED_FIELD), ([, name = '', type = '']) => {
+      const nested = bodies.get(type)
+      return `${name}: ${nested === undefined ? type : fieldsType(nested, bodies)}`
+    }))
+  return `{ ${fields.join('; ')} }`
+}
+
 function spliceDeclarations(
   declarations: string,
   additions: ReadonlyMap<string, readonly string[]>,
@@ -135,6 +149,9 @@ export function valueTypePlan(
 ): ValueTypePlan {
   const implemented = jsMembers(valuesSource)
   const declared = membersByClass(valuesDeclarations, DECLARED_CLASS, DECLARED_MEMBER)
+  const bodies = new Map(
+    Array.from(valuesDeclarations.matchAll(DECLARED_CLASS), ([, className = '', body = '']) => [className, body]),
+  )
   const engineMethods: ValueTypeMethod[] = []
   const constants: ValueTypeConstant[] = []
   const additions = new Map<string, string[]>()
@@ -167,6 +184,9 @@ export function valueTypePlan(
       if (!inJs.has(key)) engineMethods.push(bound)
       if (!inDeclarations.has(key)) lines.push(methodDeclaration(bound, index))
     }
+    const body = bodies.get(builtin.name)
+    if (inDeclarations.has('with') && body !== undefined)
+      lines.push(`\treadonly [FIELDS]: ${fieldsType(body, bodies)};`)
     additions.set(builtin.name, lines)
   }
   return {

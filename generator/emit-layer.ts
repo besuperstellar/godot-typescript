@@ -24,6 +24,8 @@ import { type ValueTypePlan, valueTypeInstallers } from './value-types.ts'
 export interface LayerScripts {
   readonly valueTypesSource: string
   readonly valueTypesDeclarations: string
+  // src/js/edit.js: edit(), over the value classes in V.
+  readonly editSource: string
   readonly consoleSource: string
   readonly signalsSource: string
   readonly runtimeSource: string
@@ -188,6 +190,7 @@ export function layerScript(
     `const V = { ${valueTypeNames.join(', ')} };`,
     ...variantTypeConstants(valueTypeNames),
     ...valueTypeInstallers(valueTypes),
+    scripts.editSource,
     ...plan.classes.map(classInstaller),
     ...plan.utilities.flatMap(utilityInstaller),
     ...globalInstallers(plan),
