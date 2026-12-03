@@ -9,7 +9,7 @@ This extension reads your `.ts` files as a valid Godot script language, and give
 A simple "game" that moves a node, in a file named `ball.ts`:
 
 ```ts
-import { Color, inspect, Node2D, script, Vector2 } from "godot";
+import { Color, edit, inspect, Node2D, script, Vector2 } from "godot";
 
 export default class Ball extends script(Node2D, {
   speed: inspect(60), // equivalent to GDScript's @export
@@ -23,7 +23,9 @@ export default class Ball extends script(Node2D, {
   }
 
   override _process(delta: number): void {
-    this.position = this.position.add(new Vector2(this.speed * delta, 0));
+    edit(this).position((p) => {
+      p.x += this.speed * delta;
+    });
   }
 }
 ```
@@ -143,7 +145,7 @@ For a whole small game set up the same way, with export presets for every platfo
 
 ## Avoid the first surprises
 
-- **Vectors and colors are values, like numbers.** `this.position.x += 1` is a type error, because `position` gives you a copy. Assign a new value instead: `this.position = this.position.add(new Vector2(1, 0))`.
+- **Vectors and colors are values, like numbers.** `this.position.x += 1` is a type error, because `position` gives you a copy. To change a field, use `edit()`: `edit(this).position((p) => { p.x += 1; })` reads `position`, lets you change the copy's fields, and writes it back.
 - **There's no top-level `await`** in a script or anything it imports. Await inside a method, such as `override async _ready()`.
 - **JavaScript runs on the main thread only.** A `WorkerThreadPool` task that calls a JavaScript function prints an error instead. Use GDScript for work on other threads.
 

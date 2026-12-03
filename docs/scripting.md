@@ -2,7 +2,7 @@
 
 This guide assumes you know TypeScript and are mostly familiar with Godot's GDScript.
 
-A TypeScript script works much like a GDScript one: one class per file, the same callbacks such as `_ready` and `_process`, the same nodes and signals. Most of what changes is syntax, plus a few behaviours, such as value types like `Vector2`, which you replace rather than change in place.
+A TypeScript script works much like a GDScript one: one class per file, the same callbacks such as `_ready` and `_process`, the same nodes and signals. Most of what changes is syntax, plus a few behaviours, such as value types like `Vector2`, whose fields you change through `edit()` rather than in place.
 
 If you haven't installed the extension yet, start with the README's [Try it](../README.md#try-it).
 
@@ -34,6 +34,7 @@ func score() -> void:
 ```ts
 import {
   Button,
+  edit,
   inspect,
   int,
   Label,
@@ -42,7 +43,6 @@ import {
   script,
   signal,
   to_signal,
-  Vector2,
 } from "godot";
 
 export default class Player extends script(Node2D, {
@@ -55,7 +55,9 @@ export default class Player extends script(Node2D, {
   }
 
   override _process(delta: number): void {
-    this.position = this.position.add(new Vector2(this.speed * delta, 0));
+    edit(this).position((p) => {
+      p.x += this.speed * delta;
+    });
   }
 
   async score(): Promise<void> {
@@ -80,8 +82,9 @@ export default class Player extends script(Node2D, {
 | `$Label as Label` | `this.get_node("Label", Label)` |
 | `button.pressed.connect(_on_pressed)` | `button.pressed.connect(() => this.on_pressed())` |
 | `await button.pressed` | `await to_signal(button.pressed)` |
-| `position.x += 10` | `this.position = this.position.add(new Vector2(10, 0))` |
-| `modulate.a = 0.5` | `this.modulate = this.modulate.with({ a: 0.5 })` |
+| `position.x += 10` | `edit(this).position((p) => { p.x += 10; })` |
+| `modulate.a = 0.5` | `edit(this).modulate((m) => { m.a = 0.5; })` |
+| `position += velocity * delta` | `this.position = this.position.add(this.velocity.multiply(delta))` |
 | `a + b`, `v * 2` | `a.add(b)`, `v.multiply(2)` |
 | `if node is Label:` | `if (node instanceof Label)` |
 | `Object`, `Object.CONNECT_ONE_SHOT` | `GodotObject`, `GodotObject.CONNECT_ONE_SHOT` (JavaScript has its own `Object`) |
@@ -287,6 +290,7 @@ Each `name:` below goes in `script()`'s declarations. GDScript's `@export` is `i
 ```ts
 import {
   Color,
+  edit,
   GodotObject,
   Gradient,
   Node,
@@ -299,6 +303,11 @@ export function examples(node: Node2D): void {
   // Value types are immutable: each method returns a new value.
   node.position = node.position.add(new Vector2(10, 0)).rotated(Math.PI / 2);
   node.modulate = Color.from_string("#ff8800", Color.WHITE);
+  // edit() changes a property's fields: it reads position once and writes it once.
+  edit(node).position((p) => {
+    p.x += 10;
+    p.y = 0;
+  });
   // with() returns a copy with the fields you name changed.
   const moved = node.position.with({ x: 0 });
 
@@ -326,7 +335,19 @@ export function examples(node: Node2D): void {
 }
 ```
 
-- **`with()` takes any field you can read,** such as a `Rect2`'s `end` or a `Color`'s `h` and `r8`. It sets them in the order you write them, as GDScript's assignments would.
+- **`edit()` reads the property once and writes it once,** however many fields the block changes. It writes nothing when no field changed, or when the block throws.
+- **`edit()` and `with()` take any field you can read,** such as a `Rect2`'s `end`, a `Color`'s `h` and `r8`, or a `Transform2D`'s `origin.x`. They set them in the order you write them, as GDScript's assignments would. An integer type truncates each number you assign, as GDScript does.
+- **Inside the block, the property still has its old value.** The block changes a copy, which `edit()` writes back when the block returns.
+- **Change the parameter's fields, don't destructure them.** `({ x }) => { x += 1; }` changes a local copy of the number, and nothing is written.
+- **A stored field costs what the line by hand costs.** On an Apple M5 Max, `edit(node).position(…)` took within 1 ns of `node.position = node.position.add(…)`, and four edits in one function within 2 ns of the four lines by hand.
+- **A derived or nested field costs more.** A `Color`'s `h` costs what `with({ h })` costs, about 210 ns there. A nested field such as `t.origin.x` took 320 ns against 210 ns by hand. Edit `position` rather than `transform.origin`.
+- **Use the function's parameters, `this` and fields in the block.** A block that uses a local variable costs about 3 ns and 96 bytes more an edit, which the garbage collector collects later. In a hot loop, compute the value inside the block instead.
+- **A block inside a block edits two properties that need each other,** such as `velocity` inside `position`. It took what the same math in local variables took (56 ns on the M5 Max).
+- **A property edited inside its own block loses the inner change,** since the outer block writes last.
+- **Pick the form by what changes.**
+  - **A whole value:** assign the result of its methods. `this.position = this.position.add(this.velocity.multiply(delta))` costs what the same line by hand costs, and allocates nothing.
+  - **Some of its fields:** `edit()`.
+  - **A changed copy inside an expression:** `with()`, such as `target.with({ y: 0 })`.
 - **Godot's node helpers move a node** without writing its property twice. Use `translate()`, `rotate()` and `global_translate()`.
 
 ### What each type becomes
@@ -518,7 +539,9 @@ You debug scripts in VS Code or Zed as you would a Node program. You get breakpo
 
 ## Know what works differently
 
-- **Vectors and colors are values, like numbers.** `node.position.x += 1` is a type error, because `position` gives you a copy. Assign a new value instead: `node.position = node.position.add(new Vector2(1, 0))`. To set one field, use `with()`: `node.position = node.position.with({ y: 0 })`.
+- **Vectors and colors are values, like numbers.** `node.position.x += 1` is a type error, because `position` gives you a copy. Change a field with `edit()` instead: `edit(node).position((p) => { p.x += 1; })` ([Use Godot's values](#use-godots-values)).
+- **A value's methods return a new value and change nothing.** `node.position.add(v);` on a line of its own does nothing, and neither TypeScript nor the runtime warns. Assign the result: `node.position = node.position.add(v)`.
+- **`===` compares two values' identity, not their fields.** `a === b` is false for two equal vectors. Use `a.equals(b)`, or `a.is_equal_approx(b)` for floats that went through arithmetic.
 - **There's one number type.** An inspector property that must be an `int` says `inspect(int(3))`.
 - **There's no top-level `await`** in a script or anything it imports statically. Godot needs the script's class as soon as it loads it. Await inside a method, or load the module with `import()`.
 - **JavaScript runs on the main thread only.** A JavaScript function called from another thread, such as a `WorkerThreadPool` task, doesn't run, and the runtime prints an error. On the web, a `WorkerThreadPool` task runs on the main thread.

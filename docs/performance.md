@@ -147,6 +147,12 @@ On the Apple Silicon Mac (amaro 1.1.9, 2026-11-26):
 - **Each file after that** takes about 0.1 ms. The test project's 56.7 KB `suite.ts` takes 1.45 ms.
 - **Memory** is 10 MiB to load amaro, and about 26 MiB once a session's files are stripped.
 
+### Properties added to some objects
+
+A property your script adds to some engine objects of a class, and not to the others, slows every engine property access on that class. The class's objects then come in two shapes, and the layer's accessors, which every object of the class shares, see both.
+
+On the M5 Max, four property changes by hand to a `Node2D` and a `Sprite2D` took 148.1 ns with an unrelated symbol property on some objects of those classes, against 139.6 ns with none. Add such a property to every object of the class, or keep the value in a field of your script.
+
 ## Tuning
 
 Three `[typescript]` settings trade one cost for another. The defaults were chosen on the Tab. Change one only when `TypeScript.runtime_statistics()` shows the problem it fixes.
