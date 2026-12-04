@@ -10,6 +10,9 @@
 // DevToolsActivePort, so a run never attaches to another run's browser. --enable-unsafe-swiftshader lets Chrome render
 // WebGL 2 in software where there is no GPU (a CI runner). --js-flags=--expose-gc gives the page the collector that
 // TypeScript.collect_garbage() calls.
+//
+// A CI runner's Chrome has taken over 10 s to write DevToolsActivePort, hence the 30 s wait. Chrome's stderr is kept
+// and printed only when it never opens the endpoint, as headless Chrome writes to it on every run.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,7 +33,24 @@ const profile = mkdtempSync(join(tmpdir(), 'typescript-web-chrome-'))
 // No extensions: an extension a managed Chrome installs by policy can block the page's module and worklet fetches.
 const chrome = spawn(chromePath, ['--headless=new', '--mute-audio', '--enable-unsafe-swiftshader', '--js-flags=--expose-gc',
 	'--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', 'about:blank'],
-	{ stdio: 'ignore' })
+	{ stdio: ['ignore', 'ignore', 'pipe'] })
+const STDERR_KEPT = 8192
+let chromeStderr = ''
+chrome.stderr.setEncoding('utf8')
+chrome.stderr.on('data', text => { chromeStderr = (chromeStderr + text).slice(-STDERR_KEPT) })
+let chromeExit = null
+const chromeExited = new Promise(resolve => {
+	chrome.on('exit', (code, signal) => {
+		chromeExit = signal ? `signal ${signal}` : `code ${code}`
+		resolve()
+	})
+	// Without a listener, a failed spawn (no such browser) throws before the finally block can clean up.
+	chrome.on('error', error => {
+		chromeExit ??= `error ${error.message}`
+		resolve()
+	})
+})
+const DEVTOOLS_WAIT_MS = 30_000
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const lines = []
 let ended = null
@@ -50,14 +70,19 @@ let socket
 let passed = false
 try {
 	let browserUrl
-	for (let attempt = 0; attempt < 100 && !browserUrl; attempt++) {
+	const waitStarted = Date.now()
+	while (!browserUrl && chromeExit === null && Date.now() - waitStarted < DEVTOOLS_WAIT_MS) {
 		await sleep(100)
 		try {
 			const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')
 			if (path) browserUrl = `ws://127.0.0.1:${port}${path}`
 		} catch {}
 	}
-	if (!browserUrl) throw new Error(`Chrome (${chromePath}) did not open its DevTools endpoint`)
+	if (!browserUrl) {
+		const why = chromeExit === null ? `within ${DEVTOOLS_WAIT_MS / 1000} s` : `and exited (${chromeExit})`
+		const stderr = chromeStderr.trim() ? `; its stderr:\n${chromeStderr.trimEnd()}` : '; its stderr was empty'
+		throw new Error(`Chrome (${chromePath}) did not open its DevTools endpoint ${why}${stderr}`)
+	}
 	socket = new WebSocket(browserUrl)
 	await new Promise((resolve, reject) => {
 		socket.onopen = resolve
@@ -106,8 +131,14 @@ try {
 } finally {
 	writeFileSync(logFile, lines.join('\n') + '\n')
 	socket?.close()
+	// Chrome's helpers write into the profile until Chrome has exited: removing it earlier failed with ENOTEMPTY.
 	chrome.kill()
-	await sleep(300)
-	rmSync(profile, { recursive: true, force: true })
+	await Promise.race([chromeExited, sleep(5000)])
+	if (chromeExit === null) chrome.kill('SIGKILL')
+	try {
+		rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+	} catch (error) {
+		console.error(`run_chrome: left ${profile}: ${error.message}`)
+	}
 }
 process.exit(passed ? 0 : 1)
