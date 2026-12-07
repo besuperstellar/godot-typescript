@@ -90,6 +90,7 @@ test: node_modules
 	python3 -m unittest discover -s test/export
 	$(NATIVE_TESTS)
 	node test/native/compare_patterns.mjs $(NATIVE_TESTS)
+	node --experimental-vm-modules --no-warnings test/native/compare_imports.mjs $(NATIVE_TESTS)
 	GODOT=$(GODOT) test/run.sh
 	GODOT=$(GODOT) python3 test/export/run_export.py --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"

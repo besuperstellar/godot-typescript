@@ -7,6 +7,7 @@ a field named like a native property warns once per script: on the web: the page
 an export has no type stripper to strip a .ts it did not export: on the web: the page runs only the modules its export holds
 a V8 syntax error names its file, line and column: an export has no type stripper for a .ts it did not export
 a module the module list lacks warns that the list is out of date: on the web: the page evaluates only the modules its export holds
+a script lists the scripts it imports statically as its dependencies: on the web: the pck's .ts files are empty, since the page runs each module from scripts/
 edit() allocates no more than the same change by hand: on the web: the browser reports no heap
 edit() leaves an object's hidden class as it was: on the web: the browser's engine has no %HaveSameMap
 typescript/modules/exclude equals tsconfig.json's exclude: an export holds no tsconfig.json

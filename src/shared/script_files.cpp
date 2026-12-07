@@ -1,6 +1,10 @@
 #include "script_files.h"
 
+#include <algorithm>
+
 #include <godot_cpp/variant/char_string.hpp>
+
+#include "import_scanner.h"
 
 using godot::String;
 
@@ -81,6 +85,25 @@ String import_error_text(const ImportResolution& resolution) {
 		case ImportOutcome::Unmapped: return "only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script";
 	}
 	return String();
+}
+
+std::vector<ResolvedImport> resolved_imports(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<ResolvedImport> resolved;
+	for (const ScannedImport& scanned : scan_static_imports(text)) {
+		String specifier = string_from_utf8(scanned.specifier);
+		resolved.push_back(ResolvedImport{scanned.literal_begin, scanned.literal_end, specifier, resolve_import(specifier, path, settings)});
+	}
+	return resolved;
+}
+
+std::vector<String> imported_scripts(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<String> scripts;
+	for (const ResolvedImport& imported : resolved_imports(text, path, settings)) {
+		const ImportResolution& resolution = imported.resolution;
+		if (resolution.outcome != ImportOutcome::Script || resolution.path == path) continue;
+		if (std::find(scripts.begin(), scripts.end(), resolution.path) == scripts.end()) scripts.push_back(resolution.path);
+	}
+	return scripts;
 }
 
 std::string utf8_std_string(const String& text) {

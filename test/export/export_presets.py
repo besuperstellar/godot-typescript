@@ -85,6 +85,14 @@ html/experimental_virtual_keyboard=false
 progressive_web_app/enabled=false
 """
 
+# Packs of one scene each, exported by test/export/check.py as Android packs, which need no template: Godot's export
+# walks the scene's dependencies, and the export plugin adds every script the scene's script imports. "Selected
+# scene"'s exclude filter names one of those modules.
+SCENE_PACKS: dict[str, tuple[str, str]] = {
+    "Selected scene": ("res://src/dependencies/lists-its-imports.tscn", "src/dependencies/by-path.ts"),
+    "Missing import": ("res://broken-imports/imports-missing-and-excluded.tscn", ""),
+}
+
 OPTIONS: dict[Target, str] = {"android": ANDROID_OPTIONS, "macos": MACOS_OPTIONS, "linux": LINUX_OPTIONS,
                               "web": WEB_OPTIONS}
 PLATFORMS: dict[Target, str] = {"android": "Android", "macos": "macOS", "linux": "Linux", "web": "Web"}
@@ -123,9 +131,38 @@ encrypt_directory=false
 {OPTIONS[target]}"""
 
 
+def scene_pack_preset(index: int, name: str) -> str:
+    scene, exclude_filter = SCENE_PACKS[name]
+    return f"""[preset.{index}]
+
+name="{name}"
+platform="{PLATFORMS["android"]}"
+runnable=false
+advanced_options=false
+dedicated_server=false
+custom_features=""
+export_filter="resources"
+export_files=PackedStringArray("{scene}")
+include_filter=""
+exclude_filter="{exclude_filter}"
+export_path=""
+patches=PackedStringArray()
+encryption_include_filters=""
+encryption_exclude_filters=""
+seed=0
+encrypt_pck=false
+encrypt_directory=false
+
+[preset.{index}.options]
+
+{ANDROID_OPTIONS}"""
+
+
 def export_presets() -> str:
-    """The test project's export presets, the same for every run and every target, in PRESET_NAMES order."""
-    return "\n".join(preset(index, target) for index, target in enumerate(PRESET_NAMES))
+    """The test project's export presets, the same for every run: one per target, in PRESET_NAMES order, then the
+    SCENE_PACKS."""
+    return "\n".join([*(preset(index, target) for index, target in enumerate(PRESET_NAMES)),
+                      *(scene_pack_preset(len(PRESET_NAMES) + index, name) for index, name in enumerate(SCENE_PACKS))])
 
 
 def write_export_presets(project: Path = PROJECT) -> None:

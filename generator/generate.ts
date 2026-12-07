@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { apiFromJson } from './api.ts'
 import { bindingsFromApi } from './bindings.ts'
 import { VARIANT_TYPE_NAMES, variantTypeConstant } from './codecs.ts'
+import { DEPENDENCY_SOURCES, dependencySourcesSource } from './emit-dependency-sources.ts'
 
 const root = join(import.meta.dirname, '..')
 const [outputArgument] = process.argv.slice(2)
@@ -63,5 +64,6 @@ const writeChanged = (path: string, text: string): void => {
   if (!existsSync(path) || readFileSync(path, 'utf8') !== text) writeFileSync(path, text)
 }
 for (const [path, text] of bindings.files) writeChanged(join(outputFolder, path), text)
+writeChanged(join(outputFolder, 'dependency_sources.gen.cpp'), dependencySourcesSource(new Map(DEPENDENCY_SOURCES.map(path => [path, readText(path)]))))
 writeChanged(join(root, 'generator/extension_api.exceptions.txt'), bindings.exceptions)
 console.log(bindings.summary)

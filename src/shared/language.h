@@ -233,6 +233,8 @@ public:
 	bool _handles_type(const StringName& type) const override;
 	String _get_resource_type(const String& path) const override;
 	Variant _load(const String& path, const String& original_path, bool use_sub_threads, int32_t cache_mode) const override;
+	// Any thread: the editor's scan asks on its own, so this reads the file and never touches V8.
+	PackedStringArray _get_dependencies(const String& path, bool add_types) const override;
 };
 
 class TypeScriptSaver : public ResourceFormatSaver {

@@ -72,7 +72,7 @@ def main(folder: Path, project: Path) -> None:
     expect("each module ends with the line that registers it with the page", not unregistered, f"{unregistered}")
     sources = sorted("res://" + path.relative_to(project).as_posix() for path in project.rglob("*")
                      if path.suffix == ".ts" and not path.name.endswith(".d.ts") and path.is_file()
-                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export")
+                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native")
                      and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith("src/excluded/"))
     missing = [path for path in sources if path not in modules]
     expect("every module of the project is packed", not missing, f"missing {missing}")

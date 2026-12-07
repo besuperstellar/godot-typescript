@@ -52,6 +52,7 @@ export async function moduleTests(): Promise<void> {
 	javaScriptIsNoScript();
 	await excludedFilesAreNoScripts();
 	tsconfigExcludesWhatTheProjectExcludes();
+	importsAreDependencies();
 	await modulesEvaluatedAhead();
 	await modulesEvaluatedOtherwise();
 	moduleListOutOfDate();
@@ -111,6 +112,28 @@ async function excludedFilesAreNoScripts(): Promise<void> {
 			check('importing an excluded file fails on the web, naming it', byPath.includes('node-only.test.ts'), byPath);
 			check('so does a relative import', relative.includes('reads-a-file.ts'), relative);
 		},
+	});
+}
+
+// test/src/dependencies/ and test/broken-imports/: a script's dependencies are the scripts it imports statically, read
+// from its file.
+function importsAreDependencies(): void {
+	const dependencies = (path: string): string[] => Array.from(ResourceLoader.get_dependencies(`res://src/dependencies/${path}`));
+	onTarget('a script lists the scripts it imports statically as its dependencies', {
+		native: () => {
+			equal('a script lists the scripts it imports statically as its dependencies', dependencies('lists-its-imports.ts'), [
+				'res://imported/imported-statically.ts',
+				'res://src/dependencies/by-path.ts',
+				'res://src/dependencies/cycle-a.ts',
+				'res://src/dependencies/helper.ts',
+				'res://src/dependencies/reexported.ts',
+			]);
+			equal('a module in a cycle lists the other', dependencies('cycle-a.ts'), ['res://src/dependencies/cycle-b.ts']);
+			equal('a missing file is listed, and a file typescript/modules/exclude leaves out is not',
+				Array.from(ResourceLoader.get_dependencies('res://broken-imports/imports-missing-and-excluded.ts')),
+				['res://src/dependencies/helper.ts', 'res://broken-imports/missing.ts']);
+		},
+		web: { skip: 'the pck\'s .ts files are empty, since the page runs each module from scripts/' },
 	});
 }
 

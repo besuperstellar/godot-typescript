@@ -2,6 +2,7 @@
 
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/editor_export_preset.hpp>
 #include <godot_cpp/classes/editor_file_system.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/json.hpp>
@@ -15,12 +16,48 @@
 #include "declarations.h"
 #include "declarations_writer.h"
 #include "file_system_pass.h"
+#include "import_closure.h"
 #include "runtime.h"
+#include "script_files.h"
 #include "ts_files.h"
+
+namespace jsb {
+extern const char* dependency_sources_hash; // the generated dependency_sources.gen.cpp
+}
 
 namespace godot {
 
 namespace {
+
+// Holds {"dependency_sources_hash": "<hash>"}: the hash of the sources that decided the dependencies Godot cached.
+constexpr const char* DEPENDENCY_SCAN_FILE = "res://.godot/typescript/dependency-scan.json";
+constexpr const char* DEPENDENCY_SCAN_KEY = "dependency_sources_hash";
+
+bool dependency_scan_matches() {
+	if (!FileAccess::file_exists(DEPENDENCY_SCAN_FILE)) return false;
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(DEPENDENCY_SCAN_FILE)) != OK || json->get_data().get_type() != Variant::DICTIONARY) return false;
+	return String(Dictionary(json->get_data()).get(DEPENDENCY_SCAN_KEY, String())) == String(jsb::dependency_sources_hash);
+}
+
+void write_dependency_scan() {
+	DirAccess::make_dir_recursive_absolute(String(DEPENDENCY_SCAN_FILE).get_base_dir());
+	Dictionary data;
+	data[DEPENDENCY_SCAN_KEY] = String(jsb::dependency_sources_hash);
+	Ref<FileAccess> file = FileAccess::open(DEPENDENCY_SCAN_FILE, FileAccess::WRITE);
+	if (file.is_valid()) file->store_string(JSON::stringify(data) + "\n");
+}
+
+std::optional<std::vector<std::string>> imported_scripts_of_file(const std::string& path, const jsb::ModuleSettings& settings) {
+	String module = jsb::string_from_utf8(path);
+	if (!FileAccess::file_exists(module)) return std::nullopt;
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(module);
+	std::vector<std::string> imported;
+	for (const String& script : jsb::imported_scripts(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings))
+		imported.push_back(jsb::utf8_std_string(script));
+	return imported;
+}
 
 bool is_command_line_export() {
 	for (const String& argument : OS::get_singleton()->get_cmdline_args())
@@ -46,6 +83,15 @@ void remove_recursively(const String& path) {
 	DirAccess::remove_absolute(path);
 }
 
+}
+
+// Godot's own rule for its files (editor/export/editor_export_platform.cpp:691-716 in 4.7.2): a filter names a file when
+// it matches, ignoring case, the file's res:// path or that path without res://.
+bool excluded_by_preset(const PackedStringArray& filters, const String& path) {
+	String without_root = path.trim_prefix("res://");
+	for (const String& filter : filters)
+		if (path.matchn(filter) || without_root.matchn(filter)) return true;
+	return false;
 }
 
 TsExportAction ts_export_action(const String& path, const jsb::ModuleSettings& settings) {
@@ -79,6 +125,13 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	bool pack_beside = platform.is_valid() && (platform->is_class("EditorExportPlatformWeb") || (platform->is_class("EditorExportPlatformPC") && !bool(get_option("binary_format/embed_pck"))));
 	String extension = path.get_extension().to_lower();
 	pack_beside_path = pack_beside && extension != "pck" && extension != "zip" ? path.get_basename() + ".pck" : String();
+	preset_exclude_filters.clear();
+	Ref<EditorExportPreset> preset = get_export_preset();
+	if (preset.is_valid())
+		for (const String& filter : preset->get_exclude_filter().split(","))
+			if (!filter.strip_edges().is_empty()) preset_exclude_filters.push_back(filter.strip_edges());
+	added_modules.clear();
+	missing_modules.clear();
 	failures.clear();
 	stripped_count = 0;
 	stripped_usec = 0;
@@ -122,6 +175,22 @@ void TypeScriptExportPlugin::_export_file(const String& path, const String&, con
 	if (action == TsExportAction::Keep) return;
 	skip(); // a .ts, a .d.ts or a tsconfig.json: no TypeScript source reaches an export
 	if (action == TsExportAction::Skip) return;
+	const jsb::ModuleSettings& settings = web_gathered.module_settings;
+	ImportClosure closure = import_closure({jsb::utf8_std_string(path)},
+			[&settings](const std::string& module) { return imported_scripts_of_file(module, settings); },
+			[this](const std::string& module) { return excluded_by_preset(preset_exclude_filters, jsb::string_from_utf8(module)); }, added_modules);
+	// Godot hands over a .ts that doesn't exist when a module's cached dependencies name it, and would store it empty.
+	for (const ImportedModule& missing : closure.missing) {
+		std::string& importer = missing_modules[missing.path];
+		if (importer.empty()) importer = missing.importer;
+	}
+	for (const std::string& module : closure.modules) {
+		added_modules.insert(module);
+		strip_and_add(jsb::string_from_utf8(module));
+	}
+}
+
+void TypeScriptExportPlugin::strip_and_add(const String& path) {
 	uint64_t started = Time::get_singleton()->get_ticks_usec();
 	String failure;
 	String stripped;
@@ -170,6 +239,13 @@ void TypeScriptExportPlugin::write_web_export() {
 // Runs after Godot has written the export (a .pck in place, a .zip or .apk moved there from a temporary file, an
 // executable or web page with its .pck beside it), so what is at export_path and pack_beside_path is this export's.
 void TypeScriptExportPlugin::_export_end() {
+	Ref<EditorExportPlatform> platform = get_export_platform();
+	for (const std::pair<const std::string, std::string>& missing : missing_modules) {
+		String warning = jsb::string_from_utf8(missing.first) + " doesn't exist" +
+				(missing.second.empty() ? String() : String(", and ") + jsb::string_from_utf8(missing.second) + " imports it") + ": the export leaves it out";
+		UtilityFunctions::push_warning("TypeScript: ", warning);
+		if (platform.is_valid()) platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, "TypeScript", warning);
+	}
 	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1), " ms");
 	if (web_export_applies(web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
 	if (failures.is_empty()) return;
@@ -221,8 +297,11 @@ void TypeScriptEditorPlugin::run_file_system_pass_after_scan() {
 void TypeScriptEditorPlugin::run_file_system_pass() {
 	file_system_pass_waits_for_scan = false;
 	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
-	FileSystemPass pass = plan_file_system_pass(ts_files_in_file_system(), *jsb::current_module_settings(), true);
+	bool scan_hash_matches = dependency_scan_matches();
+	FileSystemPass pass = plan_file_system_pass(ts_files_in_file_system(), *jsb::current_module_settings(), scan_hash_matches);
 	for (const std::string& path : pass.to_update) file_system->update_file(jsb::string_from_utf8(path));
+	// update_file lists each file in Godot's filesystem_update4, so the next start reads it again into the cache file.
+	if (!scan_hash_matches) write_dependency_scan();
 	// The module list gains and loses the files whose kind changed, and the editor's writer writes it.
 	if (!pass.to_update.empty()) set_project_modules(project_scripts());
 	if (pass.leftover_uid_files.empty() || warned_of_leftover_uid_files) return;

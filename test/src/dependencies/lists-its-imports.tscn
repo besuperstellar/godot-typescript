@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/dependencies/lists-its-imports.ts" id="1"]
+
+[node name="ListsItsImports" type="Node"]
+script = ExtResource("1")

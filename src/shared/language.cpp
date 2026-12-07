@@ -1143,6 +1143,18 @@ Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t
 	return script;
 }
 
+// The scripts the file imports statically (jsb::imported_scripts), so an export of the file's scene carries them and
+// the editor's views of dependencies see them. Godot keeps a file's dependencies cached while its time is unchanged:
+// TypeScriptEditorPlugin has it ask again for every .ts when dependency_sources_hash changes.
+PackedStringArray TypeScriptLoader::_get_dependencies(const String& path, bool add_types) const {
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	std::string_view text(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size()));
+	PackedStringArray dependencies;
+	for (const String& imported : jsb::imported_scripts(text, path, *jsb::current_module_settings()))
+		dependencies.push_back(add_types ? imported + String("::TypeScript") : imported);
+	return dependencies;
+}
+
 Error TypeScriptSaver::_save(const Ref<Resource>& resource, const String& path, uint32_t) {
 	Ref<TypeScript> script = resource;
 	if (script.is_null()) return ERR_INVALID_PARAMETER;

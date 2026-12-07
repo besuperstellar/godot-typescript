@@ -1,5 +1,9 @@
 #pragma once
 
+#include <map>
+#include <set>
+#include <string>
+
 #include <godot_cpp/classes/editor_export_platform.hpp>
 #include <godot_cpp/classes/editor_export_plugin.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
@@ -9,11 +13,12 @@
 namespace godot {
 
 // Strips each .ts with the editor's own type stripper as it is exported, adding the JavaScript under the .ts's own
-// path, so the export's paths, stacks and imports are the source's. Skips .d.ts and tsconfig.json. Ships the
-// declarations file, completed first and marked stripped_at_export; a module that threw and is not listed in
-// typescript/modules/expected_to_fail fails the export, as a strip error does. On a web export that packs a script or
-// the extension it also writes the page's part beside index.html (web_export.h), or refuses the export; there the
-// pck's .ts are empty, since the page runs each script from scripts/.
+// path, so the export's paths, stacks and imports are the source's. Adds every script those import, unless the
+// preset's exclude filter names it (import_closure), and leaves out, with a warning, a .ts that doesn't exist. Skips
+// .d.ts and tsconfig.json. Ships the declarations file, completed first and marked stripped_at_export; a module that
+// threw and is not listed in typescript/modules/expected_to_fail fails the export, as a strip error does. On a web
+// export that packs a script or the extension it also writes the page's part beside index.html (web_export.h), or
+// refuses the export; there the pck's .ts are empty, since the page runs each script from scripts/.
 class TypeScriptExportPlugin : public EditorExportPlugin {
 	GDCLASS(TypeScriptExportPlugin, EditorExportPlugin)
 
@@ -25,8 +30,12 @@ class TypeScriptExportPlugin : public EditorExportPlugin {
 	int64_t stripped_usec = 0;
 	bool web = false; // the export's features include "web"
 	WebExportGathered web_gathered;
+	PackedStringArray preset_exclude_filters;
+	std::set<std::string> added_modules;                // each .ts this export stripped and added, or refused
+	std::map<std::string, std::string> missing_modules; // each .ts that doesn't exist, with a module importing it if any
 
 	void gather_extension(const String& path);
+	void strip_and_add(const String& path);
 	void fail(const String& failure);
 	void write_web_export();
 
@@ -44,7 +53,10 @@ public:
 
 // Registers the export plugin while the editor runs, and gives a failed command-line export its exit status. After the
 // first scan, and when typescript/modules/include or exclude changes, it brings Godot's cached types in line with
-// script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. Run as
+// script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. When
+// res://.godot/typescript/dependency-scan.json holds no hash, or another than this build's dependency_sources_hash, the
+// pass also has Godot ask for every .ts's dependencies again, since it keeps them cached while a file's time is
+// unchanged. Run as
 // `godot --headless --editor --path <project> -- --write-declarations`, it is the headless declarations writer: after
 // the editor's first file-system scan it completes and writes the declarations file, then quits, with status 1 when
 // a module not listed in typescript/modules/expected_to_fail threw.
@@ -72,6 +84,8 @@ public:
 
 // The pure decisions, kept apart from the plugin as inspector_request.{h,cpp} is from the inspector.
 enum class TsExportAction { Skip, Strip, Keep };
+// Whether a preset's exclude filter (split at commas, each stripped, none empty) names a file.
+bool excluded_by_preset(const PackedStringArray& filters, const String& path);
 // Skip: a .d.ts, a .ts the module settings leave out, or a tsconfig.json; Strip: a script; Keep: anything else.
 TsExportAction ts_export_action(const String& path, const jsb::ModuleSettings& settings);
 struct FailedExportSteps {

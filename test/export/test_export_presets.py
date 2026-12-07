@@ -22,11 +22,18 @@ def preset_section(name: str) -> str:
 
 
 class ExportPresetsTest(unittest.TestCase):
-    def test_the_file_holds_the_four_presets_in_order(self):
+    def test_the_file_holds_the_targets_presets_then_the_scene_packs_in_order(self):
         names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(names, ["Android", "macOS", "Linux", "Web"])
+        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import"])
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(indexes, ["0", "1", "2", "3"])
+        self.assertEqual(indexes, ["0", "1", "2", "3", "4", "5"])
+
+    def test_a_scene_pack_exports_its_scene_and_what_it_needs(self):
+        preset = preset_section("Selected scene")
+        self.assertIn('export_filter="resources"', preset)
+        self.assertIn('export_files=PackedStringArray("res://src/dependencies/lists-its-imports.tscn")', preset)
+        self.assertIn('exclude_filter="src/dependencies/by-path.ts"', preset)
+        self.assertIn("runnable=false", preset)
 
     def test_android_is_arm64_only_without_gradle(self):
         preset = preset_section("Android")

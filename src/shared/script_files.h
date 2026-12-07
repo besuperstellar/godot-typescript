@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <godot_cpp/variant/string.hpp>
@@ -44,6 +45,19 @@ struct ImportResolution {
 ImportResolution resolve_import(const godot::String& specifier, const godot::String& referrer, const ModuleSettings& settings);
 // Why an import that resolved to no script fails; empty for a Script.
 godot::String import_error_text(const ImportResolution& resolution);
+
+// A static import of a module's text (import_scanner.h), resolved from the module's path.
+struct ResolvedImport {
+	size_t literal_begin = 0; // the byte range of the specifier's string literal, quotes included
+	size_t literal_end = 0;
+	godot::String specifier;
+	ImportResolution resolution;
+};
+// Any thread, without V8: each static import of `text`, the UTF-8 text of the module at `path`, in source order.
+std::vector<ResolvedImport> resolved_imports(std::string_view text, const godot::String& path, const ModuleSettings& settings);
+// The scripts a module imports statically, each once, in source order, leaving out the module itself: its
+// dependencies, for Godot and for an export. A script that doesn't exist is listed.
+std::vector<godot::String> imported_scripts(std::string_view text, const godot::String& path, const ModuleSettings& settings);
 
 std::string utf8_std_string(const godot::String& text);
 godot::String string_from_utf8(const std::string& text);
