@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://addons/ts_plugin/exit-late-user.ts" id="1"]
+
+[node name="ExitLateUser" type="Node"]
+script = ExtResource("1")

@@ -8,7 +8,9 @@ prelude. An export with a .ts that cannot be stripped exits non-zero, names the 
 A pack of one scene (export_presets.SCENE_PACKS) holds its script and every module the script imports, also when
 Godot's cached dependencies are empty, but no module the preset's exclude filter names, and no .ts that doesn't exist.
 A cache with every .ts's dependencies emptied and no dependency-scan.json is filled again by the next two editor
-starts. Run after test/import.sh (test/run.sh does), so Godot's first-import crash cannot end an export."""
+starts. The test project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack
+begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after test/import.sh
+(test/run.sh does), so Godot's first-import crash cannot end an export."""
 
 import json
 import os
@@ -25,6 +27,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 EXTENSION = PROJECT.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export_presets  # noqa: E402
+import run_logs  # noqa: E402
 
 GODOT = os.environ.get("GODOT", "godot")
 OUTPUT = EXTENSION / "build" / "intermediate" / "test-exports" / "pack"
@@ -46,6 +49,7 @@ DEPENDENCIES = "src/dependencies/"
 # names it.
 SELECTED_SCENE_MODULES = ["imported/imported-statically.ts", *(DEPENDENCIES + name for name in
                           ["cycle-a.ts", "cycle-b.ts", "helper.ts", "lists-its-imports.ts", "reexported.ts"])]
+TS_PLUGIN_EXPORT_BEGIN = '[ts-plugin] _export_begin preset "Android" custom features ""'
 MISSING_IMPORT_WARNING = ("TypeScript: res://broken-imports/missing.ts doesn't exist, and "
                           "res://broken-imports/imports-missing-and-excluded.ts imports it: the export leaves it out")
 
@@ -58,10 +62,17 @@ def expect(name: str, condition: bool, detail: str = "") -> None:
         sys.exit(1)
 
 
+def expect_clean_exit(name: str, ran: subprocess.CompletedProcess) -> None:
+    problems = run_logs.editor_exit_problems((ran.stdout + ran.stderr).splitlines())
+    expect(f"{name}: the editor exits with no object outliving its EditorSettings", not problems, "\n".join(problems))
+
+
 def export_pack(path: Path, preset: str = export_presets.PRESET_NAMES["android"]) -> subprocess.CompletedProcess:
     path.unlink(missing_ok=True)
-    return subprocess.run([GODOT, "--headless", "--path", str(PROJECT), "--export-pack", preset, str(path)],
-                          capture_output=True, text=True, timeout=300)
+    ran = subprocess.run([GODOT, "--headless", "--path", str(PROJECT), "--export-pack", preset, str(path)],
+                         capture_output=True, text=True, timeout=300)
+    expect_clean_exit(f"the {preset} pack to {path.name}", ran)
+    return ran
 
 
 def amaro_package() -> tuple[str, Path]:
@@ -194,6 +205,7 @@ def check_dependency_refresh() -> None:
     for start in ("first", "second"):
         ran = subprocess.run([GODOT, "--headless", "--editor", "--path", str(PROJECT), "--", "--write-declarations"], capture_output=True, text=True, timeout=300)
         expect(f"the {start} editor start after the dependency hash went exits 0", ran.returncode == 0, (ran.stdout + ran.stderr)[-4000:])
+        expect_clean_exit(f"the {start} editor start after the dependency hash went", ran)
         if start == "first":
             expect("it writes dependency-scan.json", DEPENDENCY_SCAN.exists())
             expect("and has Godot read the scripts again", FILESYSTEM_UPDATE.exists() and "res://src/dependencies/lists-its-imports.ts" in FILESYSTEM_UPDATE.read_text())
@@ -210,6 +222,8 @@ def main() -> None:
     pack = OUTPUT / "test.zip"
     exported = export_pack(pack)
     expect("the export exits 0", exported.returncode == 0 and pack.exists(), (exported.stdout + exported.stderr)[-4000:])
+    expect("the TypeScript export plugin reads the preset as the export begins", TS_PLUGIN_EXPORT_BEGIN in exported.stdout.splitlines(),
+           "\n".join(line for line in exported.stdout.splitlines() if line.startswith("[ts-plugin]")))
     check_contents(pack)
     check_exported_run(pack)
     check_refused()

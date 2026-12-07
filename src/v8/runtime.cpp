@@ -136,10 +136,12 @@ std::vector<godot::TypeScriptStackLevel> stack_levels_from_message(v8::Isolate* 
 
 void weak_second_pass(const v8::WeakCallbackInfo<V8Binding>& info) {
 	Runtime* runtime = Runtime::existing();
-	if (runtime == nullptr || bindings_shutting_down()) return;
+	V8Binding* binding = info.GetParameter();
+	// No reference to release: detach_bindings released it, or the wrapper was made after that and took none.
+	if (runtime == nullptr || bindings_shutting_down() || !binding->holds_reference) return;
 	// JS may have wrapped the object again between the passes: the new wrapper holds a reference of its own.
-	if (info.GetParameter()->wrapper.IsEmpty()) info.GetParameter()->holds_reference = false;
-	queue_release(info.GetParameter()->owner);
+	if (binding->wrapper.IsEmpty()) binding->holds_reference = false;
+	queue_release(binding->owner);
 }
 
 }
@@ -846,7 +848,7 @@ int Runtime::class_index_of(GDExtensionObjectPtr owner) const {
 void Runtime::attach(V8Binding* binding, v8::Local<v8::Object> object, bool owns_reference) {
 	bool releases_old = false;
 	if (!binding->wrapper.IsEmpty() && !(binding->wrapper == object)) {
-		releases_old = binding->ref_counted;
+		releases_old = binding->ref_counted && binding->holds_reference;
 		binding->wrapper.ClearWeak();
 		binding->replaced.emplace_back(isolate, binding->wrapper.Get(isolate));
 		binding->replaced.back().SetWeak();

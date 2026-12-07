@@ -99,7 +99,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 
 `make test` runs these, in order:
 
-1. `tsc` over the generator, the test project, the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
+1. `tsc` over the generator, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
 2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
 3. The host tests ([below](#the-host-tests)).
 4. The test project (`test/run.sh`), and the hello game headless.
@@ -118,6 +118,8 @@ Both scripts take the executable's path, run its subcommands, and exit 1 on a di
 
 - **The suite** (`test/suite.tscn`, with its checks in `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after an `[expected error]` line comes from a check that causes an error, to show that the extension reports it.
 - **`test/run.sh`** deletes `test/.godot` and imports again on each run. Then it runs the suite, the code cache's check (`test/code_cache/check.py`), the threads runner (`test/threads/run.sh`), the editor check (`[editor-check] end passed=… failed=0`) and the export check (`test/export/check.py`).
+- **The editor check** ends by opening `test/addons/ts_plugin/exit-late-user.tscn` and quitting. The `[ts-plugin]` lines the plugin and that scene's tool script print must all be there (`test/export/run_logs.py check-ts-plugin`).
+- **Every editor process** that `test/import.sh`, the editor check and the export check start must exit without `EditorSettings not instantiated`. The test project's Android preset is runnable, which makes that error appear whenever JavaScript still holds an editor object at exit.
 - **The scripts run as written.** Scenes attach the `.ts` files, and `make test` only type-checks them.
 - **A check that differs by design on the web** asserts each platform's own behaviour (`onTarget` in `test/src/check.ts`). A check the web lacks prints `[typescript-test] skipped: <name>: on the web: <reason>`, and `test/web/expected-skips.txt` lists them.
 

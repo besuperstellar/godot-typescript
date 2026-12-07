@@ -87,6 +87,7 @@ test: node_modules
 	node_modules/.bin/tsc -p examples/hello
 	node_modules/.bin/tsc -p test/types/game
 	node_modules/.bin/tsc -p test/types/plugin
+	node_modules/.bin/tsc -p test/addons/ts_plugin
 	node test/types/check.mjs
 	python3 -m unittest discover -s tools/tests
 	python3 -m unittest discover -s test/android

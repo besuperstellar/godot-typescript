@@ -14,6 +14,7 @@
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "bindings.h"
 #include "declarations.h"
 #include "declarations_writer.h"
 #include "file_system_pass.h"
@@ -59,6 +60,24 @@ std::optional<std::vector<std::string>> imported_scripts_of_file(const std::stri
 	for (const String& script : jsb::imported_scripts(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings))
 		imported.push_back(jsb::utf8_std_string(script));
 	return imported;
+}
+
+// The script each plugin in editor_plugins/enabled names, as Godot reads it (EditorNode::set_addon_plugin_enabled):
+// [plugin] script joined to its plugin.cfg's folder, an entry not starting with res:// being the folder's name in
+// res://addons/.
+std::vector<std::string> enabled_plugin_scripts() {
+	std::vector<std::string> scripts;
+	Variant enabled = ProjectSettings::get_singleton()->get_setting("editor_plugins/enabled", PackedStringArray());
+	if (enabled.get_type() != Variant::PACKED_STRING_ARRAY) return scripts;
+	for (String config_path : PackedStringArray(enabled)) {
+		if (!config_path.begins_with("res://")) config_path = String("res://addons/").path_join(config_path).path_join("plugin.cfg");
+		Ref<ConfigFile> config;
+		config.instantiate();
+		if (config->load(config_path) != OK) continue;
+		String script = config->get_value("plugin", "script", String());
+		if (!script.is_empty()) scripts.push_back(jsb::utf8_std_string(config_path.get_base_dir().path_join(script)));
+	}
+	return scripts;
 }
 
 bool is_command_line_export() {
@@ -261,6 +280,7 @@ void TypeScriptExportPlugin::_export_end() {
 bool TypeScriptExportPlugin::failed_on_command_line() const { return command_line_export_failed; }
 
 void TypeScriptEditorPlugin::_enter_tree() {
+	entered_tree = true;
 	export_plugin.instantiate();
 	add_export_plugin(export_plugin);
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
@@ -278,11 +298,14 @@ void TypeScriptEditorPlugin::_enter_tree() {
 // harmless, and include and exclude are compared, not taken as changed.
 void TypeScriptEditorPlugin::follow_module_settings() {
 	ProjectSettings* project = ProjectSettings::get_singleton();
-	if (!project->check_changed_settings_in_group("typescript/imports") && !project->check_changed_settings_in_group("typescript/modules")) return;
-	std::shared_ptr<const jsb::ModuleSettings> before = jsb::current_module_settings();
-	jsb::reload_module_settings();
-	std::shared_ptr<const jsb::ModuleSettings> after = jsb::current_module_settings();
-	if (before->include != after->include || before->exclude != after->exclude) run_file_system_pass_after_scan();
+	bool pass_needed = project->check_changed_settings_in_group("editor_plugins") && enabled_plugin_scripts() != plugin_scripts_of_last_pass;
+	if (project->check_changed_settings_in_group("typescript/imports") || project->check_changed_settings_in_group("typescript/modules")) {
+		std::shared_ptr<const jsb::ModuleSettings> before = jsb::current_module_settings();
+		jsb::reload_module_settings();
+		std::shared_ptr<const jsb::ModuleSettings> after = jsb::current_module_settings();
+		pass_needed = pass_needed || before->include != after->include || before->exclude != after->exclude;
+	}
+	if (pass_needed) run_file_system_pass_after_scan();
 }
 
 // Until a scan ends, Godot's file system holds the tree from before it: an empty one during the first scan.
@@ -301,12 +324,15 @@ void TypeScriptEditorPlugin::run_file_system_pass() {
 	file_system_pass_waits_for_scan = false;
 	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
 	bool scan_hash_matches = dependency_scan_matches();
-	FileSystemPass pass = plan_file_system_pass(ts_files_in_file_system(), *jsb::current_module_settings(), scan_hash_matches);
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	plugin_scripts_of_last_pass = enabled_plugin_scripts();
+	FileSystemPass pass = plan_file_system_pass(ts_files_in_file_system(), *settings, scan_hash_matches, plugin_scripts_of_last_pass);
 	for (const std::string& path : pass.to_update) file_system->update_file(jsb::string_from_utf8(path));
 	// update_file lists each file in Godot's filesystem_update4, so the next start reads it again into the cache file.
 	if (!scan_hash_matches) write_dependency_scan();
 	// The module list gains and loses the files whose kind changed, and the editor's writer writes it.
 	if (!pass.to_update.empty()) set_project_modules(project_scripts());
+	if (!pass.plugin_scripts_left_out.empty()) UtilityFunctions::push_warning(jsb::string_from_utf8(plugin_scripts_left_out_warning(pass.plugin_scripts_left_out, *settings)));
 	if (pass.leftover_uid_files.empty() || warned_of_leftover_uid_files) return;
 	warned_of_leftover_uid_files = true;
 	UtilityFunctions::push_warning(jsb::string_from_utf8(leftover_uid_warning(pass.leftover_uid_files)));
@@ -373,6 +399,16 @@ void TypeScriptEditorPlugin::write_declarations_and_quit() {
 	for (const String& failure : completion.failures) UtilityFunctions::push_error("TypeScript: ", failure);
 	declarations_write_failed = !completion.failures.is_empty();
 	get_tree()->quit(declarations_write_failed ? 1 : 0);
+}
+
+// Godot deletes the tree's nodes after every _exit_tree, and this plugin before EditorExport, which holds the export
+// platforms; ~EditorNode then destroys EditorSettings, before the script languages finish and the extension's SCENE
+// level runs shut_down_bindings (main/main.cpp Main::cleanup, scene/main/scene_tree.cpp SceneTree::finalize). A
+// reference JavaScript still held would destroy its object after EditorSettings, and Android's platform reads an
+// editor setting as it is destroyed. At _exit_tree it would be too soon: the edited scene's tool scripts run their own
+// _exit_tree later, and use what they kept.
+void TypeScriptEditorPlugin::_notification(int what) {
+	if (what == NOTIFICATION_PREDELETE && entered_tree) jsb::detach_bindings();
 }
 
 void TypeScriptEditorPlugin::_exit_tree() {

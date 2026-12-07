@@ -107,14 +107,31 @@ void check_file_system_pass() {
 		{"res://excluded-clean.test.ts", "", false},        // agrees, no .uid
 		{"res://types.d.ts", "", false},                    // agrees
 	};
-	godot::FileSystemPass pass = godot::plan_file_system_pass(files, settings, true);
+	godot::FileSystemPass pass = godot::plan_file_system_pass(files, settings, true, {});
 	check("the pass updates each .ts whose cached type disagrees, in both directions",
 			pass.to_update == std::vector<std::string>{"res://now-excluded.test.ts", "res://now-script.ts"}, joined(pass.to_update));
 	check("the pass finds each excluded .ts's leftover .uid",
 			pass.leftover_uid_files == std::vector<std::string>{"res://now-excluded.test.ts.uid", "res://excluded.test.ts.uid"}, joined(pass.leftover_uid_files));
-	godot::FileSystemPass rescan = godot::plan_file_system_pass(files, settings, false);
+	godot::FileSystemPass rescan = godot::plan_file_system_pass(files, settings, false, {});
 	check("a changed scan hash updates every .ts", rescan.to_update.size() == files.size(), joined(rescan.to_update));
-	check("a pass over agreeing types updates nothing", godot::plan_file_system_pass({files[0], files[3], files[5]}, settings, true).to_update.empty());
+	check("a pass over agreeing types updates nothing", godot::plan_file_system_pass({files[0], files[3], files[5]}, settings, true, {}).to_update.empty());
+}
+
+void check_plugin_scripts_left_out() {
+	jsb::ModuleSettings settings = settings_of({"res://src/", "res://addons/kept/"}, {"**/*.test.ts"});
+	std::vector<std::string> plugin_scripts = {"res://addons/kept/plugin.ts", "res://addons/left_out/plugin.ts", "res://addons/kept/plugin.test.ts",
+		"res://addons/gdscript/plugin.gd"};
+	godot::FileSystemPass pass = godot::plan_file_system_pass({}, settings, true, plugin_scripts);
+	check("the pass lists each plugin script the module settings leave out, and no script of another language",
+			pass.plugin_scripts_left_out == std::vector<std::string>{"res://addons/left_out/plugin.ts", "res://addons/kept/plugin.test.ts"}, joined(pass.plugin_scripts_left_out));
+	check("a pass with every plugin script kept lists none", godot::plan_file_system_pass({}, settings, true, {plugin_scripts[0], plugin_scripts[3]}).plugin_scripts_left_out.empty());
+	std::string one = godot::plugin_scripts_left_out_warning({"res://addons/left_out/plugin.ts"}, settings);
+	check("the warning names a plugin include leaves out, and the folder to add to include",
+			one == "TypeScript: Godot can't load an editor plugin whose script the module settings leave out. res://addons/left_out/plugin.ts: "
+				   "typescript/modules/include leaves it out; add \"res://addons/left_out/\" to it.", one);
+	std::string two = godot::plugin_scripts_left_out_warning(pass.plugin_scripts_left_out, settings);
+	check("and a plugin exclude leaves out, with the pattern", two.starts_with("TypeScript: Godot can't load editor plugins ") &&
+			two.ends_with(" res://addons/kept/plugin.test.ts: typescript/modules/exclude leaves it out (\"**/*.test.ts\"); take that pattern out of it."), two);
 }
 
 void check_leftover_uid_warning() {
@@ -434,6 +451,7 @@ int main(int argument_count, char** arguments) {
 	check_module_exclusion();
 	check_script_file_kind();
 	check_file_system_pass();
+	check_plugin_scripts_left_out();
 	check_leftover_uid_warning();
 	check_import_scanner();
 	check_import_closure();

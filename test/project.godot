@@ -41,4 +41,4 @@ v8/flags="--allow-natives-syntax"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/editor_check/plugin.cfg")
+enabled=PackedStringArray("res://addons/editor_check/plugin.cfg", "res://addons/ts_plugin/plugin.cfg")

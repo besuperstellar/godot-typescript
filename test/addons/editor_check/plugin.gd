@@ -3,9 +3,11 @@ extends EditorPlugin
 # The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js, tsconfig.json and a .ts
 # typescript/modules/exclude leaves out, what the attach-script dialog creates and refuses, that a changed
 # typescript/imports or exclude takes effect without a restart, that a move in the FileSystem dock rewrites imports,
-# and that saving a script keeps its text. Does nothing unless the editor was started with the user argument
-# --editor-check (test/run.sh); then it runs once the first scan has ended, prints "[editor-check] ok|FAIL <name>"
-# lines and an end line, and quits, with status 0 only when nothing failed.
+# that saving a script keeps its text, and that an include leaving out an enabled plugin's .ts is warned about. Does
+# nothing unless the editor was started with the user argument --editor-check (test/run.sh); then it runs once the
+# first scan has ended, prints "[editor-check] ok|FAIL <name>" lines and an end line, opens LATE_USER_SCENE, and quits,
+# with status 0 only when nothing failed. The late user's "[ts-plugin]" lines, printed as the editor quits, are
+# checked by test/export/run_logs.py.
 
 const FOLDER := "res://addons/editor_check"
 const IMPORTS_MAPPED_NAME := [FOLDER + "/imports-mapped-name.ts", FOLDER + "/imports-unmapped-name.ts"]
@@ -22,6 +24,9 @@ const EXCLUDE_SETTING := "typescript/modules/exclude"
 const EXCLUDED := "res://src/excluded/node-only.test.ts"
 const EXCLUDED_MESSAGE := "is not a script: typescript/modules/exclude leaves it out (\"**/*.test.ts\")"
 const EXCLUDED_WHILE_CHECKING := FOLDER + "/excluded-while-checking.ts"
+const INCLUDE_SETTING := "typescript/modules/include"
+const TS_PLUGIN_FOLDER := "res://addons/ts_plugin/"
+const LATE_USER_SCENE := TS_PLUGIN_FOLDER + "exit-late-user.tscn"
 # A move's modules, written for the check and removed after it. MOVES maps each moved file's old path to its new one,
 # MOVE_MODULES holds each module's text before the move, and MOVED_TEXTS what the move makes of those it rewrites.
 const MOVED_FOLDER := FOLDER + "/moved"
@@ -93,6 +98,9 @@ var failed := 0
 var kept_settings := {}
 var kept_imports = null
 var kept_exclude = null
+# The test project sets no include: null, which set_setting takes as erasing the setting.
+var kept_include = null
+var include_narrowed := false
 var kept_project_file = null
 
 
@@ -115,6 +123,7 @@ func _time_out() -> void:
 	_restore_settings()
 	_restore_imports()
 	_restore_exclude()
+	_restore_include()
 	_remove_created()
 	_remove_moved()
 	_remove_folder(DOCK_MOVE_FOLDER)
@@ -155,6 +164,8 @@ func _run(_exist: bool) -> void:
 	_restore_settings()
 	_remove_created()
 	_check_saving()
+	await _check_plugin_left_out()
+	await _open_late_user()
 	print("[editor-check] end passed=%d failed=%d" % [passed, failed])
 	get_tree().quit(0 if failed == 0 else 1)
 
@@ -245,6 +256,53 @@ func _check_exclude_followed() -> void:
 	await _frames(2)
 	_check("removed from typescript/modules/exclude, it is a script again", file_system.get_file_type(EXCLUDED_WHILE_CHECKING) == "TypeScript" and ResourceLoader.exists(EXCLUDED_WHILE_CHECKING), file_system.get_file_type(EXCLUDED_WHILE_CHECKING))
 	_check("typescript/modules/exclude is restored", ProjectSettings.get_setting(EXCLUDE_SETTING) == kept, str(ProjectSettings.get_setting(EXCLUDE_SETTING)))
+
+
+func _restore_include() -> void:
+	if include_narrowed:
+		ProjectSettings.set_setting(INCLUDE_SETTING, kept_include)
+		include_narrowed = false
+
+
+# An include naming every folder but TS_PLUGIN_FOLDER, so only the plugin's .ts change kind.
+func _include_without_ts_plugin() -> PackedStringArray:
+	var include := PackedStringArray(["res://*.ts"])
+	for folder in DirAccess.get_directories_at("res://"):
+		if folder != "addons":
+			include.append("res://%s/" % folder)
+	for folder in DirAccess.get_directories_at("res://addons"):
+		if "res://addons/%s/" % folder != TS_PLUGIN_FOLDER:
+			include.append("res://addons/%s/" % folder)
+	return include
+
+
+# The pass after an include change warns about each enabled plugin whose .ts the include leaves out, which Godot
+# can't load at the editor's next start.
+func _check_plugin_left_out() -> void:
+	kept_include = ProjectSettings.get_setting(INCLUDE_SETTING)
+	var kept = kept_include
+	var log := Log.new()
+	OS.add_logger(log)
+	include_narrowed = true
+	ProjectSettings.set_setting(INCLUDE_SETTING, _include_without_ts_plugin())
+	await _frames(2)
+	OS.remove_logger(log)
+	var warnings := Array(log.lines).filter(func(line: String) -> bool: return "editor plugin" in line)
+	var expected := "%splugin.ts: typescript/modules/include leaves it out; add \"%s\" to it." % [TS_PLUGIN_FOLDER, TS_PLUGIN_FOLDER]
+	_check("an include that leaves out an enabled plugin's .ts warns once, naming it and the folder to add", warnings.size() == 1 and expected in warnings[0], str(log.lines))
+	_restore_include()
+	await _frames(2)
+	_check("typescript/modules/include is restored, and the plugin's .ts is a script again",
+		ProjectSettings.get_setting(INCLUDE_SETTING) == kept and
+		EditorInterface.get_resource_filesystem().get_file_type(TS_PLUGIN_FOLDER + "plugin.ts") == "TypeScript", str(ProjectSettings.get_setting(INCLUDE_SETTING)))
+
+
+# The editor quits with LATE_USER_SCENE open, so its tool script runs while the editor tears down.
+func _open_late_user() -> void:
+	EditorInterface.open_scene_from_path(LATE_USER_SCENE)
+	await _frames(2)
+	var root := EditorInterface.get_edited_scene_root()
+	_check("the late user's scene is open", root != null and root.scene_file_path == LATE_USER_SCENE, str(root))
 
 
 func _move_paths() -> Array:

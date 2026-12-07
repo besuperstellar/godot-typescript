@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <godot_cpp/classes/editor_export_platform.hpp>
 #include <godot_cpp/classes/editor_export_plugin.hpp>
@@ -53,20 +54,26 @@ public:
 
 // Registers the export plugin while the editor runs, and gives a failed command-line export its exit status. After the
 // first scan, and when typescript/modules/include or exclude changes, it brings Godot's cached types in line with
-// script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. When
+// script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. The
+// pass also runs when a plugin is turned on or off, and warns about each enabled plugin whose .ts they leave out. When
 // res://.godot/typescript/dependency-scan.json holds no hash, or another than this build's dependency_sources_hash, the
 // pass also has Godot ask for every .ts's dependencies again, since it keeps them cached while a file's time is
 // unchanged. After a move in the FileSystem dock it rewrites the imports of every .ts that named a moved file, and
 // typescript/imports values that did (plan_import_rewrites). Run as
 // `godot --headless --editor --path <project> -- --write-declarations`, it is the headless declarations writer: after
 // the editor's first file-system scan it completes and writes the declarations file, then quits, with status 1 when
-// a module not listed in typescript/modules/expected_to_fail threw.
+// a module not listed in typescript/modules/expected_to_fail threw. As it is deleted, it releases the references
+// JavaScript holds (jsb::detach_bindings).
 class TypeScriptEditorPlugin : public EditorPlugin {
 	GDCLASS(TypeScriptEditorPlugin, EditorPlugin)
 	Ref<TypeScriptExportPlugin> export_plugin;
+	bool entered_tree = false; // Godot also makes and deletes an instance it never adds to the tree
 	bool declarations_write_failed = false; // read by _exit_tree, as failed_on_command_line() is
 	bool file_system_pass_waits_for_scan = false;
 	bool warned_of_leftover_uid_files = false;
+	// The last pass's plugin scripts: settings_changed, which also comes at start with every setting marked changed,
+	// runs the pass for editor_plugins only when they differ.
+	std::vector<std::string> plugin_scripts_of_last_pass;
 	std::map<std::string, std::string> move_renames; // the move's files_moved pairs so far, old path to new
 
 	// files_moved: the dock emits one per moved file, then calls _rename_dependencies on the files its cache says
@@ -77,13 +84,14 @@ class TypeScriptEditorPlugin : public EditorPlugin {
 
 	void write_declarations_and_quit();
 	// settings_changed: reads the module settings again when one of them changed, and runs the file-system pass when
-	// include or exclude did.
+	// include or exclude did, or the scripts of the plugins editor_plugins/enabled lists.
 	void follow_module_settings();
 	void run_file_system_pass_after_scan(); // now, or when the scan under way ends
 	void run_file_system_pass();
 
 protected:
 	static void _bind_methods() {}
+	void _notification(int what); // NOTIFICATION_PREDELETE: jsb::detach_bindings
 
 public:
 	void _enter_tree() override; // add_export_plugin, follow_module_settings and add_moved_file, the first pass

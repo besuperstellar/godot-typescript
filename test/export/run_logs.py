@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """What a run printed, wherever it ran (the editor, an export, a device's log, Chrome's console): the test project's
-result from its `[typescript-test] end` line, and the hello game's (examples/hello) events and screenshots.
+result from its `[typescript-test] end` line, the hello game's (examples/hello) events and screenshots, and how an
+editor process exited.
 
     python3 test/export/run_logs.py check-hello <log>
+    python3 test/export/run_logs.py check-editor-exit <log>
+    python3 test/export/run_logs.py check-ts-plugin <log>
 
 check-hello exits 1, printing why, when the log's events differ from examples/hello/expected-events.txt (the diff,
 which also shows a missing `[hello] end` line), or the log holds an error line or a module evaluated on demand.
-Standard library only.
+check-editor-exit exits 1 when an editor process destroyed an object after its EditorSettings (editor_exit_problems).
+check-ts-plugin, for the editor check's log (test/run.sh), also exits 1 when a line of the test project's TypeScript
+plugin (test/addons/ts_plugin/) is missing (ts_plugin_problems). Standard library only.
 """
 from __future__ import annotations
 
@@ -32,6 +37,21 @@ LAST_LINES = 20
 ERROR_PREFIXES = ("ERROR:", "USER ERROR:", "SCRIPT ERROR:", "Uncaught:")
 # The extension's warning for a module evaluate_at_start missed, which Godot then evaluated when a script needed it.
 ON_DEMAND_WARNING = "was evaluated when Godot first needed it"
+# Godot's error when an object outlives the editor's EditorSettings: the Android export platform's destructor reads an
+# editor setting.
+EDITOR_SETTINGS_GONE = "EditorSettings not instantiated"
+# What test/addons/ts_plugin/ prints in the editor check's run, by what each line shows. Godot asks every export plugin
+# about every preset, so a line may come more than once.
+TS_PLUGIN_LINES: dict[str, str] = {
+    "the plugin entering the tree": "[ts-plugin] the plugin entered the tree",
+    "_supports_platform seeing instanceof EditorExportPlatformAndroid true":
+        "[ts-plugin] _supports_platform Android: instanceof EditorExportPlatformAndroid true",
+    "the tool script's editor_interface being the EditorInterface singleton":
+        "[ts-plugin] editor_interface is the EditorInterface singleton: true",
+    "the tool script's late use in _exit_tree": "[ts-plugin] late use ok in _exit_tree",
+    "the tool script's late use in NOTIFICATION_PREDELETE": "[ts-plugin] late use ok in NOTIFICATION_PREDELETE",
+    "the tool script's late construction": "[ts-plugin] late construct ok",
+}
 # The game's colours (examples/hello/game/grid.ts).
 BACKGROUND = (24, 28, 48)
 PLAYER = (255, 214, 0)
@@ -181,15 +201,44 @@ def shot_problems(shots: dict[str, bytes]) -> list[str]:
     return problems
 
 
+def editor_exit_problems(lines: list[str]) -> list[str]:
+    """Why an editor process's exit failed: an object destroyed after its EditorSettings, which a reference JavaScript
+    held kept alive. Empty when it exited cleanly."""
+    gone = [line.strip() for line in lines if EDITOR_SETTINGS_GONE in line]
+    if not gone:
+        return []
+    return ["the editor destroyed an object after its EditorSettings as it quit:\n  " + "\n  ".join(gone[:LAST_LINES])]
+
+
+def ts_plugin_problems(lines: list[str]) -> list[str]:
+    """Each TS_PLUGIN_LINES line no line of the log starts with, by what it shows. Empty when all are there."""
+    stripped = [line.strip() for line in lines]
+    return [f"the TypeScript plugin's log lacks {what}: no line starting {start!r}"
+            for what, start in TS_PLUGIN_LINES.items() if not any(line.startswith(start) for line in stripped)]
+
+
+USAGE = "usage: run_logs.py check-hello|check-editor-exit|check-ts-plugin <log>"
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[0] != "check-hello":
-        print("usage: run_logs.py check-hello <log>", file=sys.stderr)
+    if len(argv) != 2 or argv[0] not in ("check-hello", "check-editor-exit", "check-ts-plugin"):
+        print(USAGE, file=sys.stderr)
         return 2
-    problems = hello_problems(Path(argv[1]).read_text(errors="replace").splitlines(), expected_events())
+    lines = Path(argv[1]).read_text(errors="replace").splitlines()
+    match argv[0]:
+        case "check-hello":
+            problems = hello_problems(lines, expected_events())
+            passed = "run_logs: the hello game passed, its events as expected"
+        case "check-editor-exit":
+            problems = editor_exit_problems(lines)
+            passed = "run_logs: the editor exited cleanly"
+        case _:
+            problems = editor_exit_problems(lines) + ts_plugin_problems(lines)
+            passed = "run_logs: the TypeScript plugin's lines are all there, and the editor exited cleanly"
     for problem in problems:
         print(f"run_logs: {problem}", file=sys.stderr)
     if not problems:
-        print("run_logs: the hello game passed, its events as expected")
+        print(passed)
     return 1 if problems else 0
 
 
