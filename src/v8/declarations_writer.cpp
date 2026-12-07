@@ -18,14 +18,20 @@ bool needs_evaluating(const String& path) {
 
 }
 
-DeclarationsCompletion complete_declarations() {
-	DeclarationsCompletion completion;
+PackedStringArray project_scripts() {
+	PackedStringArray scripts;
 	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
 	for (const TsFileInFileSystem& file : ts_files_in_file_system()) {
 		String path = jsb::string_from_utf8(file.path);
-		if (jsb::is_script_path(path, *settings)) completion.modules.push_back(path);
+		if (jsb::is_script_path(path, *settings)) scripts.push_back(path);
 	}
-	completion.modules.sort();
+	scripts.sort();
+	return scripts;
+}
+
+DeclarationsCompletion complete_declarations() {
+	DeclarationsCompletion completion;
+	completion.modules = project_scripts();
 	set_project_modules(completion.modules);
 	PackedStringArray evaluated;
 	for (const String& path : completion.modules)

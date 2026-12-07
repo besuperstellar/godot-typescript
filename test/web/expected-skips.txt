@@ -9,3 +9,4 @@ a V8 syntax error names its file, line and column: an export has no type strippe
 a module the module list lacks warns that the list is out of date: on the web: the page evaluates only the modules its export holds
 edit() allocates no more than the same change by hand: on the web: the browser reports no heap
 edit() leaves an object's hidden class as it was: on the web: the browser's engine has no %HaveSameMap
+typescript/modules/exclude equals tsconfig.json's exclude: an export holds no tsconfig.json

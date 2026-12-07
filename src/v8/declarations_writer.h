@@ -5,8 +5,11 @@
 
 namespace godot {
 
+// Main thread, in the editor: every script path in Godot's file system (ts_files_in_file_system), sorted.
+PackedStringArray project_scripts();
+
 struct DeclarationsCompletion {
-	PackedStringArray modules;  // every script path in Godot's file system (ts_files_in_file_system), sorted: the file's `modules`
+	PackedStringArray modules;  // project_scripts(): the file's `modules`
 	PackedStringArray failures; // "<res:// path>: <message>", each module not listed in expected_to_fail that threw
 };
 

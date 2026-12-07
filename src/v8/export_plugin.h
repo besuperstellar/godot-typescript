@@ -42,7 +42,9 @@ public:
 	bool failed_on_command_line() const;
 };
 
-// Registers the export plugin while the editor runs, and gives a failed command-line export its exit status. Run as
+// Registers the export plugin while the editor runs, and gives a failed command-line export its exit status. After the
+// first scan, and when typescript/modules/include or exclude changes, it brings Godot's cached types in line with
+// script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. Run as
 // `godot --headless --editor --path <project> -- --write-declarations`, it is the headless declarations writer: after
 // the editor's first file-system scan it completes and writes the declarations file, then quits, with status 1 when
 // a module not listed in typescript/modules/expected_to_fail threw.
@@ -50,22 +52,28 @@ class TypeScriptEditorPlugin : public EditorPlugin {
 	GDCLASS(TypeScriptEditorPlugin, EditorPlugin)
 	Ref<TypeScriptExportPlugin> export_plugin;
 	bool declarations_write_failed = false; // read by _exit_tree, as failed_on_command_line() is
+	bool file_system_pass_waits_for_scan = false;
+	bool warned_of_leftover_uid_files = false;
 
 	void write_declarations_and_quit();
-	void follow_module_settings(); // settings_changed: reads the module settings again when one of them changed
+	// settings_changed: reads the module settings again when one of them changed, and runs the file-system pass when
+	// include or exclude did.
+	void follow_module_settings();
+	void run_file_system_pass_after_scan(); // now, or when the scan under way ends
+	void run_file_system_pass();
 
 protected:
 	static void _bind_methods() {}
 
 public:
-	void _enter_tree() override; // add_export_plugin, and follow_module_settings on settings_changed
+	void _enter_tree() override; // add_export_plugin, follow_module_settings on settings_changed, the first pass
 	void _exit_tree() override;  // remove_export_plugin; get_tree()->quit(1) when an export or the writer failed
 };
 
 // The pure decisions, kept apart from the plugin as inspector_request.{h,cpp} is from the inspector.
 enum class TsExportAction { Skip, Strip, Keep };
-// Skip: a .d.ts or a tsconfig.json; Strip: a .ts; Keep: anything else.
-TsExportAction ts_export_action(const String& path);
+// Skip: a .d.ts, a .ts the module settings leave out, or a tsconfig.json; Strip: a script; Keep: anything else.
+TsExportAction ts_export_action(const String& path, const jsb::ModuleSettings& settings);
 struct FailedExportSteps {
 	String message;         // "TypeScript: the export failed: <n> files" and each failure, one per line
 	bool exit_with_failure; // a command-line export: Godot would exit 0

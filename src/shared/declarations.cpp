@@ -602,11 +602,17 @@ String declarations_file_text(bool stripped_at_export) {
 			failed[compiled.key] = compiled.value.failure;
 		}
 	}
+	// The file's old lists are merged in: a path the module settings now leave out goes from each.
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
 	Array script_paths = scripts.keys();
 	for (int64_t at = 0; at < script_paths.size(); ++at)
-		if (is_expected_to_fail(script_paths[at])) scripts.erase(script_paths[at]);
+		if (is_expected_to_fail(script_paths[at]) || !jsb::is_script_path(script_paths[at], *settings)) scripts.erase(script_paths[at]);
+	Array failed_paths = failed.keys();
+	for (int64_t at = 0; at < failed_paths.size(); ++at)
+		if (!jsb::is_script_path(failed_paths[at], *settings)) failed.erase(failed_paths[at]);
 	PackedStringArray sorted;
-	for (const String& module : modules) sorted.push_back(module);
+	for (const String& module : modules)
+		if (jsb::is_script_path(module, *settings)) sorted.push_back(module);
 	sorted.sort();
 	Dictionary data;
 	data["format"] = DECLARATIONS_FORMAT;

@@ -1,8 +1,8 @@
 @tool
 extends EditorPlugin
-# The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js and tsconfig.json, what the
-# attach-script dialog creates, that a changed typescript/imports takes effect without a restart, and that saving a
-# script keeps its text. Does nothing unless the editor was started
+# The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js, tsconfig.json and a .ts
+# typescript/modules/exclude leaves out, what the attach-script dialog creates and refuses, that a changed
+# typescript/imports or exclude takes effect without a restart, and that saving a script keeps its text. Does nothing unless the editor was started
 # with the user argument --editor-check (test/run.sh); then it runs once the first scan has ended, prints
 # "[editor-check] ok|FAIL <name>" lines and an end line, and quits, with status 0 only when nothing failed.
 
@@ -16,6 +16,11 @@ const D_TS_MESSAGE := "A .d.ts file declares types; a script needs another name.
 const STRAY_JAVASCRIPT := "res://src/stray/not-a-script.js"
 const IMPORTS_SETTING := "typescript/imports"
 const MAPPED_NAME := "#editor-check/check-base"
+const EXCLUDE_SETTING := "typescript/modules/exclude"
+# Left out by the test project's typescript/modules/exclude ("**/*.test.ts").
+const EXCLUDED := "res://src/excluded/node-only.test.ts"
+const EXCLUDED_MESSAGE := "is not a script: typescript/modules/exclude leaves it out (\"**/*.test.ts\")"
+const EXCLUDED_WHILE_CHECKING := FOLDER + "/excluded-while-checking.ts"
 # The dialog writes these editor-wide settings; they are put back afterwards.
 const KEPT_SETTINGS := ["_script_setup_use_script_templates", "_script_setup_templates_dictionary"]
 # A check that never ends (sources_changed not sent, a dialog that never opens) fails instead of hanging the run.
@@ -25,6 +30,15 @@ var passed := 0
 var failed := 0
 var kept_settings := {}
 var kept_imports = null
+var kept_exclude = null
+
+
+# The errors and warnings the engine logs while it is added.
+class Log extends Logger:
+	var lines := PackedStringArray()
+
+	func _log_error(_function, _file, _line, code, rationale, _editor_notify, _error_type, _backtraces):
+		lines.append(code + rationale)
 
 
 func _enter_tree() -> void:
@@ -37,6 +51,7 @@ func _enter_tree() -> void:
 func _time_out() -> void:
 	_restore_settings()
 	_restore_imports()
+	_restore_exclude()
 	_remove_created()
 	print("[editor-check] FAIL the check did not end within %d s" % TIMEOUT_S)
 	print("[editor-check] end passed=%d failed=%d" % [passed, failed + 1])
@@ -63,6 +78,7 @@ func _run(_exist: bool) -> void:
 	_remove_created()
 	_check_file_system()
 	await _check_imports_followed()
+	await _check_exclude_followed()
 	var settings := EditorInterface.get_editor_settings()
 	for setting in KEPT_SETTINGS:
 		var value = settings.get_setting(setting)
@@ -98,6 +114,9 @@ func _check_file_system() -> void:
 	_check("tsconfig.json is JSON", file_system.get_file_type("res://tsconfig.json") == "JSON", file_system.get_file_type("res://tsconfig.json"))
 	_check("a .js is not a script", file_system.get_file_type(STRAY_JAVASCRIPT) == "", file_system.get_file_type(STRAY_JAVASCRIPT))
 	_check("a .js has no .uid", not FileAccess.file_exists(STRAY_JAVASCRIPT + ".uid"))
+	_check("a .ts typescript/modules/exclude leaves out has no type", file_system.get_file_type(EXCLUDED) == "", file_system.get_file_type(EXCLUDED))
+	_check("it has no .uid", not FileAccess.file_exists(EXCLUDED + ".uid"))
+	_check("it does not load", not ResourceLoader.exists(EXCLUDED))
 
 
 func _restore_imports() -> void:
@@ -131,6 +150,34 @@ func _check_imports_followed() -> void:
 	_check("a name removed from typescript/imports no longer resolves", not _compiles_importing_mapped_name(IMPORTS_MAPPED_NAME[1]))
 	_check("typescript/imports is restored", ProjectSettings.get_setting(IMPORTS_SETTING) == kept, str(ProjectSettings.get_setting(IMPORTS_SETTING)))
 	_remove_created()
+
+
+func _restore_exclude() -> void:
+	if kept_exclude != null:
+		ProjectSettings.set_setting(EXCLUDE_SETTING, kept_exclude)
+		kept_exclude = null
+
+
+# The editor reads typescript/modules/exclude again on settings_changed, and updates the type Godot's file system
+# keeps for each .ts whose kind changed.
+func _check_exclude_followed() -> void:
+	var file_system := EditorInterface.get_resource_filesystem()
+	_check("a script to exclude is a script", file_system.get_file_type(EXCLUDED_WHILE_CHECKING) == "TypeScript" and FileAccess.file_exists(EXCLUDED_WHILE_CHECKING + ".uid"))
+	kept_exclude = ProjectSettings.get_setting(EXCLUDE_SETTING, PackedStringArray())
+	var kept = kept_exclude
+	var log := Log.new()
+	OS.add_logger(log)
+	ProjectSettings.set_setting(EXCLUDE_SETTING, kept_exclude + PackedStringArray([EXCLUDED_WHILE_CHECKING]))
+	await _frames(2)
+	OS.remove_logger(log)
+	_check("a script typescript/modules/exclude now names has no type, without a restart", file_system.get_file_type(EXCLUDED_WHILE_CHECKING) == "", file_system.get_file_type(EXCLUDED_WHILE_CHECKING))
+	_check("and does not load", not ResourceLoader.exists(EXCLUDED_WHILE_CHECKING))
+	var warnings := Array(log.lines).filter(func(line: String) -> bool: return ".uid file" in line)
+	_check("its .uid is reported once, never deleted", warnings.size() == 1 and (EXCLUDED_WHILE_CHECKING + ".uid") in warnings[0] and FileAccess.file_exists(EXCLUDED_WHILE_CHECKING + ".uid"), str(log.lines))
+	_restore_exclude()
+	await _frames(2)
+	_check("removed from typescript/modules/exclude, it is a script again", file_system.get_file_type(EXCLUDED_WHILE_CHECKING) == "TypeScript" and ResourceLoader.exists(EXCLUDED_WHILE_CHECKING), file_system.get_file_type(EXCLUDED_WHILE_CHECKING))
+	_check("typescript/modules/exclude is restored", ProjectSettings.get_setting(EXCLUDE_SETTING) == kept, str(ProjectSettings.get_setting(EXCLUDE_SETTING)))
 
 
 func _frames(count: int) -> void:
@@ -218,6 +265,11 @@ func _check_dialog() -> void:
 	await _set_path(dialog, FOLDER + "/types.d.ts")
 	_check("a .d.ts name disables OK", dialog.get_ok_button().disabled)
 	_check("a .d.ts name shows why", _shows(dialog, D_TS_MESSAGE))
+
+	var excluded_name := FOLDER + "/new-node.test.ts"
+	await _set_path(dialog, excluded_name)
+	_check("a name typescript/modules/exclude leaves out disables OK", dialog.get_ok_button().disabled)
+	_check("and shows why, naming the pattern", _shows(dialog, excluded_name + " " + EXCLUDED_MESSAGE))
 
 	await _set_path(dialog, CREATED[0])
 	for at in menu.item_count:

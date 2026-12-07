@@ -1,5 +1,5 @@
 import ImportedStatically from '#test/imported-statically';
-import { DirAccess, evaluate_ahead, FileAccess, ResourceLoader, Script } from 'godot';
+import { DirAccess, evaluate_ahead, FileAccess, ProjectSettings, ResourceLoader, Script } from 'godot';
 import Bunny from './bunny.ts';
 import { check, equal, inExport, onTarget, onWeb, skip, withLog, withLoggedErrors } from './check.ts';
 
@@ -50,6 +50,8 @@ export async function moduleTests(): Promise<void> {
 	});
 	await importsNameTheirTsFile();
 	javaScriptIsNoScript();
+	await excludedFilesAreNoScripts();
+	tsconfigExcludesWhatTheProjectExcludes();
 	await modulesEvaluatedAhead();
 	await modulesEvaluatedOtherwise();
 	moduleListOutOfDate();
@@ -85,6 +87,39 @@ function javaScriptIsNoScript(): void {
 	const path = 'res://src/stray/not-a-script.js';
 	const [loaded, errors] = withLoggedErrors('loading a .js file, which is not a script', () => ResourceLoader.load(path));
 	check('a .js file is not a script', !ResourceLoader.exists(path) && !(loaded instanceof Script), errors.join(' | '));
+}
+
+// test/src/excluded/: files typescript/modules/exclude leaves out, each of which throws if evaluated. evaluate_at_start
+// lists res://src/, so one evaluated ahead fails the run.
+const EXCLUDED_TEST = 'res://src/excluded/node-only.test.ts';
+const EXCLUDED_FIXTURE = 'res://src/excluded/__fixtures__/reads-a-file.ts';
+const EXCLUDED_FIXTURE_RELATIVE = './excluded/__fixtures__/reads-a-file.ts';
+
+async function excludedFilesAreNoScripts(): Promise<void> {
+	check('ResourceLoader.exists refuses a file typescript/modules/exclude leaves out', !ResourceLoader.exists(EXCLUDED_TEST) && !ResourceLoader.exists(EXCLUDED_FIXTURE));
+	const byPath = await importError(EXCLUDED_TEST);
+	const relative = await importError(EXCLUDED_FIXTURE_RELATIVE);
+	onTarget('importing an excluded file fails, naming the setting and its pattern', {
+		native: () => {
+			equal('importing an excluded file fails, naming the setting and its pattern', byPath,
+				`import('${EXCLUDED_TEST}'): ${EXCLUDED_TEST} is not a script: typescript/modules/exclude leaves it out ("**/*.test.ts")`);
+			equal('so does a relative import, naming the resolved path', relative,
+				`import('${EXCLUDED_FIXTURE_RELATIVE}'): ${EXCLUDED_FIXTURE} is not a script: typescript/modules/exclude leaves it out ("**/__fixtures__/")`);
+		},
+		// The import map has no entry for an excluded file: the browser fails to fetch it.
+		web: () => {
+			check('importing an excluded file fails on the web, naming it', byPath.includes('node-only.test.ts'), byPath);
+			check('so does a relative import', relative.includes('reads-a-file.ts'), relative);
+		},
+	});
+}
+
+// test/tsconfig.json's exclude keeps tsc from checking the excluded files, whose imports it can't resolve.
+function tsconfigExcludesWhatTheProjectExcludes(): void {
+	const name = 'typescript/modules/exclude equals tsconfig.json\'s exclude';
+	if (inExport()) return skip(name, 'an export holds no tsconfig.json');
+	const tsconfig = JSON.parse(FileAccess.get_file_as_string('res://tsconfig.json')) as { exclude?: string[] };
+	equal(name, Array.from(ProjectSettings.get_setting('typescript/modules/exclude') as string[]), tsconfig.exclude);
 }
 
 // A module under a folder typescript/modules/evaluate_at_start lists (res://src/), written after test/import.sh wrote

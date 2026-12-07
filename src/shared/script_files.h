@@ -6,15 +6,18 @@
 
 #include <godot_cpp/variant/string.hpp>
 
+#include "module_patterns.h"
 #include "module_settings.h"
 
 namespace jsb {
 
-// What a path is to the language, decided in one place: every rule about .ts and .d.ts reads this.
-enum class ScriptFileKind { TypeScript, TypeDeclaration, Other };
-ScriptFileKind script_file_kind(const godot::String& path); // .d.ts is TypeDeclaration, never TypeScript
+// module_patterns.h's script_file_kind, for a Godot path.
+ScriptFileKind script_file_kind(const godot::String& path, const ModuleSettings& settings);
 // A path the loader takes as a script and the module list holds.
 bool is_script_path(const godot::String& path, const ModuleSettings& settings);
+// Why a path can't be a script, for the new-script dialog and an import of it: a .d.ts, or a .ts the module settings
+// leave out. Empty for a script, and for a file of another kind.
+godot::String why_not_a_script(const godot::String& path, const ModuleSettings& settings);
 
 // Whether a list of folders (each ending in "/", naming everything under it) and files names `path`, as
 // typescript/modules/evaluate_at_start's entries do. src/js/modules.js's evaluate_ahead applies the same rule in
@@ -27,12 +30,14 @@ godot::String compile_error_text(const godot::String& path, int64_t line, int64_
 
 enum class ImportOutcome {
 	Script,             // `path` is the res:// .ts it names
+	ExcludedTypeScript, // `path` is a .ts the module settings leave out, and `exclusion` says how
 	NamedOtherThanByTs, // a relative or res:// path not ending in .ts: a .js, a .d.ts, or no extension
 	Unmapped,           // a bare name typescript/imports doesn't map to a path
 };
 struct ImportResolution {
 	ImportOutcome outcome = ImportOutcome::Unmapped;
-	godot::String path; // set for Script only
+	godot::String path;        // set for Script and ExcludedTypeScript
+	ModuleExclusion exclusion; // set for ExcludedTypeScript
 };
 // Every import natively, and the web export's import map: a name in typescript/imports (its value read from res://),
 // a relative specifier joined to the referrer's folder, or a res:// one.

@@ -73,9 +73,12 @@ def main(folder: Path, project: Path) -> None:
     sources = sorted("res://" + path.relative_to(project).as_posix() for path in project.rglob("*")
                      if path.suffix == ".ts" and not path.name.endswith(".d.ts") and path.is_file()
                      and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export")
-                     and "node_modules" not in path.parts)
+                     and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith("src/excluded/"))
     missing = [path for path in sources if path not in modules]
     expect("every module of the project is packed", not missing, f"missing {missing}")
+    # test/src/excluded/ holds only files typescript/modules/exclude leaves out.
+    excluded = [path for path in modules if path.startswith("res://src/excluded/")]
+    expect("no .ts typescript/modules/exclude leaves out is packed", not excluded, f"{excluded}")
     expect("every packed module is a .ts, and no .js is", all(key.endswith(".ts") for key in modules), f"{modules}")
     bare = project_imports(project)
     expect("the project has a typescript/imports bare name to check", bool(bare))

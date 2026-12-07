@@ -1,6 +1,6 @@
 """The export of the test project's scripts: a pack-only Android export (no SDK, no template) holds each .ts under its
-own path, and no .ts.remap, .js, .d.ts, tsconfig.json or amaro; its declarations file is marked stripped_at_export, and
-each .ts in it equals the pinned amaro package's own strip-only output of the source, run by Node
+own path, and no .ts.remap, .js, .d.ts, tsconfig.json, amaro or .ts typescript/modules/exclude leaves out; its
+declarations file is marked stripped_at_export and lists no excluded .ts, and each .ts in it equals the pinned amaro package's own strip-only output of the source, run by Node
 (compare-with-node.mjs). The pack then runs the threads probe's exported case on this computer with this Godot and
 the built addon, whose type stripper is present: the mark keeps it from stripping the scripts again, and the shipped
 declarations file answers a background load and lists the modules evaluate_at_start evaluates, with the project's .ts
@@ -28,6 +28,8 @@ OUTPUT = EXTENSION / "build" / "intermediate" / "test-exports" / "pack"
 # This computer's CMake build, which extracts amaro's package: its preset is named for the platform.
 HOST_BUILD = EXTENSION / "build" / "intermediate" / "cmake" / {"Darwin": "macos", "Linux": "linux"}.get(platform.system(), "")
 SOURCES = PROJECT / "src"
+# Only files typescript/modules/exclude leaves out.
+EXCLUDED = SOURCES / "excluded"
 REFUSED = SOURCES / "export-check-refused.ts"
 REFUSED_LINES = ["// Written by test/export/check.py, which deletes it.", "export const before = 1;", "enum Refused { A }", ""]
 REFUSED_POSITION = "res://src/export-check-refused.ts:3:1: "
@@ -61,7 +63,8 @@ def remove_written() -> None:
 
 
 def check_contents(pack: Path) -> None:
-    sources = sorted(p.relative_to(PROJECT).as_posix() for p in SOURCES.rglob("*.ts") if not p.name.endswith(".d.ts"))
+    sources = sorted(p.relative_to(PROJECT).as_posix() for p in SOURCES.rglob("*.ts") if not p.name.endswith(".d.ts") and EXCLUDED not in p.parents)
+    excluded = EXCLUDED.relative_to(PROJECT).as_posix() + "/"
     with zipfile.ZipFile(pack) as archive:
         names = set(archive.namelist())
         missing = [source for source in sources if source not in names]
@@ -71,8 +74,12 @@ def check_contents(pack: Path) -> None:
         expect("no .d.ts", not [n for n in names if n.endswith(".d.ts")])
         expect("no tsconfig.json", not [n for n in names if n.rsplit("/", 1)[-1] == "tsconfig.json"])
         expect("no amaro", not [n for n in names if "amaro" in n.split("/")[:-1]])
+        expect(f"no .ts typescript/modules/exclude leaves out ({excluded})", not [n for n in names if n.startswith(excluded)], "\n".join(n for n in names if n.startswith(excluded)))
         expect("the declarations file", DECLARATIONS in names)
-        expect("the declarations file is marked stripped_at_export", json.loads(archive.read(DECLARATIONS)).get("stripped_at_export") is True)
+        declarations = json.loads(archive.read(DECLARATIONS))
+        expect("the declarations file is marked stripped_at_export", declarations.get("stripped_at_export") is True)
+        listed = [path for path in [*declarations["modules"], *declarations["scripts"], *declarations["failed"]] if path.startswith("res://" + excluded)]
+        expect("the declarations file lists no excluded .ts", not listed, "\n".join(listed))
         extracted = Path(tempfile.mkdtemp(prefix="export-check-"))
         try:
             for name in names:

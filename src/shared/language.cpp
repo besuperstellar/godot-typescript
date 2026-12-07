@@ -991,7 +991,7 @@ Ref<Script> TypeScriptLanguage::_make_template(const String& p_template, const S
 	String base = base_class_name;
 	String unquoted = base.trim_prefix("\"").trim_suffix("\"");
 	String base_import;
-	if (unquoted.begins_with("res://") && jsb::script_file_kind(unquoted) == jsb::ScriptFileKind::TypeScript) {
+	if (unquoted.begins_with("res://") && jsb::is_script_path(unquoted, *jsb::current_module_settings())) {
 		base = class_name_of_file(unquoted.get_file().get_basename());
 		base_import = String("import ") + base + " from '" + unquoted + "';";
 	} else {
@@ -1038,7 +1038,7 @@ Dictionary TypeScriptLanguage::_validate(const String&, const String&, bool, boo
 }
 
 String TypeScriptLanguage::_validate_path(const String& path) const {
-	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeDeclaration ? String("A .d.ts file declares types; a script needs another name.") : String();
+	return jsb::why_not_a_script(path, *jsb::current_module_settings());
 }
 bool TypeScriptLanguage::_has_named_classes() const { return false; }
 bool TypeScriptLanguage::_supports_builtin_mode() const { return false; }

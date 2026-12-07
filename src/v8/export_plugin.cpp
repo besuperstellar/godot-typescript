@@ -14,7 +14,9 @@
 
 #include "declarations.h"
 #include "declarations_writer.h"
+#include "file_system_pass.h"
 #include "runtime.h"
+#include "ts_files.h"
 
 namespace godot {
 
@@ -46,9 +48,9 @@ void remove_recursively(const String& path) {
 
 }
 
-TsExportAction ts_export_action(const String& path) {
-	jsb::ScriptFileKind kind = jsb::script_file_kind(path);
-	if (kind == jsb::ScriptFileKind::TypeDeclaration || path.get_file() == "tsconfig.json") return TsExportAction::Skip;
+TsExportAction ts_export_action(const String& path, const jsb::ModuleSettings& settings) {
+	jsb::ScriptFileKind kind = jsb::script_file_kind(path, settings);
+	if (kind == jsb::ScriptFileKind::TypeDeclaration || kind == jsb::ScriptFileKind::ExcludedTypeScript || path.get_file() == "tsconfig.json") return TsExportAction::Skip;
 	if (kind == jsb::ScriptFileKind::TypeScript) return TsExportAction::Strip;
 	return TsExportAction::Keep;
 }
@@ -116,7 +118,7 @@ void TypeScriptExportPlugin::fail(const String& failure) {
 
 void TypeScriptExportPlugin::_export_file(const String& path, const String&, const PackedStringArray&) {
 	if (web && path.get_file() == "typescript.gdextension") gather_extension(path);
-	TsExportAction action = ts_export_action(path);
+	TsExportAction action = ts_export_action(path, web_gathered.module_settings);
 	if (action == TsExportAction::Keep) return;
 	skip(); // a .ts, a .d.ts or a tsconfig.json: no TypeScript source reaches an export
 	if (action == TsExportAction::Skip) return;
@@ -184,6 +186,7 @@ void TypeScriptEditorPlugin::_enter_tree() {
 	export_plugin.instantiate();
 	add_export_plugin(export_plugin);
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
+	run_file_system_pass_after_scan();
 	if (!OS::get_singleton()->get_cmdline_user_args().has("--write-declarations")) return;
 	// The plugin enters while the first scan runs, and imports finish within it: its end is the first sources_changed.
 	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
@@ -193,10 +196,38 @@ void TypeScriptEditorPlugin::_enter_tree() {
 }
 
 // settings_changed also comes once at every start, with every setting marked changed: reading them again then is
-// harmless.
+// harmless, and include and exclude are compared, not taken as changed.
 void TypeScriptEditorPlugin::follow_module_settings() {
-	ProjectSettings* settings = ProjectSettings::get_singleton();
-	if (settings->check_changed_settings_in_group("typescript/imports") || settings->check_changed_settings_in_group("typescript/modules")) jsb::reload_module_settings();
+	ProjectSettings* project = ProjectSettings::get_singleton();
+	if (!project->check_changed_settings_in_group("typescript/imports") && !project->check_changed_settings_in_group("typescript/modules")) return;
+	std::shared_ptr<const jsb::ModuleSettings> before = jsb::current_module_settings();
+	jsb::reload_module_settings();
+	std::shared_ptr<const jsb::ModuleSettings> after = jsb::current_module_settings();
+	if (before->include != after->include || before->exclude != after->exclude) run_file_system_pass_after_scan();
+}
+
+// Until a scan ends, Godot's file system holds the tree from before it: an empty one during the first scan.
+void TypeScriptEditorPlugin::run_file_system_pass_after_scan() {
+	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
+	if (!file_system->is_scanning()) {
+		run_file_system_pass();
+		return;
+	}
+	if (file_system_pass_waits_for_scan) return;
+	file_system_pass_waits_for_scan = true;
+	file_system->connect("sources_changed", callable_mp(this, &TypeScriptEditorPlugin::run_file_system_pass).unbind(1), Object::CONNECT_ONE_SHOT | Object::CONNECT_DEFERRED);
+}
+
+void TypeScriptEditorPlugin::run_file_system_pass() {
+	file_system_pass_waits_for_scan = false;
+	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
+	FileSystemPass pass = plan_file_system_pass(ts_files_in_file_system(), *jsb::current_module_settings(), true);
+	for (const std::string& path : pass.to_update) file_system->update_file(jsb::string_from_utf8(path));
+	// The module list gains and loses the files whose kind changed, and the editor's writer writes it.
+	if (!pass.to_update.empty()) set_project_modules(project_scripts());
+	if (pass.leftover_uid_files.empty() || warned_of_leftover_uid_files) return;
+	warned_of_leftover_uid_files = true;
+	UtilityFunctions::push_warning(jsb::string_from_utf8(leftover_uid_warning(pass.leftover_uid_files)));
 }
 
 void TypeScriptEditorPlugin::write_declarations_and_quit() {

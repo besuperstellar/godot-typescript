@@ -112,6 +112,13 @@ set_target_properties(typescript PROPERTIES
   OUTPUT_NAME "typescript.${TARGET_PLATFORM}.${TARGET_ARCH}"
   PREFIX "lib")
 
+# The host tests (test/native/): the std-only decisions, built without Godot or V8, so only where they can run.
+# `make test` runs them and compares the matcher with TypeScript.
+if(NOT CMAKE_CROSSCOMPILING)
+  add_executable(typescript-native-tests test/native/native_tests.cpp src/shared/module_patterns.cpp src/v8/file_system_pass.cpp)
+  target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
+endif()
+
 # The addon, declared one file at a time so nothing else left in these folders is installed. Each rule's component
 # says whose file it is: the platform's (TARGET_PLATFORM), or common, every platform's, from a native build. The
 # Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
