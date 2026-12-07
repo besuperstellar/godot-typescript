@@ -263,7 +263,7 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	if (!kind) return;
 	// The declarations, completed as the headless writer completes them, ship in every export: a main build's as the
 	// declarations file, a pack's as its header and its modules' entries. Files added in _export_end come too late, and
-	// .godot/ is not exported otherwise. The stripped_at_export mark says every .ts in the pack holds the JavaScript
+	// .godot/ is not exported otherwise. The stripped_at_export mark says every .ts in the pck holds the JavaScript
 	// this export strips it to.
 	DeclarationsCompletion completion = complete_declarations();
 	for (const String& failure : completion.failures) {

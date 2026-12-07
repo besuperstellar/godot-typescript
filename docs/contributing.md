@@ -106,7 +106,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 
 ### The host tests
 
-The module rules that need neither Godot nor V8 are plain C++, so they're tested on their own, against the tools they copy. They're the patterns of `typescript/modules/include` and `exclude`, the import scanner, the file-system pass, the export's import closure and the rewrites of a move.
+The module rules that need neither Godot nor V8 are plain C++, so they're tested on their own, against the tools they copy. They're the patterns of `typescript/modules/include` and `exclude`, the import scanner, the file-system pass, the export's import closure and the rewrites of a move. They're also the decisions about packs: the export's kind, the main modules a pack relies on, whether a mounted pack fits, and a web pack's files and imports.
 
 - **`typescript-native-tests`** is built from `test/native/native_tests.cpp` beside this computer's library, in `build/intermediate/cmake/macos/` or `linux/`. It isn't built when cross-compiling. Run with no arguments, it runs its own cases and ends with `[native-test] end passed=… failed=0`.
 - **`test/native/compare_patterns.mjs`** compares the patterns with TypeScript's reading of `tsconfig.json`'s `exclude`, each as an include and as an exclude, over a package-shaped tree of files.

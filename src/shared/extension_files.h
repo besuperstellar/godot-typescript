@@ -28,7 +28,7 @@ std::optional<Staleness> declarations_staleness(const ExtensionFileStamp& found,
 std::string staleness_text(Staleness staleness);
 
 // res://.godot/typescript/fingerprints/<path under res://>: the fingerprint of an exported module, beside it in the
-// export's pack.
+// export's pck.
 std::string fingerprint_path(const std::string& module);
 // res://.godot/typescript/packs/<pack>.json: a pack's header, the declarations file's stamp with no module.
 std::string pack_header_path(const std::string& pack);

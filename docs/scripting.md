@@ -518,6 +518,36 @@ export default class Main extends script(Node, {}) {
 
 A native run evaluates a module on demand instead, and warns once.
 
+### Add a pack's modules
+
+A pack's scripts run once your game has added its modules ([game-setup.md](game-setup.md#export-a-pack) says how to export one). Mount the pack, then call `add_pack_modules` with the pack's name, the `.pck`'s name without its extension:
+
+```ts
+import { add_pack_modules, Node, ProjectSettings, script } from "godot";
+
+export default class LevelLoader extends script(Node, {}) {
+  async open_level_2(): Promise<void> {
+    // the game downloaded level-2.pck into user:// first
+    if (!ProjectSettings.load_resource_pack("user://level-2.pck"))
+      throw new Error("level-2.pck didn't mount");
+    const { failed } = await add_pack_modules("level-2", {
+      // where the pack's web export put level-2.scripts/, relative to the page; unused natively
+      scripts_url: "packs/level-2.scripts/",
+    });
+    for (const [path, message] of Object.entries(failed))
+      console.error(`${path}: ${message}`);
+    this.get_tree().change_scene_to_file("res://levels/level-2/level.tscn");
+  }
+}
+```
+
+`add_pack_modules` makes the pack's scripts loadable, then evaluates its modules as `evaluate_ahead` does, and resolves with the same `{ evaluated, failed }`. After it, the pack's scenes load, in the background too, and a later `evaluate_ahead` covers the pack's modules.
+
+- **A pack module that imports a game module gets the game's instance,** with its state.
+- **It rejects, adding nothing,** when the pack was exported against other game modules than the running game's, naming each one ([game-setup.md](game-setup.md#when-the-game-refuses-a-pack)). It also rejects when no pack of that name is mounted, naming the packs that are.
+- **On the web it needs `scripts_url`,** the URL of the `<pack>.scripts/` folder the pack's web export wrote. It may be absolute or relative to the page. Without it, the call rejects before it adds anything.
+- **On the web, `import()` of a pack module by a `res://` path fails,** since the main build's import map doesn't name it. A pack module's static imports, and its `import()` of a relative path, work on every platform.
+
 ### Keep the module list up to date
 
 The module list comes from `res://.godot/typescript/declarations.json`. The editor, every export and `godot --headless --editor --path . -- --write-declarations` write it.

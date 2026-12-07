@@ -203,7 +203,7 @@ An export ships your editor plugins' modules, as Godot ships a GDScript plugin's
 
 ### Export selected scenes and packs
 
-An export holds each script Godot gives it, and every module that script imports statically, through any number of imports. So an export of selected scenes, or a resource pack, holds the modules its scenes' scripts need.
+An export holds each script Godot gives it, and every module that script imports statically, through any number of imports. So an export of selected scenes holds the modules its scenes' scripts need.
 
 Here, a preset exports only `res://levels/forest.tscn`, which attaches this script:
 
@@ -223,14 +223,103 @@ export default class Forest extends script(Node2D, {}) {
 
 The export holds `forest.ts`, `trees.ts` and every module `trees.ts` imports. It leaves out `weather.ts`, which only `import()` loads.
 
-- **A pack grows** by every module its scripts import, the main game's included.
-- **The preset's `exclude_filter` still wins.** A module it names is left out, such as the main game's modules in a pack. An import of it then needs the module from elsewhere, or fails when the game runs.
+- **The preset's `exclude_filter` still wins.** A module it names is left out. An import of it then fails when the game runs.
 - **`import()` and `evaluate_ahead` aren't followed.** Export every resource for a module only they load.
 - **An import of a missing file** is left out with a warning, and the export stores nothing at its path:
 
   ```text
   TypeScript: res://game/missing.ts doesn't exist, and res://game/level.ts imports it: the export leaves it out
   ```
+
+A resource pack works differently, since it runs inside a game that's already built ([Export a pack](#export-a-pack)).
+
+### Export a pack
+
+A pack lets you ship part of your game later, such as a level the game downloads and mounts with `ProjectSettings.load_resource_pack`. Its scripts can import the game's own modules, and they get the game's instances of them, with the same state and the same classes.
+
+We call the export a game ships whole its **main build**. A pack is made for one main build, and holds only the modules that build lacks.
+
+To export one:
+
+1. Leave the pack's folders out of the main build, with the main preset's `exclude_filter`, such as `addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, levels/level-2/*`. A module the main build has is never in a pack.
+2. Export the main preset. Its export records which modules it holds ([Keep each release's fingerprints file](#keep-each-releases-fingerprints-file)).
+3. Add a pack preset for the same platform, with the main preset's options. It exports the pack's scenes, and names the main preset in `typescript/pack/main_preset`.
+4. Export it as a `.pck` or a `.zip` (Export PCK/ZIP… in the editor, or `--export-pack`). The file's name without its extension is the pack's name, which the game passes to `add_pack_modules` ([scripting.md](scripting.md#add-a-packs-modules)).
+
+Here's a pack preset for the macOS preset in [Set up the presets](#set-up-the-presets):
+
+```ini
+[preset.2]
+
+name="Level 2"
+platform="macOS"
+export_filter="resources"
+export_files=PackedStringArray("res://levels/level-2/level.tscn")
+include_filter=""
+exclude_filter=""
+
+[preset.2.options]
+
+; the macOS preset's options, as above, then
+; the main build's preset, which must have been exported first
+typescript/pack/main_preset="macOS"
+```
+
+Export it with the check, as every export ([Check every export](#check-every-export)):
+
+```sh
+python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-pack "Level 2" build/packs/level-2.pck
+```
+
+- **A pack holds** its scenes' scripts, and every module they import that the main build lacks. A pack module may import a main module by a relative path, a `res://` path or a `typescript/imports` name.
+- **It records each main module it imports,** through any number of imports, with that module's fingerprint. A **fingerprint** is a hash of a module's code that ignores comments, whitespace and types.
+- **A pack's name is fixed when it's exported.** A `.pck` renamed afterwards still needs its old name in `add_pack_modules`, whose error lists the mounted packs' names.
+
+#### Keep each release's fingerprints file
+
+Every successful export of a main build writes its **fingerprints file**, which lists its modules and their fingerprints. It writes two copies:
+
+- `res://.godot/typescript/main-builds/<preset>.json`, in the project, which `typescript/pack/main_preset` reads
+- `<export base name>.typescript-fingerprints.json`, beside the export, such as `build/web/index.typescript-fingerprints.json`. The game doesn't need it.
+
+Keep the copy beside the export with each release. To make a pack for a released game from a later checkout, point the pack preset at that release's file with `typescript/pack/main_fingerprints`, in place of `typescript/pack/main_preset`:
+
+```ini
+[preset.2.options]
+
+; set this one or typescript/pack/main_preset, never both
+typescript/pack/main_fingerprints="/home/me/my-game-releases/v3/my-game.typescript-fingerprints.json"
+```
+
+The pack then fits that release as long as the main modules it imports haven't changed since. Edits to comments, whitespace and types don't count as changes. Any other edit does, even `'a'` to `"a"`. That may make you export a pack again when it didn't need it, but a pack never fits a main module whose code differs. A newer godot-typescript may refuse packs exported with an older one. After you upgrade, export your packs again against the new main build.
+
+#### Why a pack export fails
+
+A pack export fails rather than make a pack that can't run. It prints `TypeScript: the export failed`, then one line for each problem, and removes what it wrote, as a failed strip does.
+
+| The export says | What to do |
+| --- | --- |
+| `no fingerprints file at res://.godot/typescript/main-builds/macOS.json: export the preset macOS first` | export the main preset, then the pack |
+| `… was written by another build of the extension: export the main build again`, or `… for other typescript/imports or another prelude` | export with the release of godot-typescript and the settings the main build was exported with, or export the main build again |
+| `res://src/shared.ts, which res://levels/level-2/level.ts imports, has changed since the main build: …` | export the main build again, or export the pack from the main build's sources |
+| `res://levels/missing.ts doesn't exist, and … imports it: the pack can't carry it, and the main build doesn't have it` | fix the import |
+| `… imports res://levels/level-2/data.ts, which the pack's preset excludes and the main build doesn't have: …` | take it out of the pack preset's `exclude_filter`, or export the main build with it |
+| `typescript/pack/main_preset and typescript/pack/main_fingerprints are both set: …` | clear one |
+| `a pack preset exports a .pck or a .zip (Export PCK/ZIP..., or --export-pack), not …` | export it as a `.pck` or a `.zip` |
+
+#### When the game refuses a pack
+
+`add_pack_modules` compares each fingerprint the pack recorded with the running game's own. On any difference it rejects, adds none of the pack's modules, and names each module that differs:
+
+```text
+the pack level-2 was built against another res://src/shared.ts than this game has: export the pack again against this build
+```
+
+It means the game and the pack came from different sources, such as a pack exported against another release. Export the pack again against the fingerprints file of the build the game runs, and it fits. A pack exported by another build of godot-typescript is refused too, with the same fix.
+
+#### Why not `--export-patch`
+
+Godot's patch export carries its own copy of a main module after any edit to it, even to a comment, and on the web it can't tell modules apart at all. Use a pack preset instead.
 
 ## Export for the web
 
@@ -248,6 +337,7 @@ A successful export holds these, beside `index.html`:
 | `scripts/` | every module, stripped, at its `res://` path, so `res://scripts/ball.ts` is `scripts/scripts/ball.ts`. A `.gdignore` keeps Godot from taking them for the project's scripts. |
 | `typescript/loader.js`, `typescript/page.js`, `typescript/godot.js` | the code that loads the modules and the `godot` module before the engine starts |
 | `typescript/csp-hashes.txt` | the hashes of the page's inline scripts and style, for a Content Security Policy |
+| `index.typescript-fingerprints.json` | the main build's fingerprints file, to keep with the release ([Keep each release's fingerprints file](#keep-each-releases-fingerprints-file)). The page doesn't load it. |
 
 ### Serve it
 
@@ -266,6 +356,17 @@ A successful export holds these, beside `index.html`:
   Content-Type: text/javascript                      (for every .ts and .js file)
   Content-Security-Policy: script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' 'sha256-…'; style-src 'self' 'sha256-…'
   ```
+
+### Export a pack for the web
+
+A web export of a pack preset writes the `.pck` and, beside it, a `<pack>.scripts/` folder holding the pack's modules. Its preset's platform is Web, and its `typescript/pack/main_preset` names the Web preset ([Export a pack](#export-a-pack)). A browser can't run a module from inside a `.pck`, so the game imports them from that folder. The export leaves `index.html` alone, and the pack needs no `typescript.gdextension`.
+
+```sh
+python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-pack "Level 2 web" build/web/level-2.pck
+```
+
+- **Serve `<pack>.scripts/` with the `.pck`, from the page's origin.** The policy above allows its modules through `'self'`, so they need no new hash. Serve its `.ts` files as `text/javascript`, as the main build's.
+- **Pass the folder's URL to `add_pack_modules`** as `scripts_url` ([scripting.md](scripting.md#add-a-packs-modules)).
 
 ### Before you ship it
 
