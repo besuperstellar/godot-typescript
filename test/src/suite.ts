@@ -112,6 +112,7 @@ import { constructions as unconstructedConstructions } from './unconstructed.ts'
 import { seamTests } from './seam-tests.ts';
 import { announceExpectedError, check, inExport, onTarget, onWeb, equal, near, NO_FORCED_COLLECTION, skip, summary, throws, withLog, withLoggedErrors } from './check.ts';
 import { moduleTests } from './module-tests.ts';
+import { checkPackOnWeb } from './packs/mount-probe.ts';
 import { typeStrippingTests } from './type-stripping-tests.ts';
 import { unicodeTests } from './unicode-tests.ts';
 import { sameValue, valueTypeMethodTests } from './value-type-tests.ts';
@@ -330,6 +331,9 @@ export default class Suite extends Node {
 			await typeStrippingTests();
 			unicodeTests();
 			await seamTests(tree);
+			// Last, since the pack stays mounted. Natively the export check's exported run mounts a pack
+			// (test/export/check.py, check_mounted_pack).
+			if (onWeb()) await checkPackOnWeb(tree, this);
 		} catch (error) {
 			check('the suite ran without an uncaught exception', false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));
 		}

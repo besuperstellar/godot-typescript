@@ -32,6 +32,7 @@
 		const chosen = modules.filter((path) => prefixes.some((prefix) => (prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix)));
 		return G.$evaluate_modules(chosen, (path) => path);
 	};
-	// Natively a pack's module is imported by its res:// path, so the options' scripts_url, the web's, goes unused.
+	// Natively a pack's module is imported by its res:// path, so the options' scripts_url goes unused. The page replaces
+	// this with its own, which imports them from scripts_url (src/page/js/page.js).
 	G.add_pack_modules = async (pack) => G.$evaluate_modules(G.$add_pack_modules(pack), (path) => path);
 }

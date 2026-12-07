@@ -15,7 +15,7 @@ const HELD_CALLABLE = 125; // a Godot Callable the page holds as a function: [12
 const TYPED_ARRAYS = [[Uint8Array, PACKED_BYTE], [Int32Array, PACKED_INT32], [BigInt64Array, PACKED_INT64], [Float32Array, PACKED_FLOAT32], [Float64Array, PACKED_FLOAT64]];
 const TYPED_ARRAY_OF = { [PACKED_BYTE]: Uint8Array, [PACKED_INT32]: Int32Array, [PACKED_INT64]: BigInt64Array, [PACKED_FLOAT32]: Float32Array, [PACKED_FLOAT64]: Float64Array };
 // The side module's exports, in the order of src/page/exports.cpp's table.
-const EXPORTS = ['intern', 'construct', 'methodBind', 'callBind', 'callUtility', 'valueMethod', 'valueStatic', 'defaultResource', 'singleton', 'rewrap', 'freeObject', 'loadScript', 'callHeld', 'growValues', 'growBytes', 'setUpReachable'];
+const EXPORTS = ['intern', 'construct', 'methodBind', 'callBind', 'callUtility', 'valueMethod', 'valueStatic', 'defaultResource', 'singleton', 'rewrap', 'freeObject', 'loadScript', 'callHeld', 'growValues', 'growBytes', 'setUpReachable', 'addPackModules'];
 const THROWN = ['', 'the Godot object behind this value has been freed', 'an argument is a Godot object of the wrong class', 'an argument must be a Godot object or null'];
 // How many times evaluate_ahead imports a module that failed, a frame apart (see G.$import_module).
 const IMPORT_ATTEMPTS = 5;
@@ -750,6 +750,14 @@ export function pageNatives(tables) {
 		return decodeResult();
 	};
 	G.$module_manifest = () => ({ modules: manifest.modules, expected_to_fail: manifest.expected_to_fail });
+	// Merges the mounted pack as natively (src/v8/runtime.cpp add_pack_modules), and adds its modules to the manifest,
+	// which natively the merge does, so a later evaluate_ahead covers them.
+	G.$add_pack_modules = (pack) => {
+		X.addPackModules(argumentText(pack));
+		const modules = decodeResult();
+		manifest = { ...manifest, modules: [...new Set([...manifest.modules, ...modules])].sort() };
+		return modules;
+	};
 	G.$editable = EDITABLE;
 
 	natives = {
@@ -796,10 +804,25 @@ export function pageNatives(tables) {
 					}
 				}
 			};
+			// A mounted pack's modules are files under scripts_url, the <pack>.scripts/ folder its web export wrote, which
+			// the main build's import map doesn't name. Each is imported by its URL there, whichever call asks, since the
+			// pack's relative imports of it resolve to that URL too, and a module imported by two URLs evaluates twice.
+			const packModuleUrls = new Map(); // res:// path -> URL
 			G.$evaluate_modules = async (paths, specifier_of) => {
-				const result = await evaluateModules(paths, specifier_of);
+				const result = await evaluateModules(paths, (path) => packModuleUrls.get(path) ?? specifier_of(path));
 				for (const path of Object.keys(result.failed)) if (!registry.has(path)) registry.set(path, { error: new Error(result.failed[path]) });
 				return result;
+			};
+			G.add_pack_modules = async (pack, options) => {
+				const scriptsUrl = options?.scripts_url;
+				if (typeof scriptsUrl !== 'string' || scriptsUrl === '') {
+					throw new Error(`add_pack_modules(${pack}): on the web it needs { scripts_url }, the URL of the ${pack}.scripts/ folder the pack's web export wrote`);
+				}
+				// Relative to the page, not to this file.
+				const folder = new URL(scriptsUrl.endsWith('/') ? scriptsUrl : `${scriptsUrl}/`, document.baseURI);
+				const modules = G.$add_pack_modules(pack);
+				for (const path of modules) packModuleUrls.set(path, new URL(path.slice('res://'.length), folder).href);
+				return G.$evaluate_modules(modules, (path) => path);
 			};
 			valueTypes = new Map();
 			for (const [type, name] of tables.structs) valueTypes.set(G[name].prototype, type);

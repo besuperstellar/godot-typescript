@@ -12,6 +12,7 @@
 #include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/callable.hpp>
 
+#include "declarations.h"
 #include "language.h"
 #include "page.h"
 #include "page_classes.h"
@@ -221,6 +222,15 @@ int32_t construct_work(int32_t class_index, int32_t script_class) {
 	return binding->handle;
 }
 
+// The mounted pack's modules (merge_pack_declarations, src/shared/declarations.h), or why it doesn't fit, thrown.
+void add_pack_modules_work(int32_t length) {
+	String error;
+	godot::PackedStringArray modules = godot::merge_pack_declarations(text_at(0, length), error);
+	if (!error.is_empty()) return fail(error);
+	Writer writer;
+	writer.write(modules);
+}
+
 // ---- The exports.
 
 int32_t export_intern(int32_t length) {
@@ -336,6 +346,11 @@ void export_set_up_reachable(int32_t handle) {
 	godot::set_up_placeholders_reachable_from(godot::internal::get_object_instance_binding(slot->owner));
 }
 
+void export_add_pack_modules(int32_t length) {
+	add_pack_modules_work(length);
+	throw_pending();
+}
+
 void export_grow_values(int32_t doubles) {
 	grow_values(doubles);
 }
@@ -379,6 +394,7 @@ std::vector<int32_t> exported_functions() {
 		static_cast<int32_t>(reinterpret_cast<intptr_t>(&export_grow_values)),
 		static_cast<int32_t>(reinterpret_cast<intptr_t>(&export_grow_bytes)),
 		static_cast<int32_t>(reinterpret_cast<intptr_t>(&export_set_up_reachable)),
+		static_cast<int32_t>(reinterpret_cast<intptr_t>(&export_add_pack_modules)),
 	};
 }
 
