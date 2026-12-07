@@ -101,7 +101,7 @@ void set_project_modules(const PackedStringArray& modules);
 // The file's `modules`, sorted, also from a file whose entries are stale; empty, with `problem` saying why, when
 // there is no file or it can't be read.
 PackedStringArray module_manifest(String& problem);
-// typescript/modules/expected_to_fail, read once: modules that fail on purpose.
+// Whether typescript/modules/expected_to_fail lists the module: it fails on purpose.
 bool is_expected_to_fail(const String& path);
 // The table as the file's text: compact JSON, object keys sorted, with this build's `layer` and `settings`, merged
 // over the file as it is on disk. An export's copy passes true, and is written before it strips any script.

@@ -5,13 +5,8 @@
 
 namespace godot {
 
-// Every path Godot's file system lists whose script_file_kind is TypeScript (never a .d.ts). Godot's scan skips
-// folders starting with '.', .godot, and folders holding a .gdignore or a nested project.godot, so every writer and
-// the export see the same list.
-bool is_project_module(const String& path);
-
 struct DeclarationsCompletion {
-	PackedStringArray modules;  // every project module, sorted: the file's `modules`
+	PackedStringArray modules;  // every script path in Godot's file system (ts_files_in_file_system), sorted: the file's `modules`
 	PackedStringArray failures; // "<res:// path>: <message>", each module not listed in expected_to_fail that threw
 };
 

@@ -128,11 +128,10 @@ String web_import_map(const WebExportGathered& gathered) {
 	imports["godot"] = "./typescript/godot.js";
 	PackedStringArray paths = sorted_module_paths(gathered);
 	for (const String& path : paths) imports[path] = script_url(path);
-	Array names = gathered.project_imports.keys();
-	names.sort();
-	for (const Variant& name : names) {
-		String resolved = jsb::resolve_import(name, "res://", gathered.project_imports).path;
-		if (!resolved.is_empty() && has_module(gathered, resolved)) imports[name] = script_url(resolved);
+	for (const std::pair<const std::string, std::string>& mapped : gathered.module_settings.imports) {
+		String name = jsb::string_from_utf8(mapped.first);
+		jsb::ImportResolution resolution = jsb::resolve_import(name, "res://", gathered.module_settings);
+		if (resolution.outcome == jsb::ImportOutcome::Script && has_module(gathered, resolution.path)) imports[name] = script_url(resolution.path);
 	}
 	Dictionary map;
 	map["imports"] = imports;
@@ -144,12 +143,7 @@ PackedStringArray web_start_manifest(const WebExportGathered& gathered) {
 	if (!gathered.prelude.is_empty() && has_module(gathered, gathered.prelude)) start.push_back(gathered.prelude);
 	for (const String& path : sorted_module_paths(gathered)) {
 		if (path == gathered.prelude) continue;
-		for (const String& prefix : gathered.evaluate_at_start) {
-			if (prefix.ends_with("/") ? path.begins_with(prefix) : path == prefix) {
-				start.push_back(path);
-				break;
-			}
-		}
+		if (jsb::folders_and_files_name(gathered.module_settings.evaluate_at_start, jsb::utf8_std_string(path))) start.push_back(path);
 	}
 	return start;
 }
@@ -206,7 +200,9 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 	plan.files.emplace_back("scripts/.gdignore", PackedByteArray());
 	Dictionary manifest;
 	manifest["modules"] = array_of(sorted_module_paths(gathered));
-	manifest["expected_to_fail"] = array_of(gathered.expected_to_fail);
+	Array expected_to_fail;
+	for (const std::string& path : gathered.module_settings.expected_to_fail) expected_to_fail.push_back(jsb::string_from_utf8(path));
+	manifest["expected_to_fail"] = expected_to_fail;
 	manifest["start"] = array_of(web_start_manifest(gathered));
 	String loader = String(LOADER).replace("MANIFEST", JSON::stringify(manifest, "", false));
 	plan.files.emplace_back("typescript/loader.js", loader.to_utf8_buffer());

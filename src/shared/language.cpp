@@ -1095,10 +1095,6 @@ PackedStringArray script_extensions() {
 	return extensions;
 }
 
-bool is_script_file(const String& path) {
-	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeScript;
-}
-
 }
 
 PackedStringArray TypeScriptLanguage::_get_recognized_extensions() const { return script_extensions(); }
@@ -1123,7 +1119,7 @@ PackedStringArray TypeScriptLoader::_get_recognized_extensions() const { return 
 
 // Godot's own rule reads the extension, and a .d.ts's is ts. The type hint is kept as the base class keeps it.
 bool TypeScriptLoader::_recognize_path(const String& path, const StringName& type) const {
-	return is_script_file(path) && (type == StringName() || _handles_type(type));
+	return jsb::is_script_path(path, *jsb::current_module_settings()) && (type == StringName() || _handles_type(type));
 }
 
 bool TypeScriptLoader::_handles_type(const StringName& type) const {
@@ -1131,7 +1127,7 @@ bool TypeScriptLoader::_handles_type(const StringName& type) const {
 }
 
 String TypeScriptLoader::_get_resource_type(const String& path) const {
-	return is_script_file(path) ? String("TypeScript") : String();
+	return jsb::is_script_path(path, *jsb::current_module_settings()) ? String("TypeScript") : String();
 }
 
 Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t) const {

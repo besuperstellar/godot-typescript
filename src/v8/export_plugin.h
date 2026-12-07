@@ -52,12 +52,13 @@ class TypeScriptEditorPlugin : public EditorPlugin {
 	bool declarations_write_failed = false; // read by _exit_tree, as failed_on_command_line() is
 
 	void write_declarations_and_quit();
+	void follow_module_settings(); // settings_changed: reads the module settings again when one of them changed
 
 protected:
 	static void _bind_methods() {}
 
 public:
-	void _enter_tree() override; // add_export_plugin
+	void _enter_tree() override; // add_export_plugin, and follow_module_settings on settings_changed
 	void _exit_tree() override;  // remove_export_plugin; get_tree()->quit(1) when an export or the writer failed
 };
 

@@ -392,10 +392,7 @@ void Runtime::report_unhandled_rejections() {
 }
 
 void Runtime::run_prelude() {
-	godot::ProjectSettings* settings = godot::ProjectSettings::get_singleton();
-	Variant configured_imports = settings->get_setting("typescript/imports", godot::Dictionary());
-	if (configured_imports.get_type() == Variant::DICTIONARY) imports = configured_imports;
-	String prelude = settings->get_setting("typescript/prelude", String());
+	String prelude = godot::ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
 	if (prelude.is_empty()) return;
 	v8::HandleScope scope(isolate);
 	String path = prelude_path();
@@ -552,7 +549,8 @@ Runtime::Runtime() {
 // when JavaScript is first used, which can be a start-up module's own compile. Each module evaluates during its
 // import() call; only the promise settles at the frame's checkpoint.
 void Runtime::evaluate_at_start() {
-	godot::PackedStringArray prefixes = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/evaluate_at_start", godot::PackedStringArray());
+	godot::PackedStringArray prefixes;
+	for (const std::string& entry : current_module_settings()->evaluate_at_start) prefixes.push_back(string_from_utf8(entry));
 	if (prefixes.is_empty()) return;
 	v8::HandleScope scope(isolate);
 	v8::Local<v8::Context> local = local_context();
@@ -907,12 +905,14 @@ String Runtime::value_text(v8::Local<v8::Value> value) const {
 }
 
 ImportResolution Runtime::resolve_specifier(const String& specifier, const String& referrer) const {
-	return jsb::resolve_import(specifier, referrer, imports);
+	return jsb::resolve_import(specifier, referrer, *current_module_settings());
 }
 
 String Runtime::prelude_path() const {
 	String prelude = godot::ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
-	return prelude.is_empty() ? String() : resolve_specifier(prelude, "res://").path;
+	if (prelude.is_empty()) return String();
+	ImportResolution resolution = resolve_specifier(prelude, "res://");
+	return resolution.outcome == ImportOutcome::Script ? resolution.path : String();
 }
 
 String Runtime::path_of_module(v8::Local<v8::Module> module) const {
@@ -1142,7 +1142,9 @@ void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
 		if (loader->exists(path)) modules.push_back(path);
 	godot::Dictionary manifest;
 	manifest["modules"] = modules;
-	manifest["expected_to_fail"] = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/expected_to_fail", godot::PackedStringArray());
+	godot::PackedStringArray expected_to_fail;
+	for (const std::string& path : current_module_settings()->expected_to_fail) expected_to_fail.push_back(string_from_utf8(path));
+	manifest["expected_to_fail"] = expected_to_fail;
 	info.GetReturnValue().Set(to_js(manifest));
 }
 
@@ -1192,9 +1194,9 @@ v8::MaybeLocal<v8::Module> resolve_import(v8::Local<v8::Context>, v8::Local<v8::
 	String name = string_from_js(isolate, specifier);
 	if (name == "godot") return runtime->godot_module_local();
 	ImportResolution resolved = runtime->resolve_specifier(name, runtime->path_of_module(referrer));
-	String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script") : resolved.error;
+	String error = import_error_text(resolved);
 	v8::Local<v8::Module> module;
-	if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+	if (resolved.outcome != ImportOutcome::Script || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
 		isolate->ThrowException(v8::Exception::TypeError(string_to_js(isolate, String("import '") + name + String("': ") + error)));
 		return {};
 	}
@@ -1227,8 +1229,8 @@ v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v
 	} else {
 		String referrer = resource_name->IsString() ? string_from_js(isolate, resource_name) : String("res://");
 		ImportResolution resolved = runtime->resolve_specifier(name, referrer);
-		String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported") : resolved.error;
-		if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+		String error = import_error_text(resolved);
+		if (resolved.outcome != ImportOutcome::Script || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
 			resolver->Reject(context, v8::Exception::TypeError(string_to_js(isolate, String("import('") + name + String("'): ") + error))).Check();
 			return scope.Escape(resolver->GetPromise());
 		}

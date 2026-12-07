@@ -70,10 +70,7 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	web = features.has("web");
 	web_gathered = WebExportGathered();
 	web_gathered.features = features;
-	ProjectSettings* settings = ProjectSettings::get_singleton();
-	web_gathered.project_imports = settings->get_setting("typescript/imports", Dictionary());
-	web_gathered.evaluate_at_start = settings->get_setting("typescript/modules/evaluate_at_start", PackedStringArray());
-	web_gathered.expected_to_fail = settings->get_setting("typescript/modules/expected_to_fail", PackedStringArray());
+	web_gathered.module_settings = *jsb::current_module_settings();
 	// Linux, Windows (unless the pack is embedded) and the web write <name>.pck beside the file at the export path; a
 	// .pck or a .zip at that path is the whole export.
 	Ref<EditorExportPlatform> platform = get_export_platform();
@@ -186,12 +183,20 @@ bool TypeScriptExportPlugin::failed_on_command_line() const { return command_lin
 void TypeScriptEditorPlugin::_enter_tree() {
 	export_plugin.instantiate();
 	add_export_plugin(export_plugin);
+	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
 	if (!OS::get_singleton()->get_cmdline_user_args().has("--write-declarations")) return;
 	// The plugin enters while the first scan runs, and imports finish within it: its end is the first sources_changed.
 	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
 	Callable write = callable_mp(this, &TypeScriptEditorPlugin::write_declarations_and_quit);
 	if (file_system->is_scanning()) file_system->connect("sources_changed", write.unbind(1), Object::CONNECT_ONE_SHOT | Object::CONNECT_DEFERRED);
 	else write.call_deferred();
+}
+
+// settings_changed also comes once at every start, with every setting marked changed: reading them again then is
+// harmless.
+void TypeScriptEditorPlugin::follow_module_settings() {
+	ProjectSettings* settings = ProjectSettings::get_singleton();
+	if (settings->check_changed_settings_in_group("typescript/imports") || settings->check_changed_settings_in_group("typescript/modules")) jsb::reload_module_settings();
 }
 
 void TypeScriptEditorPlugin::write_declarations_and_quit() {
@@ -209,6 +214,7 @@ void TypeScriptEditorPlugin::write_declarations_and_quit() {
 
 void TypeScriptEditorPlugin::_exit_tree() {
 	remove_export_plugin(export_plugin);
+	ProjectSettings::get_singleton()->disconnect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
 	// A command-line export exits 0 whatever its plugins report. SceneTree::quit only sets the exit code, the last
 	// call wins, and an editor plugin leaves the tree in SceneTree::finalize, after the editor's own quit(0) and
 	// before Godot reads the code, so this status is the process's and Godot's shutdown still runs.

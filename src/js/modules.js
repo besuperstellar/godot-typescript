@@ -8,6 +8,7 @@
 	G.evaluate_ahead = async (prefixes) => {
 		const { modules, expected_to_fail } = G.$module_manifest();
 		const expected = new Set(expected_to_fail);
+		// The rule of folders_and_files_name (src/shared/script_files.cpp): an entry ending in "/" names a folder.
 		const chosen = modules.filter((path) => prefixes.some((prefix) => (prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix)));
 		// Every import() starts before any is awaited: natively each module evaluates during its import() call, and
 		// awaiting them one by one would spread them over a frame each.

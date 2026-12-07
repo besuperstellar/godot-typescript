@@ -1,9 +1,9 @@
 #include "declarations.h"
 
-#include <mutex>
-
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -12,6 +12,8 @@
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+
+#include "script_files.h"
 
 namespace jsb {
 extern const char* layer_source_hash; // the generated layer.gen.cpp: the layer's hash, the file's `layer`
@@ -371,8 +373,6 @@ struct Table {
 	bool file_stripped_at_export = false;
 	HashMap<String, std::shared_ptr<const ScriptDeclarations>> file_decoded;
 	HashMap<String, String> file_hashes; // FileAccess::get_sha256 of each source, once per process
-	bool expected_to_fail_read = false;
-	PackedStringArray expected_to_fail;
 	int64_t statistics_scripts = 0;
 	int64_t statistics_bytes = 0;
 	int64_t statistics_read_usec = 0;
@@ -390,9 +390,10 @@ Table& table() {
 // The setting values only: the prelude's text is a source of every entry (module_sources, src/shared/language.cpp), so an
 // export, which ships the prelude stripped, still matches.
 String settings_hash() {
-	ProjectSettings* settings = ProjectSettings::get_singleton();
-	String prelude = settings->get_setting("typescript/prelude", String());
-	return (JSON::stringify(settings->get_setting("typescript/imports", Dictionary()), "", true, true) + "\n" + prelude + "\n").sha256_text();
+	String prelude = ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
+	Dictionary imports;
+	for (const std::pair<const std::string, std::string>& mapped : jsb::current_module_settings()->imports) imports[jsb::string_from_utf8(mapped.first)] = jsb::string_from_utf8(mapped.second);
+	return (JSON::stringify(imports, "", true, true) + "\n" + prelude + "\n").sha256_text();
 }
 
 const String& file_hash_locked(const String& path) {
@@ -576,22 +577,9 @@ PackedStringArray module_manifest(String& problem) {
 	return modules;
 }
 
-namespace {
-
-bool is_expected_to_fail_locked(const String& path) {
-	Table& state = table();
-	if (!state.expected_to_fail_read) {
-		state.expected_to_fail_read = true;
-		state.expected_to_fail = ProjectSettings::get_singleton()->get_setting("typescript/modules/expected_to_fail", PackedStringArray());
-	}
-	return state.expected_to_fail.has(path);
-}
-
-}
-
 bool is_expected_to_fail(const String& path) {
-	std::lock_guard<std::mutex> lock(table_mutex);
-	return is_expected_to_fail_locked(path);
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	return std::find(settings->expected_to_fail.begin(), settings->expected_to_fail.end(), jsb::utf8_std_string(path)) != settings->expected_to_fail.end();
 }
 
 String declarations_file_text(bool stripped_at_export) {
@@ -616,7 +604,7 @@ String declarations_file_text(bool stripped_at_export) {
 	}
 	Array script_paths = scripts.keys();
 	for (int64_t at = 0; at < script_paths.size(); ++at)
-		if (is_expected_to_fail_locked(script_paths[at])) scripts.erase(script_paths[at]);
+		if (is_expected_to_fail(script_paths[at])) scripts.erase(script_paths[at]);
 	PackedStringArray sorted;
 	for (const String& module : modules) sorted.push_back(module);
 	sorted.sort();

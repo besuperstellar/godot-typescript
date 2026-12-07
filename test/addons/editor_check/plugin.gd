@@ -1,17 +1,21 @@
 @tool
 extends EditorPlugin
 # The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js and tsconfig.json, what the
-# attach-script dialog creates, and that saving a script keeps its text. Does nothing unless the editor was started
+# attach-script dialog creates, that a changed typescript/imports takes effect without a restart, and that saving a
+# script keeps its text. Does nothing unless the editor was started
 # with the user argument --editor-check (test/run.sh); then it runs once the first scan has ended, prints
 # "[editor-check] ok|FAIL <name>" lines and an end line, and quits, with status 0 only when nothing failed.
 
 const FOLDER := "res://addons/editor_check"
-const CREATED := [FOLDER + "/created-node.ts", FOLDER + "/derived-node.ts", FOLDER + "/derived-from-gdscript.ts"]
+const IMPORTS_MAPPED_NAME := [FOLDER + "/imports-mapped-name.ts", FOLDER + "/imports-unmapped-name.ts"]
+const CREATED := [FOLDER + "/created-node.ts", FOLDER + "/derived-node.ts", FOLDER + "/derived-from-gdscript.ts"] + IMPORTS_MAPPED_NAME
 const CREATED_NODE := "import { Node } from 'godot';\n\nexport default class CreatedNode extends Node {\n\toverride _ready(): void {}\n\n\toverride _process(delta: number): void {}\n}\n"
 const DERIVED_NODE_START := "import CheckBase from 'res://addons/editor_check/check-base.ts';\n\nexport default class DerivedNode extends CheckBase {"
 const DERIVED_FROM_GDSCRIPT_START := "import { Node2D } from 'godot';\n\nexport default class DerivedFromGdscript extends Node2D {"
 const D_TS_MESSAGE := "A .d.ts file declares types; a script needs another name."
 const STRAY_JAVASCRIPT := "res://src/stray/not-a-script.js"
+const IMPORTS_SETTING := "typescript/imports"
+const MAPPED_NAME := "#editor-check/check-base"
 # The dialog writes these editor-wide settings; they are put back afterwards.
 const KEPT_SETTINGS := ["_script_setup_use_script_templates", "_script_setup_templates_dictionary"]
 # A check that never ends (sources_changed not sent, a dialog that never opens) fails instead of hanging the run.
@@ -20,6 +24,7 @@ const TIMEOUT_S := 120.0
 var passed := 0
 var failed := 0
 var kept_settings := {}
+var kept_imports = null
 
 
 func _enter_tree() -> void:
@@ -31,6 +36,7 @@ func _enter_tree() -> void:
 
 func _time_out() -> void:
 	_restore_settings()
+	_restore_imports()
 	_remove_created()
 	print("[editor-check] FAIL the check did not end within %d s" % TIMEOUT_S)
 	print("[editor-check] end passed=%d failed=%d" % [passed, failed + 1])
@@ -56,6 +62,7 @@ func _remove_created() -> void:
 func _run(_exist: bool) -> void:
 	_remove_created()
 	_check_file_system()
+	await _check_imports_followed()
 	var settings := EditorInterface.get_editor_settings()
 	for setting in KEPT_SETTINGS:
 		var value = settings.get_setting(setting)
@@ -91,6 +98,39 @@ func _check_file_system() -> void:
 	_check("tsconfig.json is JSON", file_system.get_file_type("res://tsconfig.json") == "JSON", file_system.get_file_type("res://tsconfig.json"))
 	_check("a .js is not a script", file_system.get_file_type(STRAY_JAVASCRIPT) == "", file_system.get_file_type(STRAY_JAVASCRIPT))
 	_check("a .js has no .uid", not FileAccess.file_exists(STRAY_JAVASCRIPT + ".uid"))
+
+
+func _restore_imports() -> void:
+	if kept_imports != null:
+		ProjectSettings.set_setting(IMPORTS_SETTING, kept_imports)
+		kept_imports = null
+
+
+# Whether a module importing MAPPED_NAME, written at `path`, compiles. Its class extends CheckBase, a Node: a script
+# whose compile failed has no base type, and in the editor can_instantiate is false for every script not marked tool.
+func _compiles_importing_mapped_name(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string("import CheckBase from '%s';\n\nexport default class ImportsMappedName extends CheckBase {}\n" % MAPPED_NAME)
+	file.close()
+	var script: Script = load(path)
+	return script != null and script.get_instance_base_type() == &"Node"
+
+
+# settings_changed comes a frame after set_setting; the editor then reads typescript/imports again.
+func _check_imports_followed() -> void:
+	kept_imports = ProjectSettings.get_setting(IMPORTS_SETTING, {})
+	var imports: Dictionary = kept_imports.duplicate()
+	imports[MAPPED_NAME] = FOLDER + "/check-base.ts"
+	ProjectSettings.set_setting(IMPORTS_SETTING, imports)
+	await _frames(2)
+	_check("a name added to typescript/imports resolves without a restart", _compiles_importing_mapped_name(IMPORTS_MAPPED_NAME[0]))
+	var kept = kept_imports
+	_restore_imports()
+	await _frames(2)
+	print("[expected error] importing a name no longer in typescript/imports: the ERROR that follows is intended")
+	_check("a name removed from typescript/imports no longer resolves", not _compiles_importing_mapped_name(IMPORTS_MAPPED_NAME[1]))
+	_check("typescript/imports is restored", ProjectSettings.get_setting(IMPORTS_SETTING) == kept, str(ProjectSettings.get_setting(IMPORTS_SETTING)))
+	_remove_created()
 
 
 func _frames(count: int) -> void:

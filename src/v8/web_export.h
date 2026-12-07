@@ -8,6 +8,8 @@
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include "module_settings.h"
+
 // The web half of the export plugin, as pure decisions: what a web export of a project with scripts writes beside
 // index.html, or why it is refused. The plugin gathers (export_plugin.cpp's _export_file), this plans, and the plugin
 // writes the plan in _export_end, so a refused export never leaves half a page.
@@ -19,10 +21,9 @@ struct WebExportGathered {
 	bool packed_extension = false;                           // typescript.gdextension is in the export
 	String wasm_library;                                     // its web.nothreads.wasm32 library, resolved; "" for none
 	bool wasm_library_exists = false;
-	bool page_files_exist = false; // web/page.js and web/godot.js beside the wasm library
-	Dictionary project_imports;    // typescript/imports: bare name -> res:// path
-	String prelude;                // typescript/prelude, resolved as an import from res://; "" for none
-	PackedStringArray evaluate_at_start, expected_to_fail;
+	bool page_files_exist = false;       // web/page.js and web/godot.js beside the wasm library
+	String prelude;                      // typescript/prelude, resolved as an import from res://; "" for none
+	jsb::ModuleSettings module_settings; // the snapshot at the export's start
 };
 
 struct WebExportPlan {
@@ -39,8 +40,8 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 // The parts, each pure. The import map: "godot", every module by its res:// path, and the project's bare names, each
 // resolved as resolve_import (src/shared/script_files.h) resolves it natively and mapped to its ./scripts/ URL.
 String web_import_map(const WebExportGathered& gathered);
-// The modules imported before the engine starts: the prelude, then every module under typescript/modules/
-// evaluate_at_start (a prefix ending in "/" names a folder, any other path one module), in path order.
+// The modules imported before the engine starts: the prelude, then every module typescript/modules/evaluate_at_start
+// names (folders_and_files_name, src/shared/script_files.h), in path order.
 PackedStringArray web_start_manifest(const WebExportGathered& gathered);
 // The inline import map before the page's first <script, then a modulepreload link per start module, then the
 // loader; the start hook directly after <script src="index.js"></script>. Empty, with `error` set, when the page has
