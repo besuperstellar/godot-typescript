@@ -8,6 +8,7 @@ import {
 	Input,
 	instance_from_id,
 	is_instance_id_valid,
+	LightmapperRD,
 	Node,
 	Plane,
 	Quaternion,
@@ -24,7 +25,7 @@ import {
 	Vector3,
 	Vector4,
 } from 'godot';
-import { check, equal, NO_FORCED_COLLECTION, skip, throws } from './check.ts';
+import { check, equal, inExport, NO_FORCED_COLLECTION, skip, throws, withLoggedErrors } from './check.ts';
 import SeamShape from './seam/seam-shape.ts';
 
 // The seam's checks, written once for both engines (V8 natively, the browser's own on the web): handles and
@@ -72,6 +73,14 @@ function handleChecks(): void {
 	scripted?.free();
 	throws('the replaced wrapper of a freed object throws', () => plain.get_name(), /freed/);
 	parent.free();
+	// Godot builds LightmapperRD's module only into the editor, so no export template has the class.
+	if (inExport()) {
+		withLoggedErrors('constructing LightmapperRD, which an export template lacks', () => {
+			throws('a class this build of Godot lacks throws as it is constructed', () => new LightmapperRD(), /LightmapperRD could not be constructed/);
+		});
+	} else {
+		check('the editor binary constructs LightmapperRD', new LightmapperRD() instanceof LightmapperRD);
+	}
 }
 
 function valueChecks(): void {

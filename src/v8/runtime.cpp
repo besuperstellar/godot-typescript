@@ -1080,6 +1080,12 @@ void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 			return throw_type_error(isolate, message.c_str());
 		}
 		owner = godot::gdextension_interface::classdb_construct_object2(runtime->classes[index].name._native_ptr());
+		// Null, after Godot's own error, when the running build lacks a class the API lists (no export template has
+		// LightmapperRD): every call below would crash on it.
+		if (owner == nullptr) {
+			std::string message = std::string(entry.name) + " could not be constructed";
+			return throw_type_error(isolate, message.c_str());
+		}
 		created = true;
 		int64_t postinitialize = godot::Object::NOTIFICATION_POSTINITIALIZE;
 		GDExtensionBool reversed = 0;
