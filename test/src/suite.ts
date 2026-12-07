@@ -1167,6 +1167,7 @@ export default class Suite extends Node {
 		else check('the engine constructs the declared class around a node', false, String(engineMade));
 		attached.free();
 		check('{ tool: true } makes a tool script', (declared.get_script() as Script).is_tool());
+		check('a tool script\'s editor_interface is null in a game', declared.editor_interface === null);
 		const gdscript = gdscriptObject(GDSCRIPT_DECLARED, new Node2D());
 		const rpcConfig = (declared.get_script() as Script).get_rpc_config();
 		equal('static rpc gives the rpc config GDScript\'s @rpc gives', rpcConfig, (gdscript.get_script() as Script).get_rpc_config());
@@ -1201,6 +1202,7 @@ export default class Suite extends Node {
 		equal('a subclass\'s signals add to its base class\'s', scriptSignals(child), ['hit: damage source note', 'healed: ']);
 		equal('a subclass\'s static rpc adds to its base class\'s', Object.keys((child.get_script() as Script).get_rpc_config() as object), ['ping', 'move', 'heal']);
 		check('a subclass inherits { tool: true }', (child.get_script() as Script).is_tool());
+		check('a subclass of a tool script declared without flags has editor_interface, null in a game', child.editor_interface === null);
 		let healed = 0;
 		child.healed.connect(() => (healed += 1));
 		child.healed.emit();
@@ -1211,6 +1213,7 @@ export default class Suite extends Node {
 		const initialized = new FieldInitializers();
 		equal('a field initialiser reads a declared default in an object made with new', initialized.doubled, 6);
 		equal('a field initialiser reads a declared signal', initialized.hitName, 'hit');
+		check('a script without { tool: true } has no editor_interface', !('editor_interface' in initialized));
 		const constructed = new Node();
 		constructed.set_script(initialized.get_script());
 		const engineInitialized = instance_from_id(constructed.get_instance_id());
