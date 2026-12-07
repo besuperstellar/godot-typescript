@@ -41,7 +41,7 @@ if(NOT EXISTS "${V8_LIBRARY}" OR NOT EXISTS "${V8_INCLUDE_DIR}/v8.h")
 endif()
 
 # The type stripper (src/v8/type_stripper.cpp) reads amaro's files from the addon's amaro/, beside the library's bin/.
-set(AMARO_VERSION "1.1.9") # process.versions.amaro of Node 24.18: the stripper Node runs, byte for byte
+set(AMARO_VERSION "1.1.9") # the amaro the addon ships, pinned on its own, not to Node's (docs/contributing.md, "amaro")
 set(AMARO_SHA512 "431e7e8878b798a5b3f795cdc7f58f165f3244c64418da1164368e9287a3ef6931028db415b0d5c7b8c02dcbf23a7fcddfe87e19ba0a8a9e3dc9b6bbc6a2e528")
 set(AMARO_URL "https://registry.npmjs.org/amaro/-/amaro-${AMARO_VERSION}.tgz"
   CACHE STRING "Where amaro's npm package is downloaded from; its SHA-512 must be AMARO_SHA512")
@@ -83,6 +83,8 @@ add_library(typescript SHARED $<TARGET_OBJECTS:typescript_shared> ${TYPESCRIPT_V
 add_dependencies(typescript amaro)
 target_include_directories(typescript PRIVATE src/shared src/v8 "${V8_INCLUDE_DIR}")
 target_link_libraries(typescript PRIVATE godot::cpp "${V8_LIBRARY}")
+# A module's fingerprint hashes amaro's version with its output (src/v8/pack_export.h, fingerprint_text).
+target_compile_definitions(typescript PRIVATE "TYPESCRIPT_AMARO_VERSION=\"${AMARO_VERSION}\"")
 if(V8_ICU)
   target_compile_definitions(typescript PRIVATE TYPESCRIPT_V8_EMBEDDED_ICU_DATA=1)
 endif()

@@ -17,6 +17,7 @@
 #include "bindings.h"
 #include "declarations.h"
 #include "declarations_writer.h"
+#include "extension_files.h"
 #include "file_system_pass.h"
 #include "import_closure.h"
 #include "language.h"
@@ -60,6 +61,24 @@ std::optional<std::vector<std::string>> imported_scripts_of_file(const std::stri
 	for (const String& script : jsb::imported_scripts(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings))
 		imported.push_back(jsb::utf8_std_string(script));
 	return imported;
+}
+
+// A module's fingerprint: the SHA-256 of fingerprint_text over amaro's transform-mode output, which drops comments,
+// whitespace and types. Main thread only, as stripping is.
+bool module_fingerprint(const String& source, const String& path, String& fingerprint, String& error) {
+	jsb::Runtime* runtime = jsb::Runtime::get();
+	if (runtime == nullptr) {
+		error = path + String(": the JavaScript runtime has shut down");
+		return false;
+	}
+	String transformed;
+	if (!runtime->strip_types(source, path, jsb::StripMode::Transform, transformed, error)) return false;
+	fingerprint = jsb::string_from_utf8(fingerprint_text(TYPESCRIPT_AMARO_VERSION, jsb::utf8_std_string(transformed))).sha256_text();
+	return true;
+}
+
+String option_text(const Variant& value) {
+	return value.get_type() == Variant::STRING ? String(value).strip_edges() : String();
 }
 
 // The script each plugin in editor_plugins/enabled names, as Godot reads it (EditorNode::set_addon_plugin_enabled):
@@ -134,6 +153,66 @@ String TypeScriptExportPlugin::_get_name() const { return "TypeScript"; }
 
 bool TypeScriptExportPlugin::_supports_platform(const Ref<EditorExportPlatform>&) const { return true; }
 
+TypedArray<Dictionary> TypeScriptExportPlugin::_get_export_options(const Ref<EditorExportPlatform>&) const {
+	TypedArray<Dictionary> options;
+	for (const char* name : {PACK_MAIN_PRESET_OPTION, PACK_MAIN_FINGERPRINTS_OPTION}) {
+		Dictionary property;
+		property["name"] = name;
+		property["type"] = Variant::STRING;
+		if (String(name) == PACK_MAIN_FINGERPRINTS_OPTION) {
+			property["hint"] = PROPERTY_HINT_GLOBAL_FILE;
+			property["hint_string"] = "*.json";
+		}
+		Dictionary option;
+		option["option"] = property;
+		option["default_value"] = String();
+		options.push_back(option);
+	}
+	return options;
+}
+
+// Reads the pack options as the export begins: a refused export (failures says why) gets no kind.
+std::optional<ExportKind> TypeScriptExportPlugin::decide_kind(const String& path) {
+	ExportKindChoice choice = choose_export_kind(jsb::utf8_std_string(option_text(get_option(PACK_MAIN_PRESET_OPTION))),
+			jsb::utf8_std_string(option_text(get_option(PACK_MAIN_FINGERPRINTS_OPTION))), jsb::utf8_std_string(path));
+	if (const ExportKindRefusal* refusal = std::get_if<ExportKindRefusal>(&choice)) {
+		fail(jsb::string_from_utf8(refusal->message));
+		return std::nullopt;
+	}
+	if (const PackExportChoice* pack = std::get_if<PackExportChoice>(&choice)) {
+		std::optional<PackExport> read = read_main_build_fingerprints(*pack);
+		if (!read) return std::nullopt;
+		return ExportKind(std::move(*read));
+	}
+	return ExportKind(MainBuildExport{});
+}
+
+std::optional<PackExport> TypeScriptExportPlugin::read_main_build_fingerprints(const PackExportChoice& choice) {
+	main_build_fingerprints_file = jsb::string_from_utf8(choice.fingerprints_path);
+	if (!FileAccess::file_exists(main_build_fingerprints_file)) {
+		fail(String("no fingerprints file at ") + main_build_fingerprints_file + ": " + jsb::string_from_utf8(choice.missing_fix));
+		return std::nullopt;
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(main_build_fingerprints_file)) != OK || json->get_data().get_type() != Variant::DICTIONARY) {
+		fail(main_build_fingerprints_file + " is not a fingerprints file: export the main build again");
+		return std::nullopt;
+	}
+	Dictionary data = json->get_data();
+	String staleness = file_staleness(data, MAIN_BUILD_FINGERPRINTS_FORMAT);
+	if (!staleness.is_empty()) {
+		fail(main_build_fingerprints_file + " " + staleness + ": export the main build again");
+		return std::nullopt;
+	}
+	PackExport pack;
+	pack.name = choice.name;
+	Dictionary modules = data.get("modules", Dictionary());
+	Array paths = modules.keys();
+	for (int64_t at = 0; at < paths.size(); ++at) pack.main_build_fingerprints[jsb::utf8_std_string(paths[at])] = jsb::utf8_std_string(modules[paths[at]]);
+	return pack;
+}
+
 void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bool, const String& path, uint32_t) {
 	export_path = path;
 	web = features.has("web");
@@ -147,25 +226,73 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	String extension = path.get_extension().to_lower();
 	pack_beside_path = pack_beside && extension != "pck" && extension != "zip" ? path.get_basename() + ".pck" : String();
 	preset_exclude_filters.clear();
+	preset_name = String();
 	Ref<EditorExportPreset> preset = get_export_preset();
-	if (preset.is_valid())
+	if (preset.is_valid()) {
+		preset_name = preset->get_preset_name();
 		for (const String& filter : preset->get_exclude_filter().split(","))
 			if (!filter.strip_edges().is_empty()) preset_exclude_filters.push_back(filter.strip_edges());
+	}
 	added_modules.clear();
 	missing_modules.clear();
+	module_fingerprints.clear();
+	imports_read.clear();
+	checkout_fingerprints.clear();
+	declared_scripts = Dictionary();
+	declared_failures = Dictionary();
+	main_build_fingerprints_file = String();
 	failures.clear();
 	stripped_count = 0;
 	stripped_usec = 0;
-	// The declarations file, completed as the headless writer completes it, ships in every export: files added in
-	// _export_end come too late. .godot/ is not exported otherwise. Its stripped_at_export mark says every .ts in the
-	// pack holds the JavaScript this export strips it to.
+	fingerprinted_usec = 0;
+	kind = decide_kind(path);
+	if (!kind) return;
+	// The declarations, completed as the headless writer completes them, ship in every export: a main build's as the
+	// declarations file, a pack's as its header and its modules' entries. Files added in _export_end come too late, and
+	// .godot/ is not exported otherwise. The stripped_at_export mark says every .ts in the pack holds the JavaScript
+	// this export strips it to.
 	DeclarationsCompletion completion = complete_declarations();
 	for (const String& failure : completion.failures) {
 		failures.push_back(failure);
 		UtilityFunctions::push_error("TypeScript: ", failure);
 		if (platform.is_valid()) platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_ERROR, "TypeScript", failure);
 	}
-	add_file(DECLARATIONS_FILE, declarations_file_text(true).to_utf8_buffer(), false);
+	const PackExport* pack = std::get_if<PackExport>(&*kind);
+	if (pack == nullptr) {
+		add_file(DECLARATIONS_FILE, declarations_file_text(true).to_utf8_buffer(), false);
+		return;
+	}
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(declarations_file_text(true)) == OK && json->get_data().get_type() == Variant::DICTIONARY) {
+		Dictionary completed = json->get_data();
+		declared_scripts = completed.get("scripts", Dictionary());
+		declared_failures = completed.get("failed", Dictionary());
+	}
+	add_file(jsb::string_from_utf8(jsb::pack_header_path(pack->name)), declarations_file_text(true, [](const String&) { return false; }).to_utf8_buffer(), false);
+}
+
+bool TypeScriptExportPlugin::provided_elsewhere(const std::string& module) const {
+	if (const PackExport* pack = std::get_if<PackExport>(&*kind)) return pack->main_build_fingerprints.contains(module);
+	return excluded_by_preset(preset_exclude_filters, jsb::string_from_utf8(module));
+}
+
+std::optional<std::vector<std::string>> TypeScriptExportPlugin::imports_of(const std::string& module) {
+	auto read = imports_read.find(module);
+	if (read == imports_read.end()) read = imports_read.emplace(module, imported_scripts_of_file(module, web_gathered.module_settings)).first;
+	return read->second;
+}
+
+std::optional<std::string> TypeScriptExportPlugin::checkout_fingerprint(const std::string& module) {
+	auto computed = checkout_fingerprints.find(module);
+	if (computed != checkout_fingerprints.end()) return computed->second;
+	String path = jsb::string_from_utf8(module);
+	String fingerprint;
+	String error;
+	std::optional<std::string> result;
+	if (FileAccess::file_exists(path) && module_fingerprint(FileAccess::get_file_as_string(path), path, fingerprint, error)) result = jsb::utf8_std_string(fingerprint);
+	checkout_fingerprints.emplace(module, result);
+	return result;
 }
 
 // The extension's own .gdextension: where its web library is, read from the file, and whether the page's files are
@@ -195,39 +322,79 @@ void TypeScriptExportPlugin::_export_file(const String& path, const String&, con
 	TsExportAction action = ts_export_action(path, web_gathered.module_settings);
 	if (action == TsExportAction::Keep) return;
 	skip(); // a .ts, a .d.ts or a tsconfig.json: no TypeScript source reaches an export
-	if (action == TsExportAction::Skip) return;
-	const jsb::ModuleSettings& settings = web_gathered.module_settings;
-	ImportClosure closure = import_closure({jsb::utf8_std_string(path)},
-			[&settings](const std::string& module) { return imported_scripts_of_file(module, settings); },
-			[this](const std::string& module) { return excluded_by_preset(preset_exclude_filters, jsb::string_from_utf8(module)); }, added_modules);
+	if (action == TsExportAction::Skip || !kind) return;
+	const PackExport* pack = std::get_if<PackExport>(&*kind);
+	std::string root = jsb::utf8_std_string(path);
+	// Godot hands a pack the main modules its scripts import, as their dependencies (TypeScriptLoader::_get_dependencies).
+	if (pack != nullptr && pack->main_build_fingerprints.contains(root)) return;
+	ImportClosure closure = import_closure({root}, [this](const std::string& module) { return imports_of(module); },
+			[this](const std::string& module) { return provided_elsewhere(module); }, added_modules);
 	// Godot hands over a .ts that doesn't exist when a module's cached dependencies name it, and would store it empty.
 	for (const ImportedModule& missing : closure.missing) {
 		std::string& importer = missing_modules[missing.path];
 		if (importer.empty()) importer = missing.importer;
 	}
-	for (const std::string& module : closure.modules) {
-		added_modules.insert(module);
-		strip_and_add(jsb::string_from_utf8(module));
+	for (const ImportedModule& module : closure.modules) {
+		added_modules.insert(module.path);
+		String module_path = jsb::string_from_utf8(module.path);
+		if (pack != nullptr && excluded_by_preset(preset_exclude_filters, module_path)) {
+			fail(jsb::string_from_utf8(module.importer) + " imports " + module_path + ", which the pack's preset excludes and the main build doesn't have: stop excluding it, or export the main build with it");
+			continue;
+		}
+		if (strip_and_add(module_path) && pack != nullptr) describe_pack_module(*pack, module.path);
 	}
 }
 
-void TypeScriptExportPlugin::strip_and_add(const String& path) {
+bool TypeScriptExportPlugin::strip_and_add(const String& path) {
 	uint64_t started = Time::get_singleton()->get_ticks_usec();
 	String failure;
 	String stripped;
+	String source = FileAccess::get_file_as_string(path);
 	jsb::Runtime* runtime = jsb::Runtime::get();
 	if (runtime == nullptr)
 		failure = path + String(": the JavaScript runtime has shut down");
-	else if (runtime->strip_types(FileAccess::get_file_as_string(path), path, stripped, failure)) {
+	else if (runtime->strip_types(source, path, jsb::StripMode::StripOnly, stripped, failure)) {
+		uint64_t stripped_at = Time::get_singleton()->get_ticks_usec();
+		String fingerprint;
+		// No pack could be checked against this build without the module's fingerprint.
+		if (!module_fingerprint(source, path, fingerprint, failure)) {
+			fail(failure);
+			return false;
+		}
 		PackedByteArray javascript = stripped.to_utf8_buffer();
 		// On the web the page runs the module from scripts/, and the pck keeps an empty one for Godot's loader.
 		if (web) web_gathered.modules.emplace_back(path, javascript);
 		add_file(path, web ? PackedByteArray() : javascript, false);
+		add_file(jsb::string_from_utf8(jsb::fingerprint_path(jsb::utf8_std_string(path))), fingerprint.to_utf8_buffer(), false);
+		module_fingerprints[jsb::utf8_std_string(path)] = jsb::utf8_std_string(fingerprint);
 		stripped_count += 1;
-		stripped_usec += static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
-		return;
+		stripped_usec += static_cast<int64_t>(stripped_at - started);
+		fingerprinted_usec += static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - stripped_at);
+		return true;
 	}
 	fail(failure);
+	return false;
+}
+
+// The module's entry under the pack's folder: its script's declarations entry or its failure, and each main module it
+// relies on with the main build's fingerprint, which the mount compares with the running build's.
+void TypeScriptExportPlugin::describe_pack_module(const PackExport& pack, const std::string& module) {
+	MainModulesReliedOn relied = main_modules_relied_on(module, [this](const std::string& path) { return imports_of(path); },
+			[this](const std::string& path) { return checkout_fingerprint(path); }, pack.main_build_fingerprints);
+	if (relied.differing) {
+		fail(jsb::string_from_utf8(relied.differing->path) + ", which " + jsb::string_from_utf8(relied.differing->importer) +
+				" imports, has changed since the main build: its fingerprint here isn't the one " + main_build_fingerprints_file +
+				" holds. Export the main build again, or export the pack from the main build's sources");
+		return;
+	}
+	Dictionary relies_on;
+	for (const auto& [path, fingerprint] : relied.fingerprints) relies_on[jsb::string_from_utf8(path)] = jsb::string_from_utf8(fingerprint);
+	Dictionary entry;
+	entry["relies_on"] = relies_on;
+	String path = jsb::string_from_utf8(module);
+	if (declared_scripts.has(path)) entry["script"] = declared_scripts[path];
+	else if (declared_failures.has(path)) entry["failed"] = declared_failures[path];
+	add_file(jsb::string_from_utf8(jsb::pack_entry_path(pack.name, module)), JSON::stringify(entry, "", true, true).to_utf8_buffer(), false);
 }
 
 // After the platform wrote index.html: plans the page's part, then writes all of it, or fails the export with
@@ -257,18 +424,47 @@ void TypeScriptExportPlugin::write_web_export() {
 	UtilityFunctions::print_verbose("TypeScript: the page imports ", web_start_manifest(web_gathered).size(), " of ", static_cast<int64_t>(web_gathered.modules.size()), " modules before the engine starts");
 }
 
+// Written at _export_end, so it lists what the export holds, the modules import_closure added included. That's too
+// late for the pck, so both copies are outside it: the project's, which typescript/pack/main_preset reads, and the
+// one beside the export, to keep with a release for typescript/pack/main_fingerprints.
+void TypeScriptExportPlugin::write_main_build_fingerprints() {
+	Dictionary data = this_build_file_stamp(MAIN_BUILD_FINGERPRINTS_FORMAT);
+	Dictionary modules;
+	for (const auto& [module, fingerprint] : module_fingerprints) modules[jsb::string_from_utf8(module)] = jsb::string_from_utf8(fingerprint);
+	data["modules"] = modules;
+	PackedByteArray text = (JSON::stringify(data, "\t", true, true) + "\n").to_utf8_buffer();
+	String beside = jsb::string_from_utf8(jsb::fingerprints_beside_export(jsb::utf8_std_string(export_path)));
+	String in_project = jsb::string_from_utf8(jsb::main_build_fingerprints_path(jsb::utf8_std_string(preset_name)));
+	for (const String& target : {beside, in_project}) {
+		DirAccess::make_dir_recursive_absolute(target.get_base_dir());
+		Ref<FileAccess> written = FileAccess::open(target, FileAccess::WRITE);
+		if (written.is_null() || !written->store_buffer(text)) {
+			fail(String("could not write ") + target);
+			DirAccess::remove_absolute(beside);
+			return;
+		}
+	}
+}
+
 // Runs after Godot has written the export (a .pck in place, a .zip or .apk moved there from a temporary file, an
 // executable or web page with its .pck beside it), so what is at export_path and pack_beside_path is this export's.
 void TypeScriptExportPlugin::_export_end() {
 	Ref<EditorExportPlatform> platform = get_export_platform();
+	bool pack = kind && std::holds_alternative<PackExport>(*kind);
 	for (const std::pair<const std::string, std::string>& missing : missing_modules) {
-		String warning = jsb::string_from_utf8(missing.first) + " doesn't exist" +
-				(missing.second.empty() ? String() : String(", and ") + jsb::string_from_utf8(missing.second) + " imports it") + ": the export leaves it out";
+		String imported = missing.second.empty() ? String() : String(", and ") + jsb::string_from_utf8(missing.second) + " imports it";
+		if (pack) {
+			fail(jsb::string_from_utf8(missing.first) + " doesn't exist" + imported + ": the pack can't carry it, and the main build doesn't have it");
+			continue;
+		}
+		String warning = jsb::string_from_utf8(missing.first) + " doesn't exist" + imported + ": the export leaves it out";
 		UtilityFunctions::push_warning("TypeScript: ", warning);
 		if (platform.is_valid()) platform->add_message(EditorExportPlatform::EXPORT_MESSAGE_WARNING, "TypeScript", warning);
 	}
-	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1), " ms");
-	if (web_export_applies(web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
+	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1),
+			" ms, and fingerprinted them in ", String::num(static_cast<double>(fingerprinted_usec) / 1000.0, 1), " ms");
+	if (kind && web_export_applies(*kind, web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
+	if (failures.is_empty() && kind && std::holds_alternative<MainBuildExport>(*kind)) write_main_build_fingerprints();
 	if (failures.is_empty()) return;
 	FailedExportSteps steps = failed_export_steps(failures, is_command_line_export());
 	UtilityFunctions::push_error(steps.message);

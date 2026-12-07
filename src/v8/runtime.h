@@ -162,7 +162,7 @@ public:
 	godot::String path_of_module(v8::Local<v8::Module> module) const;
 	v8::Local<v8::Module> godot_module_local();
 	void write_layer_code_cache();
-	bool strip_types(const godot::String& source, const godot::String& path, godot::String& stripped, godot::String& error);
+	bool strip_types(const godot::String& source, const godot::String& path, StripMode mode, godot::String& stripped, godot::String& error);
 	// error is "<path>:<line>:<column>: SyntaxError: ..." for a file V8 cannot parse.
 	v8::MaybeLocal<v8::Module> compile_module(const godot::String& source, const godot::String& path, godot::String& error);
 	v8::MaybeLocal<v8::Module> module_at(const godot::String& path, godot::String& error);

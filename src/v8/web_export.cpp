@@ -119,8 +119,8 @@ const char* const WEB_START_HOOK = R"((() => {
 	Godot = (moduleArg) => ready.promise.then(() => createGodot(moduleArg));
 })();)";
 
-bool web_export_applies(const PackedStringArray& features, bool packed_module, bool packed_extension) {
-	return features.has("web") && (packed_module || packed_extension);
+bool web_export_applies(const ExportKind& kind, const PackedStringArray& features, bool packed_module, bool packed_extension) {
+	return std::holds_alternative<MainBuildExport>(kind) && features.has("web") && (packed_module || packed_extension);
 }
 
 String web_import_map(const WebExportGathered& gathered) {

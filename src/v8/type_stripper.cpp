@@ -170,19 +170,23 @@ bool TypeStripper::load(String& error) {
 	};
 	v8::Local<v8::Value> transform;
 	if (!prelude.As<v8::Function>()->Call(context, v8::Undefined(isolate), 5, arguments).ToLocal(&transform) || !transform->IsFunction()) return failed(caught_text());
-	v8::Local<v8::Object> options = v8::Object::New(isolate);
-	options->Set(context, v8::String::NewFromUtf8Literal(isolate, "mode"), v8::String::NewFromUtf8Literal(isolate, "strip-only")).Check();
+	auto options_of = [&](const char* mode) {
+		v8::Local<v8::Object> options = v8::Object::New(isolate);
+		options->Set(context, v8::String::NewFromUtf8Literal(isolate, "mode"), v8::String::NewFromUtf8(isolate, mode).ToLocalChecked()).Check();
+		return options;
+	};
 	Loaded loaded;
 	loaded.context.Reset(isolate, context);
 	loaded.transform.Reset(isolate, transform.As<v8::Function>());
-	loaded.options.Reset(isolate, options);
+	loaded.strip_only_options.Reset(isolate, options_of("strip-only"));
+	loaded.transform_options.Reset(isolate, options_of("transform"));
 	state = std::move(loaded);
 	double milliseconds = static_cast<double>(godot::Time::get_singleton()->get_ticks_usec() - started) / 1000.0;
 	godot::UtilityFunctions::print_verbose("TypeScript: type stripper loaded from ", folder, " in ", String::num(milliseconds, 2), " ms");
 	return true;
 }
 
-bool TypeStripper::strip(const String& source, const String& path, String& stripped, String& error) {
+bool TypeStripper::strip(const String& source, const String& path, StripMode mode, String& stripped, String& error) {
 	if (Runtime::on_owning_thread() == nullptr) {
 		error = path + String(": TypeScript is stripped on the main thread only");
 		return false;
@@ -203,7 +207,8 @@ bool TypeStripper::strip(const String& source, const String& path, String& strip
 	v8::Local<v8::Context> context = loaded.context.Get(isolate);
 	v8::Context::Scope entered(context);
 	v8::TryCatch caught(isolate);
-	v8::Local<v8::Value> arguments[2] = {string_to_js(isolate, source), loaded.options.Get(isolate)};
+	const v8::Global<v8::Object>& options = mode == StripMode::StripOnly ? loaded.strip_only_options : loaded.transform_options;
+	v8::Local<v8::Value> arguments[2] = {string_to_js(isolate, source), options.Get(isolate)};
 	v8::Local<v8::Value> result;
 	if (!loaded.transform.Get(isolate)->Call(context, v8::Undefined(isolate), 2, arguments).ToLocal(&result)) {
 		error = caught.HasCaught() ? refusal_text(isolate, context, caught.Exception(), path) : path + String(": the type stripper stopped without an error");

@@ -19,14 +19,17 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
+#include "extension_files.h"
 #include "file_system_pass.h"
 #include "import_closure.h"
 #include "import_rewrites.h"
 #include "import_scanner.h"
 #include "module_patterns.h"
 #include "module_settings.h"
+#include "pack_export.h"
 
 namespace {
 
@@ -196,18 +199,25 @@ struct Graph {
 	std::map<std::string, std::vector<std::string>> modules;
 	std::vector<std::string>* read = nullptr; // when set, each module imports_of was asked about
 
-	godot::ImportClosure closure(const std::vector<std::string>& roots, const std::set<std::string>& excluded = {}, const std::set<std::string>& added = {}) const {
+	std::optional<std::vector<std::string>> imports_of(const std::string& path) const {
+		if (read != nullptr) read->push_back(path);
+		auto found = modules.find(path);
+		if (found == modules.end()) return std::nullopt;
+		return found->second;
+	}
+
+	godot::ImportClosure closure(const std::vector<std::string>& roots, const std::set<std::string>& provided_elsewhere = {}, const std::set<std::string>& added = {}) const {
 		return godot::import_closure(
-				roots,
-				[this](const std::string& path) -> std::optional<std::vector<std::string>> {
-					if (read != nullptr) read->push_back(path);
-					auto found = modules.find(path);
-					if (found == modules.end()) return std::nullopt;
-					return found->second;
-				},
-				[&excluded](const std::string& path) { return excluded.contains(path); }, added);
+				roots, [this](const std::string& path) { return imports_of(path); },
+				[&provided_elsewhere](const std::string& path) { return provided_elsewhere.contains(path); }, added);
 	}
 };
+
+std::vector<std::string> paths_of(const std::vector<godot::ImportedModule>& modules) {
+	std::vector<std::string> paths;
+	for (const godot::ImportedModule& module : modules) paths.push_back(module.path);
+	return paths;
+}
 
 std::string missing_text(const std::vector<godot::ImportedModule>& missing) {
 	std::vector<std::string> lines;
@@ -230,22 +240,129 @@ void check_import_closure() {
 	graph.read = &read;
 	godot::ImportClosure closure = graph.closure({"res://main.ts"});
 	check("the closure holds the root, then each module it reaches, once",
-			closure.modules == std::vector<std::string>{"res://main.ts", "res://a.ts", "res://b.ts", "res://shared.ts"}, joined(closure.modules));
+			paths_of(closure.modules) == std::vector<std::string>{"res://main.ts", "res://a.ts", "res://b.ts", "res://shared.ts"}, joined(paths_of(closure.modules)));
 	check("a module reached twice is read once", std::count(read.begin(), read.end(), "res://shared.ts") == 1, joined(read));
 	check("a missing import is reported with its importer, and not added", missing_text(closure.missing) == "[res://missing.ts from res://b.ts]", missing_text(closure.missing));
 	graph.read = nullptr;
 	godot::ImportClosure cycle = graph.closure({"res://cycle-a.ts"});
-	check("a cycle ends", cycle.modules == std::vector<std::string>{"res://cycle-a.ts", "res://cycle-b.ts"}, joined(cycle.modules));
+	check("a cycle ends", paths_of(cycle.modules) == std::vector<std::string>{"res://cycle-a.ts", "res://cycle-b.ts"}, joined(paths_of(cycle.modules)));
 	godot::ImportClosure filtered = graph.closure({"res://main.ts"}, {"res://a.ts", "res://missing.ts"});
-	check("the preset's filter leaves out a module and what only it reaches",
-			filtered.modules == std::vector<std::string>{"res://main.ts", "res://b.ts", "res://shared.ts"} && filtered.missing.empty(), joined(filtered.modules));
+	check("a module provided elsewhere is left out, with what only it reaches",
+			paths_of(filtered.modules) == std::vector<std::string>{"res://main.ts", "res://b.ts", "res://shared.ts"} && filtered.missing.empty(), joined(paths_of(filtered.modules)));
 	godot::ImportClosure root_filtered = graph.closure({"res://a.ts"}, {"res://a.ts"});
-	check("the preset's filter doesn't apply to a root, which Godot chose", root_filtered.modules == std::vector<std::string>{"res://a.ts", "res://shared.ts"}, joined(root_filtered.modules));
+	check("provided_elsewhere doesn't apply to a root, which Godot chose", paths_of(root_filtered.modules) == std::vector<std::string>{"res://a.ts", "res://shared.ts"}, joined(paths_of(root_filtered.modules)));
 	godot::ImportClosure later = graph.closure({"res://b.ts"}, {}, {"res://main.ts", "res://a.ts", "res://shared.ts"});
-	check("a module an earlier call added is neither added nor read again", later.modules == std::vector<std::string>{"res://b.ts"}, joined(later.modules));
+	check("a module an earlier call added is neither added nor read again", paths_of(later.modules) == std::vector<std::string>{"res://b.ts"}, joined(paths_of(later.modules)));
 	check("an added root gives nothing", graph.closure({"res://a.ts"}, {}, {"res://a.ts"}).modules.empty());
 	godot::ImportClosure missing_root = graph.closure({"res://missing.ts"});
 	check("a root that doesn't exist is reported with no importer", missing_root.modules.empty() && missing_text(missing_root.missing) == "[res://missing.ts from (root)]", missing_text(missing_root.missing));
+	check("each module reached carries the module that imports it",
+			closure.modules.size() == 4 && closure.modules[0].importer.empty() && closure.modules[1].importer == "res://main.ts" && closure.modules[3].importer == "res://a.ts");
+
+	// The predicate of each export kind, as TypeScriptExportPlugin::provided_elsewhere builds it.
+	godot::ModuleFingerprints main_build = {{"res://shared.ts", "f-shared"}, {"res://a.ts", "f-a"}};
+	godot::ImportClosure pack = godot::import_closure({"res://main.ts"}, [&graph](const std::string& path) { return graph.imports_of(path); },
+			[&main_build](const std::string& path) { return main_build.contains(path); }, {});
+	check("a pack's closure leaves out the main build's modules, and doesn't follow them",
+			paths_of(pack.modules) == std::vector<std::string>{"res://main.ts", "res://b.ts"} && missing_text(pack.missing) == "[res://missing.ts from res://b.ts]", joined(paths_of(pack.modules)));
+	std::vector<std::string> filters = {"res://a.ts"};
+	godot::ImportClosure main = godot::import_closure({"res://main.ts"}, [&graph](const std::string& path) { return graph.imports_of(path); },
+			[&filters](const std::string& path) { return std::find(filters.begin(), filters.end(), path) != filters.end(); }, {});
+	check("a main build's closure leaves out what its preset excludes, and still carries the rest",
+			paths_of(main.modules) == std::vector<std::string>{"res://main.ts", "res://b.ts", "res://shared.ts"}, joined(paths_of(main.modules)));
+}
+
+std::string choice_text(const godot::ExportKindChoice& choice) {
+	if (std::holds_alternative<godot::MainBuildExport>(choice)) return "main build";
+	if (const godot::ExportKindRefusal* refusal = std::get_if<godot::ExportKindRefusal>(&choice)) return "refused: " + refusal->message;
+	const godot::PackExportChoice& pack = std::get<godot::PackExportChoice>(choice);
+	return "pack " + pack.name + " from " + pack.fingerprints_path + " (" + pack.missing_fix + ")";
+}
+
+void check_export_kind() {
+	check("no pack option makes a main build", choice_text(godot::choose_export_kind("", "", "/out/game.zip")) == "main build");
+	std::string from_preset = choice_text(godot::choose_export_kind("Android", "", "/out/levels.pck"));
+	check("typescript/pack/main_preset makes a pack named for its .pck, reading the preset's fingerprints in the project",
+			from_preset == "pack levels from res://.godot/typescript/main-builds/Android.json (export the preset Android first)", from_preset);
+	std::string from_file = choice_text(godot::choose_export_kind("", "/releases/game.typescript-fingerprints.json", "/out/Levels.v2.ZIP"));
+	check("typescript/pack/main_fingerprints makes a pack, named for its .zip, reading that file",
+			from_file.starts_with("pack Levels.v2 from /releases/game.typescript-fingerprints.json (set typescript/pack/main_fingerprints to "), from_file);
+	std::string both = choice_text(godot::choose_export_kind("Android", "/releases/game.typescript-fingerprints.json", "/out/levels.pck"));
+	check("both options set refuse the export, naming both", both.starts_with("refused: typescript/pack/main_preset and typescript/pack/main_fingerprints are both set"), both);
+	std::string whole = choice_text(godot::choose_export_kind("Android", "", "/out/index.html"));
+	check("a pack exported as a whole game is refused", whole.starts_with("refused: a pack preset exports a .pck or a .zip") && whole.ends_with("not index.html"), whole);
+	check("a preset's name becomes a file name", jsb::main_build_fingerprints_path("Web: a/b") == "res://.godot/typescript/main-builds/Web_ a_b.json");
+	check("the fingerprints beside an export replace its extension",
+			jsb::fingerprints_beside_export("/out/v1.2/index.html") == "/out/v1.2/index.typescript-fingerprints.json" &&
+					jsb::fingerprints_beside_export("/out/v1.2/game") == "/out/v1.2/game.typescript-fingerprints.json");
+	check("a module's fingerprint and pack entry sit under its path",
+			jsb::fingerprint_path("res://src/a.ts") == "res://.godot/typescript/fingerprints/src/a.ts" &&
+					jsb::pack_entry_path("levels", "res://pack/b.ts") == "res://.godot/typescript/packs/levels/pack/b.ts.json" &&
+					jsb::pack_header_path("levels") == "res://.godot/typescript/packs/levels.json");
+	check("the fingerprinted text starts with amaro's version", godot::fingerprint_text("1.1.9", "x;\n") == "amaro 1.1.9\nx;\n");
+}
+
+std::string staleness_of(const jsb::ExtensionFileStamp& found, const jsb::ExtensionFileStamp& expected) {
+	std::optional<jsb::Staleness> staleness = jsb::declarations_staleness(found, expected);
+	return staleness ? jsb::staleness_text(*staleness) : "current";
+}
+
+void check_declarations_staleness() {
+	jsb::ExtensionFileStamp current{"godot-typescript-declarations/1", "layer", "settings"};
+	check("a file with this build's format and hashes is current", staleness_of(current, current) == "current");
+	check("another format is reported before the hashes, which it may not have",
+			staleness_of({"godot-typescript-main-build-fingerprints/1", "other", "other"}, current) == "is in another format");
+	check("another layer hash is another build of the extension", staleness_of({current.format, "other", current.settings}, current) == "was written by another build of the extension");
+	check("another settings hash is other settings", staleness_of({current.format, current.layer, "other"}, current) == "was written for other typescript/imports or another prelude");
+	check("a missing stamp is another format", staleness_of({}, current) == "is in another format");
+}
+
+std::string relied_on_text(const godot::MainModulesReliedOn& relied) {
+	std::string text;
+	for (const auto& [path, fingerprint] : relied.fingerprints) text += (text.empty() ? "" : ", ") + path + "=" + fingerprint;
+	if (relied.differing) text += " differing " + relied.differing->path + " from " + relied.differing->importer;
+	return text;
+}
+
+void check_main_modules_relied_on() {
+	Graph graph;
+	graph.modules = {
+		{"res://pack/thing.ts", {"res://pack/sibling.ts", "res://main/a.ts"}},
+		{"res://pack/sibling.ts", {"res://main/d.ts"}},
+		{"res://main/a.ts", {"res://main/b.ts", "res://main/not-in-main-build.ts"}},
+		{"res://main/b.ts", {"res://main/c.ts"}},
+		{"res://main/c.ts", {"res://main/a.ts"}},
+		{"res://main/d.ts", {}},
+		{"res://main/not-in-main-build.ts", {"res://main/d.ts"}},
+	};
+	godot::ModuleFingerprints main_build = {{"res://main/a.ts", "fa"}, {"res://main/b.ts", "fb"}, {"res://main/c.ts", "fc"}, {"res://main/d.ts", "fd"}};
+	std::vector<std::string> fingerprinted;
+	auto relied_on = [&](const godot::ModuleFingerprints& checkout) {
+		fingerprinted.clear();
+		return godot::main_modules_relied_on("res://pack/thing.ts", [&graph](const std::string& path) { return graph.imports_of(path); },
+				[&](const std::string& path) -> std::optional<std::string> {
+					fingerprinted.push_back(path);
+					auto found = checkout.find(path);
+					if (found == checkout.end()) return std::nullopt;
+					return found->second;
+				},
+				main_build);
+	};
+	std::string matching = relied_on_text(relied_on(main_build));
+	check("a pack module relies on each main module it reaches, through a chain, a cycle and a pack sibling",
+			matching == "res://main/a.ts=fa, res://main/b.ts=fb, res://main/c.ts=fc, res://main/d.ts=fd", matching);
+	check("a main module's import of a module the main build lacks is not followed",
+			std::find(fingerprinted.begin(), fingerprinted.end(), "res://main/not-in-main-build.ts") == fingerprinted.end() && fingerprinted.size() == 4, joined(fingerprinted));
+	godot::ModuleFingerprints edited = main_build;
+	edited["res://main/b.ts"] = "fb-edited";
+	godot::MainModulesReliedOn differing = relied_on(edited);
+	check("a main module that differs in the middle of a chain stops the walk, naming it and its importer",
+			differing.differing && differing.differing->path == "res://main/b.ts" && differing.differing->importer == "res://main/a.ts", relied_on_text(differing));
+	check("the differing module's imports are not followed", std::find(fingerprinted.begin(), fingerprinted.end(), "res://main/c.ts") == fingerprinted.end(), joined(fingerprinted));
+	godot::ModuleFingerprints deleted = main_build;
+	deleted.erase("res://main/d.ts");
+	godot::MainModulesReliedOn gone = relied_on(deleted);
+	check("a main module with no fingerprint in the checkout differs", gone.differing && gone.differing->path == "res://main/d.ts", relied_on_text(gone));
 }
 
 // A module as the editor plugin hands it to plan_import_rewrites: its imports scanned, each resolved from old_path
@@ -455,6 +572,9 @@ int main(int argument_count, char** arguments) {
 	check_leftover_uid_warning();
 	check_import_scanner();
 	check_import_closure();
+	check_export_kind();
+	check_declarations_staleness();
+	check_main_modules_relied_on();
 	check_import_rewrites();
 	check_dock_move_renames();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);

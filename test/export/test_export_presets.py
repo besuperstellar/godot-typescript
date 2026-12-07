@@ -31,10 +31,20 @@ class ExportPresetsTest(unittest.TestCase):
 
     def test_the_file_holds_every_preset_in_order(self):
         names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import",
+        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import", "Pack",
+                                 "Pack missing import", "Pack excluding a module", "Pack naming its main build twice",
                                  "Web, Thread Support on", "Web, Extensions Support off", "Web, extension excluded"])
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(indexes, [str(index) for index in range(9)])
+        self.assertEqual(indexes, [str(index) for index in range(13)])
+
+    def test_every_target_leaves_the_pack_out_and_each_pack_names_the_android_main_build(self):
+        for name in export_presets.PRESET_NAMES.values():
+            self.assertIn("pack/*", re.search(r'^exclude_filter="([^"]*)"$', preset_section(name), re.MULTILINE).group(1))
+        for name in export_presets.PACKS:
+            self.assertIn('typescript/pack/main_preset="Android"', preset_section(name))
+        self.assertIn('export_files=PackedStringArray("res://pack/thing.tscn")', preset_section("Pack"))
+        self.assertNotIn("typescript/pack/", preset_section("Android"))
+        self.assertIn("typescript/pack/main_fingerprints=", preset_section("Pack naming its main build twice"))
 
     def test_each_refused_web_preset_is_the_web_preset_with_one_change(self):
         web_filter = export_presets.EXCLUDE_FILTERS["web"]

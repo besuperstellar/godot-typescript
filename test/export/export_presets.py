@@ -29,12 +29,13 @@ HOST_LIBRARIES: dict[str, str] = {
     "Darwin": "libtypescript.macos.arm64.dylib",
     "Linux": "libtypescript.linux.x64.so",
 }
-# Each target's export leaves the other targets' libraries in the addon's bin/ out, as a game's presets do.
+# Each target's export leaves the other targets' libraries in the addon's bin/ out, as a game's presets do, and the
+# test project's pack (PACKS), as a main build leaves out what its packs add.
 EXCLUDE_FILTERS: dict[Target, str] = {
-    "android": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.linux.*, addons/typescript/bin/*.wasm",
-    "macos": "addons/typescript/bin/*.so, addons/typescript/bin/*.wasm",
-    "linux": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.android.*, addons/typescript/bin/*.wasm",
-    "web": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.so",
+    "android": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.linux.*, addons/typescript/bin/*.wasm, pack/*",
+    "macos": "addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, pack/*",
+    "linux": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.android.*, addons/typescript/bin/*.wasm, pack/*",
+    "web": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.so, pack/*",
 }
 
 # arm64 only, no Gradle build (the plain export needs no Android project), its own package, and the internet
@@ -92,6 +93,17 @@ progressive_web_app/enabled=false
 SCENE_PACKS: dict[str, tuple[str, str]] = {
     "Selected scene": ("res://src/dependencies/lists-its-imports.tscn", "src/dependencies/by-path.ts"),
     "Missing import": ("res://broken-imports/imports-missing-and-excluded.tscn", ""),
+}
+
+# Packs of the Android main build, exported by test/export/check.py after it, each of one scene of res://pack/ with
+# its exclude filter and the options that name its main build. Only "Pack" exports; each other fails, naming why.
+PACK_MAIN_PRESET = 'typescript/pack/main_preset="Android"\n'
+PACKS: dict[str, tuple[str, str, str]] = {
+    "Pack": ("res://pack/thing.tscn", "", PACK_MAIN_PRESET),
+    "Pack missing import": ("res://pack/imports-missing.tscn", "", PACK_MAIN_PRESET),
+    "Pack excluding a module": ("res://pack/thing.tscn", "pack/sibling.ts", PACK_MAIN_PRESET),
+    "Pack naming its main build twice": ("res://pack/thing.tscn", "",
+                                         PACK_MAIN_PRESET + 'typescript/pack/main_fingerprints="test.typescript-fingerprints.json"\n'),
 }
 
 # Web presets that test/web/run.sh exports by name, each of which the extension's web export plugin must refuse: the
@@ -156,7 +168,11 @@ encrypt_directory=false
 
 
 def scene_pack_preset(index: int, name: str) -> str:
-    scene, exclude_filter = SCENE_PACKS[name]
+    if name in PACKS:
+        scene, exclude_filter, pack_options = PACKS[name]
+    else:
+        scene, exclude_filter = SCENE_PACKS[name]
+        pack_options = ""
     return f"""[preset.{index}]
 
 name="{name}"
@@ -179,15 +195,15 @@ encrypt_directory=false
 
 [preset.{index}.options]
 
-{ANDROID_OPTIONS}"""
+{ANDROID_OPTIONS}{pack_options}"""
 
 
 def export_presets() -> str:
     """The test project's export presets, the same on every machine: one per target, in PRESET_NAMES order, then the
-    SCENE_PACKS, then the REFUSED_WEB_PRESETS."""
-    first_refused = len(PRESET_NAMES) + len(SCENE_PACKS)
+    SCENE_PACKS, then the PACKS, then the REFUSED_WEB_PRESETS."""
+    first_refused = len(PRESET_NAMES) + len(SCENE_PACKS) + len(PACKS)
     return "\n".join([*(preset(index, target) for index, target in enumerate(PRESET_NAMES)),
-                      *(scene_pack_preset(len(PRESET_NAMES) + index, name) for index, name in enumerate(SCENE_PACKS)),
+                      *(scene_pack_preset(len(PRESET_NAMES) + index, name) for index, name in enumerate([*SCENE_PACKS, *PACKS])),
                       *(refused_web_preset(first_refused + index, name)
                         for index, name in enumerate(REFUSED_WEB_PRESETS))])
 

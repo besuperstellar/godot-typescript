@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <optional>
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -13,6 +14,7 @@
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "extension_files.h"
 #include "script_files.h"
 
 namespace jsb {
@@ -396,6 +398,15 @@ String settings_hash() {
 	return (JSON::stringify(imports, "", true, true) + "\n" + prelude + "\n").sha256_text();
 }
 
+jsb::ExtensionFileStamp stamp_of(const Dictionary& data) {
+	return jsb::ExtensionFileStamp{jsb::utf8_std_string(data.get("format", String())), jsb::utf8_std_string(data.get("layer", String())),
+		jsb::utf8_std_string(data.get("settings", String()))};
+}
+
+jsb::ExtensionFileStamp this_build_stamp(const String& format) {
+	return jsb::ExtensionFileStamp{jsb::utf8_std_string(format), jsb::layer_source_hash, jsb::utf8_std_string(settings_hash())};
+}
+
 const String& file_hash_locked(const String& path) {
 	const String* found = table().file_hashes.getptr(path);
 	if (found != nullptr) return *found;
@@ -436,14 +447,14 @@ void read_file_locked() {
 	}
 	Dictionary data = json->get_data();
 	table().file_problem_source = DeclarationsSource::stale;
-	if (String(data.get("format", String())) != DECLARATIONS_FORMAT) {
-		table().file_problem = String("has no usable entry: ") + path + " is in another format";
+	std::optional<jsb::Staleness> staleness = jsb::declarations_staleness(stamp_of(data), this_build_stamp(DECLARATIONS_FORMAT));
+	String why = staleness ? jsb::string_from_utf8(jsb::staleness_text(*staleness)) : String();
+	if (staleness == jsb::Staleness::OtherFormat) {
+		table().file_problem = String("has no usable entry: ") + path + " " + why;
 		table().file_problem_source = DeclarationsSource::unreadable;
-		table().manifest_problem = path + " is in another format";
-	} else if (String(data.get("layer", String())) != String(jsb::layer_source_hash))
-		table().file_problem = String("has a stale entry: ") + path + " was written by another build of the extension";
-	else if (String(data.get("settings", String())) != settings_hash())
-		table().file_problem = String("has a stale entry: ") + path + " was written for other typescript/imports or another prelude";
+		table().manifest_problem = path + " " + why;
+	} else if (staleness)
+		table().file_problem = String("has a stale entry: ") + path + " " + why;
 	table().statistics_read_usec = static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
 	// The list of the project's modules, and whether an export stripped the scripts, depend on neither the layer nor
 	// the settings.
@@ -582,7 +593,21 @@ bool is_expected_to_fail(const String& path) {
 	return std::find(settings->expected_to_fail.begin(), settings->expected_to_fail.end(), jsb::utf8_std_string(path)) != settings->expected_to_fail.end();
 }
 
-String declarations_file_text(bool stripped_at_export) {
+Dictionary this_build_file_stamp(const String& format) {
+	jsb::ExtensionFileStamp stamp = this_build_stamp(format);
+	Dictionary data;
+	data["format"] = format;
+	data["layer"] = jsb::string_from_utf8(stamp.layer);
+	data["settings"] = jsb::string_from_utf8(stamp.settings);
+	return data;
+}
+
+String file_staleness(const Dictionary& data, const String& expected_format) {
+	std::optional<jsb::Staleness> staleness = jsb::declarations_staleness(stamp_of(data), this_build_stamp(expected_format));
+	return staleness ? jsb::string_from_utf8(jsb::staleness_text(*staleness)) : String();
+}
+
+String declarations_file_text(bool stripped_at_export, const std::function<bool(const String&)>& admits_module) {
 	std::lock_guard<std::mutex> lock(table_mutex);
 	// A writer's run meanwhile (the headless writer, an export) changed the file: merge over what it wrote.
 	if (FileAccess::file_exists(DECLARATIONS_FILE) && FileAccess::get_modified_time(DECLARATIONS_FILE) != table().file_modified) table().file_read = false;
@@ -604,15 +629,16 @@ String declarations_file_text(bool stripped_at_export) {
 	}
 	// The file's old lists are merged in: a path the module settings now leave out goes from each.
 	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	auto kept = [&](const String& path) { return jsb::is_script_path(path, *settings) && (!admits_module || admits_module(path)); };
 	Array script_paths = scripts.keys();
 	for (int64_t at = 0; at < script_paths.size(); ++at)
-		if (is_expected_to_fail(script_paths[at]) || !jsb::is_script_path(script_paths[at], *settings)) scripts.erase(script_paths[at]);
+		if (is_expected_to_fail(script_paths[at]) || !kept(script_paths[at])) scripts.erase(script_paths[at]);
 	Array failed_paths = failed.keys();
 	for (int64_t at = 0; at < failed_paths.size(); ++at)
-		if (!jsb::is_script_path(failed_paths[at], *settings)) failed.erase(failed_paths[at]);
+		if (!kept(failed_paths[at])) failed.erase(failed_paths[at]);
 	PackedStringArray sorted;
 	for (const String& module : modules)
-		if (jsb::is_script_path(module, *settings)) sorted.push_back(module);
+		if (kept(module)) sorted.push_back(module);
 	sorted.sort();
 	Dictionary data;
 	data["format"] = DECLARATIONS_FORMAT;

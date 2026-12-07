@@ -114,6 +114,8 @@ The module rules that need neither Godot nor V8 are plain C++, so they're tested
 
 Both scripts take the executable's path, run its subcommands, and exit 1 on a difference. The scanner's known gap, which `test/native/scanner/known-gap.ts` shows, is the one difference allowed.
 
+A module's fingerprint needs amaro, which the extension runs in V8. So its comparison runs Godot. `test/native/compare_fingerprints.mjs` exports a scratch project holding a copy of every `.ts` in `test/`, `examples/` and `generator/`. Each fingerprint the export wrote must equal the pinned amaro package's `transform` mode output, run in Node and hashed the same way. It also checks that comments, whitespace and types leave a fingerprint alone, and that a changed expression changes it.
+
 ### The test project
 
 - **The suite** (`test/suite.tscn`, with its checks in `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after an `[expected error]` line comes from a check that causes an error, to show that the extension reports it.
@@ -228,7 +230,9 @@ Every version this repository depends on is pinned:
 
 ### amaro
 
-amaro moves with the Node you develop with, so scripts strip in Godot as they do in Node. Change `AMARO_VERSION` and `AMARO_SHA512` (npm's `integrity` for the version, as hex), then run `make test`. Its export check compares each exported script with the pinned package's output. Its last line says whether the Node running it bundles the same amaro.
+amaro is pinned on its own, and you upgrade it on purpose. It doesn't move with Node, so the Node you or CI run can bundle another amaro. The tests compare the extension's output with the pinned package's, which they run in Node.
+
+To upgrade it, change `AMARO_VERSION` and `AMARO_SHA512` (npm's `integrity` for the version, as hex), then run `make test`. Every module's fingerprint includes amaro's version, so an upgrade changes them all.
 
 ## Releases
 

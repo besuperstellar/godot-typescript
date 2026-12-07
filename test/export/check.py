@@ -8,7 +8,13 @@ prelude. An export with a .ts that cannot be stripped exits non-zero, names the 
 A pack of one scene (export_presets.SCENE_PACKS) holds its script and every module the script imports, also when
 Godot's cached dependencies are empty, but no module the preset's exclude filter names, and no .ts that doesn't exist.
 A cache with every .ts's dependencies emptied and no dependency-scan.json is filled again by the next two editor
-starts. The test project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack
+starts. The main export holds each module's fingerprint, and writes the same fingerprints file into the project and
+beside the pack. The "Pack" preset (export_presets.PACKS) then exports res://pack/ against it: the pack holds its
+modules, its header and an entry per module, which lists the main modules it relies on with their fingerprints, and no
+module of the main build and no declarations file. Every other pack export fails, naming the fix: before the main
+build's fingerprints file exists, with that file from another build, with both pack options set, with an import of a
+missing file or of a module the pack's preset excludes, and after a main module the pack relies on changed in the
+checkout, but not after a change only to its comments and whitespace. The test project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack
 begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after test/import.sh
 (test/run.sh does), so Godot's first-import crash cannot end an export."""
 
@@ -50,6 +56,14 @@ DEPENDENCIES = "src/dependencies/"
 SELECTED_SCENE_MODULES = ["imported/imported-statically.ts", *(DEPENDENCIES + name for name in
                           ["cycle-a.ts", "cycle-b.ts", "helper.ts", "lists-its-imports.ts", "reexported.ts"])]
 TS_PLUGIN_EXPORT_BEGIN = '[ts-plugin] _export_begin preset "Android" custom features ""'
+TYPESCRIPT_FILES = ".godot/typescript/"
+MAIN_BUILD_FINGERPRINTS = PROJECT / ".godot" / "typescript" / "main-builds" / "Android.json"
+MAIN_BUILD_FINGERPRINTS_FORMAT = "godot-typescript-main-build-fingerprints/1"
+PACK_MODULES = ["pack/sibling.ts", "pack/thing.ts"]
+# What thing.ts reaches in the main build: imported by res:// path, relatively, through typescript/imports, and
+# through shared.ts.
+PACK_RELIES_ON = ["res://imported/imported-statically.ts", "res://src/packs/relative.ts", "res://src/packs/shared-base.ts", "res://src/packs/shared.ts"]
+SHARED = SOURCES / "packs" / "shared.ts"
 MISSING_IMPORT_WARNING = ("TypeScript: res://broken-imports/missing.ts doesn't exist, and "
                           "res://broken-imports/imports-missing-and-excluded.ts imports it: the export leaves it out")
 
@@ -150,7 +164,92 @@ def check_refused() -> None:
 
 def scripts_in(pack: Path) -> list[str]:
     with zipfile.ZipFile(pack) as archive:
-        return sorted(name for name in archive.namelist() if name.endswith(".ts"))
+        return sorted(name for name in archive.namelist() if name.endswith(".ts") and not name.startswith(TYPESCRIPT_FILES))
+
+
+def check_fingerprints(pack: Path) -> dict[str, str]:
+    """The main export's fingerprints: one per module beside it in the pack, and the fingerprints file, the same in the
+    project and beside the pack. Returns the file's modules."""
+    beside = pack.with_name(pack.stem + ".typescript-fingerprints.json")
+    expect("the main export writes its fingerprints file beside it and into the project", beside.is_file() and MAIN_BUILD_FINGERPRINTS.is_file())
+    expect("the two copies are the same", beside.read_bytes() == MAIN_BUILD_FINGERPRINTS.read_bytes())
+    fingerprints = json.loads(beside.read_text())
+    expect("the file is stamped with its format and this build's hashes",
+           fingerprints.get("format") == MAIN_BUILD_FINGERPRINTS_FORMAT and bool(fingerprints.get("layer")) and bool(fingerprints.get("settings")), str(fingerprints)[:400])
+    modules: dict[str, str] = fingerprints["modules"]
+    exported = scripts_in(pack)
+    expect("it lists each module the export holds", sorted(modules) == ["res://" + name for name in exported],
+           f"listed {sorted(modules)[:5]}…\nexported {exported[:5]}…")
+    expect("it lists no module of res://pack/", not [module for module in modules if module.startswith("res://pack/")])
+    with zipfile.ZipFile(pack) as archive:
+        names = set(archive.namelist())
+        unequal = [name for name in exported
+                   if f"{TYPESCRIPT_FILES}fingerprints/{name}" not in names or archive.read(f"{TYPESCRIPT_FILES}fingerprints/{name}").decode() != modules["res://" + name]]
+    expect("the pack holds each module's fingerprint beside it, the one the file lists", not unequal, "\n".join(unequal))
+    expect("each fingerprint is a SHA-256", all(re.fullmatch(r"[0-9a-f]{64}", fingerprint) for fingerprint in modules.values()))
+    return modules
+
+
+def expect_pack_refused(name: str, preset: str, *message: str) -> None:
+    refused = OUTPUT / "refused-pack.zip"
+    exported = export_pack(refused, preset)
+    output = exported.stdout + exported.stderr
+    expect(f"{name}: the pack export exits non-zero and leaves nothing at its path", exported.returncode != 0 and not refused.exists(), output[-4000:])
+    expect(f"{name}: it says why and what to do", all(part in output for part in message), output[-4000:])
+
+
+def check_packs(main: Path, main_fingerprints: dict[str, str]) -> None:
+    pack = OUTPUT / "pack.zip"
+    exported = export_pack(pack, "Pack")
+    expect("a pack of the main build exits 0", exported.returncode == 0 and pack.exists(), (exported.stdout + exported.stderr)[-4000:])
+    expect("it holds its own modules and none of the main build's", scripts_in(pack) == PACK_MODULES, "\n".join(scripts_in(pack)))
+    with zipfile.ZipFile(pack) as archive:
+        names = set(archive.namelist())
+        expect("it holds no declarations file, which would replace the main build's", DECLARATIONS not in names)
+        header = json.loads(archive.read(f"{TYPESCRIPT_FILES}packs/pack.json"))
+        with zipfile.ZipFile(main) as main_archive:
+            declarations_stamp = {key: json.loads(main_archive.read(DECLARATIONS)).get(key) for key in ("format", "layer", "settings")}
+        expect("its header is a declarations file's stamp with no module, marked stripped_at_export",
+               {key: header.get(key) for key in declarations_stamp} == declarations_stamp and header.get("stripped_at_export") is True
+               and header["modules"] == [] and header["scripts"] == {} and header["failed"] == {}, str(header))
+        entries = sorted(name for name in names if name.startswith(f"{TYPESCRIPT_FILES}packs/pack/"))
+        expect("it holds one entry per module", entries == [f"{TYPESCRIPT_FILES}packs/pack/{module}.json" for module in PACK_MODULES], "\n".join(entries))
+        thing = json.loads(archive.read(f"{TYPESCRIPT_FILES}packs/pack/pack/thing.ts.json"))
+        expect("a script's entry holds its declarations", "declaration" in thing.get("script", {}), str(thing)[:400])
+        expect("and the main modules it relies on, through any number of imports, with the main build's fingerprints",
+               thing["relies_on"] == {module: main_fingerprints[module] for module in PACK_RELIES_ON}, str(thing["relies_on"]))
+        fingerprints = sorted(name for name in names if name.startswith(f"{TYPESCRIPT_FILES}fingerprints/"))
+        expect("it holds its own modules' fingerprints only", fingerprints == [f"{TYPESCRIPT_FILES}fingerprints/{module}" for module in PACK_MODULES], "\n".join(fingerprints))
+    expect("a pack writes no fingerprints file", not pack.with_name("pack.typescript-fingerprints.json").exists())
+
+    expect_pack_refused("both pack options set", "Pack naming its main build twice",
+                        "typescript/pack/main_preset and typescript/pack/main_fingerprints are both set")
+    expect_pack_refused("an import of a missing file", "Pack missing import",
+                        "res://pack/missing.ts doesn't exist, and res://pack/imports-missing.ts imports it: the pack can't carry it, and the main build doesn't have it")
+    expect_pack_refused("an import of a module the pack's preset excludes", "Pack excluding a module",
+                        "res://pack/thing.ts imports res://pack/sibling.ts, which the pack's preset excludes and the main build doesn't have")
+    recorded = MAIN_BUILD_FINGERPRINTS.read_bytes()
+    try:
+        stale = json.loads(recorded)
+        stale["layer"] = "another build"
+        MAIN_BUILD_FINGERPRINTS.write_text(json.dumps(stale))
+        expect_pack_refused("a fingerprints file from another build", "Pack",
+                            "res://.godot/typescript/main-builds/Android.json was written by another build of the extension: export the main build again")
+        MAIN_BUILD_FINGERPRINTS.unlink()
+        expect_pack_refused("no fingerprints file", "Pack", "no fingerprints file at res://.godot/typescript/main-builds/Android.json: export the preset Android first")
+    finally:
+        MAIN_BUILD_FINGERPRINTS.write_bytes(recorded)
+    source = SHARED.read_bytes()
+    try:
+        SHARED.write_text(source.decode() + "export const changed = 1;\n")
+        expect_pack_refused("a main module the pack relies on changed", "Pack", "res://src/packs/shared.ts, which ",
+                            "has changed since the main build: its fingerprint here isn't the one res://.godot/typescript/main-builds/Android.json holds. "
+                            "Export the main build again, or export the pack from the main build's sources")
+        SHARED.write_text("// A comment the main build's copy doesn't have.\n" + source.decode().replace("export const token = { base };", "export  const token = {\n\tbase,\n};"))
+        exported = export_pack(pack, "Pack")
+        expect("a change to only its comments and whitespace doesn't refuse the pack", exported.returncode == 0 and pack.exists(), (exported.stdout + exported.stderr)[-4000:])
+    finally:
+        SHARED.write_bytes(source)
 
 
 def empty_cached_dependencies() -> None:
@@ -225,9 +324,11 @@ def main() -> None:
     expect("the TypeScript export plugin reads the preset as the export begins", TS_PLUGIN_EXPORT_BEGIN in exported.stdout.splitlines(),
            "\n".join(line for line in exported.stdout.splitlines() if line.startswith("[ts-plugin]")))
     check_contents(pack)
+    main_fingerprints = check_fingerprints(pack)
     check_exported_run(pack)
     check_refused()
     check_scene_packs()
+    check_packs(pack, main_fingerprints)
     check_dependency_refresh()
 
 

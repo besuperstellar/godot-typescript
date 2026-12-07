@@ -9,6 +9,7 @@
 #include <godot_cpp/variant/string.hpp>
 
 #include "module_settings.h"
+#include "pack_export.h"
 
 // The web half of the export plugin, as pure decisions: what a web export of a project with scripts writes beside
 // index.html, or why it is refused. The plugin gathers (export_plugin.cpp's _export_file), this plans, and the plugin
@@ -33,8 +34,9 @@ struct WebExportPlan {
 	String csp_hashes;                                     // typescript/csp-hashes.txt
 };
 
-// Whether the web half acts on this export: a web export that packs a module or the extension itself.
-bool web_export_applies(const PackedStringArray& features, bool packed_module, bool packed_extension);
+// Whether the web half acts on this export: a web export of a main build that packs a module or the extension itself.
+// A pack's modules aren't the page's: its export leaves index.html alone, and needs no extension of its own.
+bool web_export_applies(const ExportKind& kind, const PackedStringArray& features, bool packed_module, bool packed_extension);
 WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& html);
 
 // The parts, each pure. The import map: "godot", every module by its res:// path, and the project's bare names, each

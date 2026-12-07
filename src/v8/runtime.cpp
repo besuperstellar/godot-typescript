@@ -962,12 +962,12 @@ v8::MaybeLocal<v8::Module> Runtime::compile_module(const String& source, const S
 	return scope.Escape(module);
 }
 
-bool Runtime::strip_types(const String& source, const String& path, String& stripped, String& error) {
+bool Runtime::strip_types(const String& source, const String& path, StripMode mode, String& stripped, String& error) {
 	if (type_stripper == nullptr) {
 		error = path + String(": the JavaScript runtime has shut down");
 		return false;
 	}
-	return type_stripper->strip(source, path, stripped, error);
+	return type_stripper->strip(source, path, mode, stripped, error);
 }
 
 v8::MaybeLocal<v8::Module> Runtime::module_at(const String& path, String& error) {

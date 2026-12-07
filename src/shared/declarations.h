@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -104,8 +105,13 @@ PackedStringArray module_manifest(String& problem);
 // Whether typescript/modules/expected_to_fail lists the module: it fails on purpose.
 bool is_expected_to_fail(const String& path);
 // The table as the file's text: compact JSON, object keys sorted, with this build's `layer` and `settings`, merged
-// over the file as it is on disk. An export's copy passes true, and is written before it strips any script.
-String declarations_file_text(bool stripped_at_export);
+// over the file as it is on disk. An export's copy passes true, and is written before it strips any script. With
+// admits_module, the lists hold only the modules it admits: a pack's header admits none.
+String declarations_file_text(bool stripped_at_export, const std::function<bool(const String&)>& admits_module = nullptr);
+// The `format`, `layer` and `settings` that mark a file of the extension's (src/shared/extension_files.h) as this
+// build's, and why a file holding `data` isn't ("was written by another build of the extension"; empty when it is).
+Dictionary this_build_file_stamp(const String& format);
+String file_staleness(const Dictionary& data, const String& expected_format);
 // <name>.<pid>.tmp, then a rename over the file.
 bool write_declarations_file(const String& text);
 // TypeScriptLanguage::_frame, in the editor: at most once a frame, when a compile changed the table.

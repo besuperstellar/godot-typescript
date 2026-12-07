@@ -1,10 +1,10 @@
 """The page part of a web export of the test project (test/web/run.sh runs it after the export): the layout beside
 index.html, the import map before every other <script, one entry per packed module (equal to the files on disk, every
-.ts of the project and no .js) and each typescript/imports bare name, and no other; each module ending with the
-line that registers it with the page; the loader's manifest equal to the packed modules and its start manifest to the
-prelude and the modules under typescript/modules/evaluate_at_start, each preloaded by a link before the loader; the
-start hook directly after index.js; scripts/.gdignore; and typescript/csp-hashes.txt equal to the SHA-256 of each
-inline <script> and <style>, computed here over the page.
+.ts of the project but res://pack/, which the main presets leave out, and no .js) and each typescript/imports bare
+name, and no other; each module ending with the line that registers it with the page; the loader's manifest equal to
+the packed modules and its start manifest to the prelude and the modules under typescript/modules/evaluate_at_start,
+each preloaded by a link before the loader; the start hook directly after index.js; scripts/.gdignore; and
+typescript/csp-hashes.txt equal to the SHA-256 of each inline <script> and <style>, computed here over the page.
 
     python3 check_export.py <export folder> <project folder>
 
@@ -72,7 +72,7 @@ def main(folder: Path, project: Path) -> None:
     expect("each module ends with the line that registers it with the page", not unregistered, f"{unregistered}")
     sources = sorted("res://" + path.relative_to(project).as_posix() for path in project.rglob("*")
                      if path.suffix == ".ts" and not path.name.endswith(".d.ts") and path.is_file()
-                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native", "types")
+                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native", "types", "pack")
                      and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith("src/excluded/"))
     missing = [path for path in sources if path not in modules]
     expect("every module of the project is packed", not missing, f"missing {missing}")
