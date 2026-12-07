@@ -58,9 +58,34 @@ npx --yes --package typescript@6 tsc --listFilesOnly
 
 Run `tsc` with TypeScript 6 (`npx --yes --package typescript@6 tsc`), in CI too. `erasableSyntaxOnly`, `verbatimModuleSyntax` and `allowImportingTsExtensions` refuse what the extension can't run ([scripting.md](scripting.md#check-types)). Godot ignores `tsconfig.json` and `.d.ts` files.
 
+If `typescript/modules/exclude` leaves files out, put the same patterns in `tsconfig.json`'s `exclude`, so `tsc` skips what Godot skips. Note that `tsc` still checks an excluded file that an included one imports.
+
+```jsonc
+{
+  // compilerOptions as in the README
+  "include": ["*.ts", "game/**/*.ts", "addons/typescript/types/godot.d.ts"],
+  // the same lines as typescript/modules/exclude
+  "exclude": ["**/*.test.ts", "**/*.config.ts", "**/__fixtures__/", "**/node_modules/"]
+}
+```
+
+## Leave files out of Godot
+
+`typescript/modules/include` and `typescript/modules/exclude` decide which `.ts` files Godot loads, such as leaving out a package's tests and configs. [scripting.md](scripting.md#leave-tests-and-configs-out-of-godot) says how to write them.
+
+### Delete leftover `.uid` files
+
+A `.uid` that Godot wrote before you excluded its `.ts` stays beside it. Godot keeps its uid registered, and ships it in every export's uid cache. The editor warns once each time it starts, naming how many there are and up to five of them:
+
+```text
+TypeScript: 3 .uid files belong to a .ts typescript/modules/include or exclude leaves out: res://lib/math.test.ts.uid, res://lib/vite.config.ts.uid, res://lib/__fixtures__/data.ts.uid. Godot keeps their uids registered and ships them in exports' uid caches. Delete these .uid files.
+```
+
+The editor never deletes them itself, since one mistaken pattern would delete every script's `.uid`. Delete them, and remove them from version control.
+
 ## Export
 
-An export ships each script as stripped JavaScript under its own path, so `res://<name>.ts` loads it. Its declarations file says the scripts are stripped. A `.ts` that can't be stripped fails the export, and nothing is left at its path. Only `.ts` files are scripts, so an export leaves out every `.js` file.
+An export ships each script as stripped JavaScript under its own path, so `res://<name>.ts` loads it. Its declarations file says the scripts are stripped. A `.ts` that can't be stripped fails the export, and nothing is left at its path. Godot loads only `.ts` files, so an export leaves out every `.js` file, and every `.ts` the module settings leave out ([Leave files out of Godot](#leave-files-out-of-godot)).
 
 ### Set up the presets
 
@@ -123,13 +148,44 @@ textures/vram_compression/import_etc2_astc=true
 
 ### What each platform needs
 
-- **Export every resource** (`export_filter="all_resources"`). A preset that exports selected scenes can miss a module no scene names.
+- **Export every resource** (`export_filter="all_resources"`). A preset that exports selected scenes holds the modules their scripts import, but misses one that only `import()` or `evaluate_ahead` loads ([Export selected scenes and packs](#export-selected-scenes-and-packs)).
 - **macOS needs a bundle identifier,** `application/bundle_identifier`, or Godot refuses the export. `codesign/codesign=3` with `codesign/identity="-"` signs the app ad hoc with Xcode's `codesign`.
 - **macOS needs the JIT entitlement,** `codesign/entitlements/allow_jit_code_execution`. Without it, a signed game with a hardened runtime aborts as its first script loads, with `Fatal process out of memory: Failed to reserve virtual memory for CodeRange`. The library loads on macOS 12 or later.
 - **Android needs Android 10 (API 29) or later,** and `arm64-v8a` only. The library uses thread-local storage, which Android's loader supports from Android 10, so on Android 7 to 9 the game installs but its scripts don't load. A Gradle build can keep the game off those devices with `gradle_build/min_sdk` 29. A plain export (`gradle_build/use_gradle_build=false`, as in the hello game) keeps Godot's minimum, Android 7. The library's segments are aligned to 16 KB, so it loads on devices with 16 KB pages.
 - **Linux needs glibc 2.35 or later** (Ubuntu 22.04, Debian 12, Fedora 36).
 - **Your game gets bigger.** An APK grows by 50 MB, stored uncompressed so Android maps the library in place. A macOS zip grows by about 18 MB, and a Linux tarball by about 22 MB.
 - **Export from macOS arm64 or Linux x86_64.** The exporting editor loads the extension to strip the scripts. On Windows, an Intel Mac or a Linux older than glibc 2.35, it can't, and the export leaves every script out.
+
+### Export selected scenes and packs
+
+An export holds each script Godot gives it, and every module that script imports statically, through any number of imports. So an export of selected scenes, or a resource pack, holds the modules its scenes' scripts need.
+
+Here, a preset exports only `res://levels/forest.tscn`, which attaches this script:
+
+```ts
+// levels/forest.ts
+import { Node2D, script } from "godot";
+import { plant_trees } from "./trees.ts";
+
+export default class Forest extends script(Node2D, {}) {
+  override async _ready(): Promise<void> {
+    plant_trees(this);
+    const { start_rain } = await import("./weather.ts");
+    start_rain(this);
+  }
+}
+```
+
+The export holds `forest.ts`, `trees.ts` and every module `trees.ts` imports. It leaves out `weather.ts`, which only `import()` loads.
+
+- **A pack grows** by every module its scripts import, the main game's included.
+- **The preset's `exclude_filter` still wins.** A module it names is left out, such as the main game's modules in a pack. An import of it then needs the module from elsewhere, or fails when the game runs.
+- **`import()` and `evaluate_ahead` aren't followed.** Export every resource for a module only they load.
+- **An import of a missing file** is left out with a warning, and the export stores nothing at its path:
+
+  ```text
+  TypeScript: res://game/missing.ts doesn't exist, and res://game/level.ts imports it: the export leaves it out
+  ```
 
 ## Export for the web
 
@@ -221,4 +277,5 @@ Both checks use only Python 3's standard library, so they run wherever Godot exp
   rm -rf addons/typescript && unzip godot-typescript.zip
   ```
 
+- **The first editor start after an upgrade may take a little longer,** while Godot rereads your scripts' imports.
 - **Some changes break your game's scripts.** A release says so in its notes when it changes any of these: a check's command line or exit codes, `make install`'s variables or output, the zip's name or its `addons/typescript/` root, or `SHA256SUMS`'s format. Update your game's scripts that use them in the same change that takes the release.

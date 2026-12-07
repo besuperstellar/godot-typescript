@@ -17,7 +17,7 @@ You'll need cmake 3.24 or later, ninja, Node 24 or later, Python 3, and Godot 4.
 | Command | What it does |
 | --- | --- |
 | `make` | builds this computer's library into `build/addon/` |
-| `make test` | the type checks, the tools' tests, the suite, the editor and export checks, the hello game |
+| `make test` | the type checks, the tools' tests, the host tests, the suite, the editor and export checks, the hello game |
 | `make test-debugger` | the debugger, through the adapter VS Code and Zed use |
 | `make test-export PLATFORMS="macos web android"` | exports the test project and the hello game, and runs them |
 | `make help` | lists every target |
@@ -101,7 +101,18 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 
 1. `tsc` over the generator, the test project and the hello game.
 2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
-3. The test project (`test/run.sh`), and the hello game headless.
+3. The host tests ([below](#the-host-tests)).
+4. The test project (`test/run.sh`), and the hello game headless.
+
+### The host tests
+
+The module rules that need neither Godot nor V8 are plain C++, so they're tested on their own, against the tools they copy. They're the patterns of `typescript/modules/include` and `exclude`, the import scanner, the file-system pass, the export's import closure and the rewrites of a move.
+
+- **`typescript-native-tests`** is built from `test/native/native_tests.cpp` beside this computer's library, in `build/intermediate/cmake/macos/` or `linux/`. It isn't built when cross-compiling. Run with no arguments, it runs its own cases and ends with `[native-test] end passed=… failed=0`.
+- **`test/native/compare_patterns.mjs`** compares the patterns with TypeScript's reading of `tsconfig.json`'s `exclude`, each as an include and as an exclude, over a package-shaped tree of files.
+- **`test/native/compare_imports.mjs`** compares the import scanner with V8's module requests for Node's type-stripped text, and its type-only imports with TypeScript's parser. It reads every `.ts` in `test/`, `examples/` and `generator/`, and the hard cases in `test/native/scanner/`. `test/native/.gdignore` keeps the test project from taking those as scripts.
+
+Both scripts take the executable's path, run its subcommands, and exit 1 on a difference. The scanner's known gap, which `test/native/scanner/known-gap.ts` shows, is the one difference allowed.
 
 ### The test project
 

@@ -95,7 +95,7 @@ export default class Player extends script(Node2D, {
 
 Everything Godot has comes from the `godot` module. That's every class, singleton, enum, constant and utility function, typed from Godot's API. `new Label()` creates an engine object. `new Player()` creates a `Node2D` with the script attached, as a scene does.
 
-Name your files in kebab-case, such as `player-ship.ts`, as Godot's attach-script dialog does. Godot writes a `.uid` file beside each `.ts`. Commit it.
+Name your files in kebab-case, such as `player-ship.ts`, as Godot's attach-script dialog does. Godot writes a `.uid` file beside each script. Commit it.
 
 ## Declare what the inspector shows
 
@@ -416,6 +416,58 @@ import settings from "#game/settings";
 - **`import()`** loads a module later, and that module may use top-level `await`.
 - **`import.meta.url`** is the script's `res://` path natively, and its page URL on the web.
 - **npm packages** are bundled into the script that uses them, since the extension has no `node_modules` resolution.
+- **Godot sees a script's static imports as its dependencies.** `ResourceLoader.get_dependencies` lists them, and so do the editor's dependency views, such as the warning when you delete a file another script imports.
+
+### Leave tests and configs out of Godot
+
+A package often keeps its tests, configs and Node-only code beside its source. Godot loads every `.ts` by default, and a web export fails on any of them that throws as it's evaluated. Leave them out with `typescript/modules/exclude`:
+
+```ini
+[typescript]
+
+; read like tsconfig.json's exclude
+modules/exclude=PackedStringArray("**/*.test.ts", "**/*.config.ts", "**/__fixtures__/", "**/node_modules/")
+```
+
+Godot loads a `.ts` when a pattern in `typescript/modules/include` names it and none in `typescript/modules/exclude` does. `include` is `res://` by default, which names every file.
+
+The patterns read as `tsconfig.json`'s `exclude` reads them, so you can copy the same lines into both ([game-setup.md](game-setup.md#type-check-the-games-scripts)):
+
+| Pattern | Names | Doesn't name |
+| --- | --- | --- |
+| `*.test.ts` | `res://cast.test.ts` | `res://lib/cast.test.ts` |
+| `**/*.test.ts` | `res://cast.test.ts`, `res://lib/deep/cast.test.ts` | `res://lib/cast.ts` |
+| `lib/*/src/*.ts` | `res://lib/pkg/src/cast.ts` | `res://lib/pkg/src/deep/cast.ts` |
+| `lib/c?st.ts` | `res://lib/cast.ts` | `res://lib/coast.ts` |
+| `**/__fixtures__/` | `res://lib/__fixtures__/nested/data.ts` | `res://lib/fixtures.ts` |
+| `res://lib/pkg/scripts` | `res://lib/pkg/scripts/tool.ts` | `res://lib/pkg/scripts.ts` |
+
+- `res://` at the start is optional, and `res://` alone names every file.
+- A pattern ending in `/` names only folders.
+- Case matters, as it does in an export's pack and on Linux and Android.
+
+Godot ignores a file the settings leave out. You can't attach it, import it or export it. Importing it fails, naming the setting and the pattern:
+
+```text
+import './math.test.ts': res://lib/math.test.ts is not a script: typescript/modules/exclude leaves it out ("**/*.test.ts")
+```
+
+- **On the web,** the page's import map has no entry for the file. So the import fails with the browser's own message, which names the file but not the setting.
+- **Godot's new-script dialog** refuses an excluded name, with the same reason.
+- **The editor follows a change at once,** with no restart. That holds for every `typescript/modules/` setting and for `typescript/imports`. A file you exclude loses its type, and one you include again gets it back. A module the editor already evaluated keeps its old imports until the editor restarts.
+- **A `.uid` written before you excluded its file** stays, and the editor warns about it ([game-setup.md](game-setup.md#leave-files-out-of-godot)).
+
+### Move files in the editor
+
+When you move or rename a `.ts`, or a folder holding some, in Godot's FileSystem dock, the editor rewrites the imports that named it. So they keep working.
+
+- **Every `.ts` that imported a moved file is rewritten.** That includes excluded `.ts` files, `.d.ts` files, and the moved files' own relative imports.
+- **Each import keeps its form.** A `res://` path stays a `res://` path, a relative one stays relative, and its quotes stay. `import type` is rewritten too.
+- **A `typescript/imports` name stays as written.** Its value moves with the file instead, and the editor saves `project.godot`.
+- **Duplicating a folder** gives you copies that import each other, not the originals.
+- **An open script tab reloads** with the rewritten text. A tab with unsaved edits gets Godot's dialog asking whether to reload.
+- **`import()` isn't rewritten.** Fix a dynamic import of a moved file by hand.
+- **A move outside the editor,** such as `git mv`, rewrites nothing.
 
 ### Evaluate modules before the scenes need them
 
@@ -466,7 +518,7 @@ modules/evaluate_at_start=PackedStringArray("res://scripts/", "res://game/")
 
 `tsc` checks every script against `addons/typescript/types/godot.d.ts`, with the `tsconfig.json` in [game-setup.md](game-setup.md#type-check-the-games-scripts).
 
-Only `.ts` files are scripts. Godot ignores a `.js` file, such as one under `node_modules/` or a tool's.
+Godot loads only `.ts` files, and only those the module settings keep ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)). It ignores a `.js` file, such as one under `node_modules/` or a tool's.
 
 The extension runs each `.ts` as written. As it loads a script, it replaces each type with spaces and runs the rest, so lines and columns stay the same. This works only for erasable TypeScript, the syntax that stays valid once the types are removed. With `erasableSyntaxOnly` on, `tsc` refuses the rest:
 
@@ -566,10 +618,14 @@ You debug scripts in VS Code or Zed as you would a Node program. You get breakpo
 
 Every setting goes under `[typescript]` in `project.godot`.
 
+Godot's Project Settings dialog lists a `typescript/` setting only once `project.godot` has it. So add one by its full name, such as `typescript/modules/exclude`, with Advanced Settings on, or write it in the file.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `prelude` | none | a script that runs before any other |
 | `imports` | none | maps bare module names to scripts, as a web import map does |
+| `modules/include` | `res://` | patterns naming the `.ts` files Godot loads ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)) |
+| `modules/exclude` | none | patterns naming the `.ts` files Godot doesn't load, though `include` names them |
 | `modules/evaluate_at_start` | none | folders (ending in `/`) or files whose modules are evaluated when JavaScript starts |
 | `modules/expected_to_fail` | none | modules whose evaluation fails on purpose, which never fail an export |
 | `release_budget_ms` | `2` | how long each frame may spend freeing objects after a garbage collection |

@@ -1145,7 +1145,7 @@ Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t
 	return script;
 }
 
-// The scripts the file imports statically (jsb::imported_scripts), so an export of the file's scene carries them and
+// The scripts the file imports statically (jsb::imported_scripts), so an export of the file's scene holds them and
 // the editor's views of dependencies see them. Godot keeps a file's dependencies cached while its time is unchanged:
 // TypeScriptEditorPlugin has it ask again for every .ts when dependency_sources_hash changes.
 PackedStringArray TypeScriptLoader::_get_dependencies(const String& path, bool add_types) const {
