@@ -119,7 +119,7 @@ set_target_properties(typescript PROPERTIES
 # `make test` runs them, and compares the matcher with TypeScript and the import scanner with V8.
 if(NOT CMAKE_CROSSCOMPILING)
   add_executable(typescript-native-tests test/native/native_tests.cpp src/shared/module_patterns.cpp src/shared/import_scanner.cpp
-    src/v8/file_system_pass.cpp src/v8/import_closure.cpp)
+    src/shared/import_rewrites.cpp src/v8/file_system_pass.cpp src/v8/import_closure.cpp)
   target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
 endif()
 

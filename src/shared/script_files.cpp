@@ -91,7 +91,7 @@ std::vector<ResolvedImport> resolved_imports(std::string_view text, const String
 	std::vector<ResolvedImport> resolved;
 	for (const ScannedImport& scanned : scan_static_imports(text)) {
 		String specifier = string_from_utf8(scanned.specifier);
-		resolved.push_back(ResolvedImport{scanned.literal_begin, scanned.literal_end, specifier, resolve_import(specifier, path, settings)});
+		resolved.push_back(ResolvedImport{scanned.literal_begin, scanned.literal_end, specifier, resolve_import(specifier, path, settings), scanned.type_only});
 	}
 	return resolved;
 }
@@ -100,10 +100,21 @@ std::vector<String> imported_scripts(std::string_view text, const String& path, 
 	std::vector<String> scripts;
 	for (const ResolvedImport& imported : resolved_imports(text, path, settings)) {
 		const ImportResolution& resolution = imported.resolution;
-		if (resolution.outcome != ImportOutcome::Script || resolution.path == path) continue;
+		if (imported.type_only || resolution.outcome != ImportOutcome::Script || resolution.path == path) continue;
 		if (std::find(scripts.begin(), scripts.end(), resolution.path) == scripts.end()) scripts.push_back(resolution.path);
 	}
 	return scripts;
+}
+
+ModuleBeforeMove module_before_move(const String& path, const String& old_path, std::string text, const ModuleSettings& settings) {
+	ModuleBeforeMove module{utf8_std_string(path), utf8_std_string(old_path), std::move(text), {}};
+	for (const ResolvedImport& imported : resolved_imports(module.text, old_path, settings)) {
+		ImportOutcome outcome = imported.resolution.outcome;
+		bool names_a_ts = outcome == ImportOutcome::Script || outcome == ImportOutcome::ExcludedTypeScript;
+		module.imports.push_back(ImportBeforeMove{imported.literal_begin, imported.literal_end, utf8_std_string(imported.specifier),
+				names_a_ts ? utf8_std_string(imported.resolution.path) : std::string()});
+	}
+	return module;
 }
 
 std::string utf8_std_string(const String& text) {

@@ -6,8 +6,9 @@
 //     reads res:// paths, one a line, and prints "<path>\tscript", "<path>\tinclude" or "<path>\texclude\t<pattern>"
 //     for each, with the pattern as the setting's only one. compare_patterns.mjs compares that with TypeScript.
 //   typescript-native-tests scan-imports
-//     reads file paths, one a line, and prints {"file": <path>, "imports": [<specifier>, …]} for each, one a line, the
-//     specifiers scan_static_imports finds in order. compare_imports.mjs compares that with V8.
+//     reads file paths, one a line, and prints {"file": <path>, "imports": [<specifier>, …], "type_only": […]} for
+//     each, one a line: the specifiers scan_static_imports finds, in order, type-only ones apart. compare_imports.mjs
+//     compares the first with V8's module requests, and the second with TypeScript's parser.
 
 #include <algorithm>
 #include <cstdio>
@@ -22,6 +23,7 @@
 
 #include "file_system_pass.h"
 #include "import_closure.h"
+#include "import_rewrites.h"
 #include "import_scanner.h"
 #include "module_patterns.h"
 #include "module_settings.h"
@@ -126,15 +128,19 @@ void check_leftover_uid_warning() {
 			many.find("res://6.test.ts.uid") == std::string::npos, many);
 }
 
-std::vector<std::string> specifiers(const std::string& text) {
+// The specifiers of the module requests (type_only false) or of the type-only imports (true).
+std::vector<std::string> specifiers(const std::string& text, bool type_only = false) {
 	std::vector<std::string> found;
-	for (const jsb::ScannedImport& scanned : jsb::scan_static_imports(text)) found.push_back(scanned.specifier);
+	for (const jsb::ScannedImport& scanned : jsb::scan_static_imports(text))
+		if (scanned.type_only == type_only) found.push_back(scanned.specifier);
 	return found;
 }
 
-void check_scanned(const std::string& name, const std::string& text, const std::vector<std::string>& expected) {
+void check_scanned(const std::string& name, const std::string& text, const std::vector<std::string>& expected,
+		const std::vector<std::string>& expected_type_only = {}) {
 	std::vector<std::string> found = specifiers(text);
-	check(name, found == expected, joined(found));
+	std::vector<std::string> type_only = specifiers(text, true);
+	check(name, found == expected && type_only == expected_type_only, joined(found) + " type-only " + joined(type_only));
 }
 
 void check_import_scanner() {
@@ -142,7 +148,11 @@ void check_import_scanner() {
 			"import './a.ts';\nimport b from \"./b.ts\";\nimport * as c from './c.ts';\nimport d, { e as f } from './d.ts';\n"
 			"export * from './e.ts';\nexport { g } from './f.ts';\nexport * as h from './g.ts';\n",
 			{"./a.ts", "./b.ts", "./c.ts", "./d.ts", "./e.ts", "./f.ts", "./g.ts"});
-	check_scanned("type-only imports and re-exports are left out", "import type { A } from './a.ts';\nexport type { B } from './b.ts';\nexport type * from './c.ts';\n", {});
+	check_scanned("type-only imports and re-exports make no request, and are marked type-only",
+			"import type { A } from './a.ts';\nexport type { B } from './b.ts';\nexport type * from './c.ts';\nimport type D from './d.ts';\n"
+			"import type * as E from './e.ts';\nexport type * as F from './f.ts';\nimport type from from './g.ts';\n",
+			{}, {"./a.ts", "./b.ts", "./c.ts", "./d.ts", "./e.ts", "./f.ts", "./g.ts"});
+	check_scanned("a type alias and an import-equals name no module", "export type X = 1;\nimport type Y = require('./y.ts');\nimport type = require('./z.ts');\n", {});
 	check_scanned("an import with only inline type names is a request", "import { type A } from './a.ts';\n", {"./a.ts"});
 	check_scanned("import(), import.meta and a member named import are left out",
 			"const m = import('./a.ts');\nconst u = import.meta.url;\no.import('./b.ts');\n", {});
@@ -155,7 +165,8 @@ void check_import_scanner() {
 			"const d = (4) / 2; import './a.ts';\nfunction f() {}\n/'/.test(\"'\"); import './b.ts';\n", {"./a.ts", "./b.ts"});
 	check_scanned("every occurrence is returned", "import './a.ts';\nimport { b } from './a.ts';\n", {"./a.ts", "./a.ts"});
 	check_scanned("an escape in a specifier is decoded", "import './\\u0061.ts';\n", {"./a.ts"});
-	check_scanned("a binding named type or from is a binding", "import type from './a.ts';\nimport from from './b.ts';\n", {"./a.ts", "./b.ts"});
+	check_scanned("a binding named type or from is a binding", "import type from './a.ts';\nimport from from './b.ts';\nimport type, { c } from './c.ts';\n",
+			{"./a.ts", "./b.ts", "./c.ts"});
 	std::string text = "import {\n\tx,\n} from\n\t\"./x.ts\";\nexport * from '\xC3\xA9.ts';\n";
 	std::vector<jsb::ScannedImport> scanned = jsb::scan_static_imports(text);
 	check("a literal's range is its bytes, quotes included",
@@ -220,6 +231,153 @@ void check_import_closure() {
 	check("a root that doesn't exist is reported with no importer", missing_root.modules.empty() && missing_text(missing_root.missing) == "[res://missing.ts from (root)]", missing_text(missing_root.missing));
 }
 
+// A module as the editor plugin hands it to plan_import_rewrites: its imports scanned, each resolved from old_path
+// as resolve_import resolves it, with a target only when it names a .ts. A ".." past res:// stays, as Godot's
+// simplify_path keeps it.
+jsb::ModuleBeforeMove module_before_move(const std::string& path, const std::string& old_path, const std::string& text, const jsb::ModuleSettings& settings = {}) {
+	jsb::ModuleBeforeMove module{path, old_path, text, {}};
+	for (const jsb::ScannedImport& scanned : jsb::scan_static_imports(text)) {
+		std::string specifier = scanned.specifier;
+		std::string referrer = old_path;
+		auto mapped = settings.imports.find(specifier);
+		if (mapped != settings.imports.end()) {
+			specifier = mapped->second;
+			referrer = "res://-";
+		}
+		std::string target;
+		if (specifier.starts_with("res://")) target = specifier;
+		else if (specifier.starts_with("./") || specifier.starts_with("../")) {
+			std::vector<std::string> parts;
+			std::stringstream folders(referrer.substr(6));
+			for (std::string part; std::getline(folders, part, '/');) parts.push_back(part);
+			parts.pop_back();
+			std::stringstream relative(specifier);
+			for (std::string part; std::getline(relative, part, '/');) {
+				if (part == ".." && !parts.empty() && parts.back() != "..") parts.pop_back();
+				else if (part != ".") parts.push_back(part);
+			}
+			target = "res:/";
+			for (const std::string& part : parts) target += "/" + part;
+		}
+		module.imports.push_back(jsb::ImportBeforeMove{scanned.literal_begin, scanned.literal_end, scanned.specifier, target.ends_with(".ts") ? target : std::string()});
+	}
+	return module;
+}
+
+std::string rewrites_text(const jsb::ImportRewrites& rewrites) {
+	std::string text;
+	for (const jsb::RewrittenModule& module : rewrites.modules) text += "\n" + module.path + ":\n" + module.text;
+	for (const auto& [name, value] : rewrites.import_names) text += "\n" + name + " = " + value;
+	return text;
+}
+
+// One module's plan: its text after the move, or the module's own text when the plan leaves it alone.
+std::string planned_text(const jsb::ImportRewrites& rewrites, const jsb::ModuleBeforeMove& module) {
+	for (const jsb::RewrittenModule& rewritten : rewrites.modules)
+		if (rewritten.path == module.path) return rewritten.text;
+	return module.text;
+}
+
+void check_rewrite(const std::string& name, const std::map<std::string, std::string>& renames, const jsb::ModuleBeforeMove& module, const std::string& expected) {
+	jsb::ImportRewrites rewrites = jsb::plan_import_rewrites(renames, {module}, {});
+	std::string text = planned_text(rewrites, module);
+	bool changed_only_when_expected = (text == module.text) == rewrites.modules.empty();
+	check(name, text == expected && changed_only_when_expected, rewrites_text(rewrites));
+}
+
+void check_import_rewrites() {
+	check("a relative specifier from the same folder", jsb::relative_specifier("res://a/m.ts", "res://a/x.ts") == "./x.ts");
+	check("a relative specifier up and across", jsb::relative_specifier("res://a/b/m.ts", "res://a/c/x.ts") == "../c/x.ts" && jsb::relative_specifier("res://a/m.ts", "res://x.ts") == "../x.ts");
+	check("a relative specifier from res:// down", jsb::relative_specifier("res://m.ts", "res://a/b/x.ts") == "./a/b/x.ts");
+	std::string quoted = jsb::rewrite_import_specifiers("import a from 'x';\nimport \"y\";\n", {{14, 17, "it's"}, {26, 29, "z"}});
+	check("a rewrite keeps each literal's quote, escapes it, and changes nothing else", quoted == "import a from 'it\\'s';\nimport \"z\";\n", quoted);
+
+	std::map<std::string, std::string> renamed = {{"res://lib/a.ts", "res://lib/b.ts"}};
+	check_rewrite("a rename in place rewrites a relative import of the file", renamed,
+			module_before_move("res://lib/user.ts", "res://lib/user.ts", "import { a } from './a.ts';\n"), "import { a } from './b.ts';\n");
+	std::map<std::string, std::string> moved = {{"res://lib/a.ts", "res://other/deep/a.ts"}};
+	check_rewrite("a move to another folder rewrites a relative import from the importer's folder, and a res:// one as the new path", moved,
+			module_before_move("res://lib/user.ts", "res://lib/user.ts", "import a from \"./a.ts\";\nexport * from 'res://lib/a.ts';\n"),
+			"import a from \"../other/deep/a.ts\";\nexport * from 'res://other/deep/a.ts';\n");
+	check_rewrite("both quote kinds and a multi-line import are rewritten in place", renamed,
+			module_before_move("res://lib/user.ts", "res://lib/user.ts", "import {\n\ta,\n} from\n\t\"./a.ts\";\nexport * from './a.ts';\n"),
+			"import {\n\ta,\n} from\n\t\"./b.ts\";\nexport * from './b.ts';\n");
+	check_rewrite("an importer that moved rewrites its relative imports, and keeps its res:// ones", {{"res://lib/user.ts", "res://other/user.ts"}},
+			module_before_move("res://other/user.ts", "res://lib/user.ts", "import './a.ts';\nimport 'res://lib/a.ts';\nimport { Node } from 'godot';\n"),
+			"import '../lib/a.ts';\nimport 'res://lib/a.ts';\nimport { Node } from 'godot';\n");
+	std::map<std::string, std::string> together = {{"res://lib/user.ts", "res://new/user.ts"}, {"res://lib/a.ts", "res://new/a.ts"}};
+	check_rewrite("an importer moved with its import keeps the relative specifier, and its res:// one follows", together,
+			module_before_move("res://new/user.ts", "res://lib/user.ts", "import './a.ts';\nimport 'res://lib/a.ts';\n"),
+			"import './a.ts';\nimport 'res://new/a.ts';\n");
+	check_rewrite("a relative specifier that still names its file is kept as written", {{"res://lib/user.ts", "res://lib/renamed.ts"}},
+			module_before_move("res://lib/renamed.ts", "res://lib/user.ts", "import './x/../a.ts';\n"), "import './x/../a.ts';\n");
+	check_rewrite("a type-only import is rewritten", renamed,
+			module_before_move("res://lib/user.ts", "res://lib/user.ts", "import type { A } from './a.ts';\nexport type { B } from \"./a.ts\";\n"),
+			"import type { A } from './b.ts';\nexport type { B } from \"./b.ts\";\n");
+	check_rewrite("a .ts typescript/modules/exclude leaves out is rewritten", renamed,
+			module_before_move("res://lib/a.test.ts", "res://lib/a.test.ts", "import { a } from './a.ts';\n"), "import { a } from './b.ts';\n");
+	check_rewrite("a .d.ts is rewritten", moved,
+			module_before_move("res://types/a.d.ts", "res://types/a.d.ts", "import type { A } from '../lib/a.ts';\n"), "import type { A } from '../other/deep/a.ts';\n");
+	check_rewrite("an import of anything but a .ts is left alone", {{"res://lib/user.ts", "res://other/user.ts"}},
+			module_before_move("res://other/user.ts", "res://lib/user.ts", "import data from './data.json';\nimport 'pkg';\n"),
+			"import data from './data.json';\nimport 'pkg';\n");
+
+	// A duplicated folder: Godot hands each copy the map from every original to its copy.
+	std::map<std::string, std::string> duplicated = {{"res://kit/a.ts", "res://copies/kit/a.ts"}, {"res://kit/b.ts", "res://copies/kit/b.ts"}};
+	check_rewrite("a copy of a duplicated folder imports the other copies, and the same files outside it", duplicated,
+			module_before_move("res://copies/kit/a.ts", "res://kit/a.ts", "import './b.ts';\nimport 'res://kit/b.ts';\nimport '../shared.ts';\n"),
+			"import './b.ts';\nimport 'res://copies/kit/b.ts';\nimport '../../shared.ts';\n");
+
+	jsb::ModuleSettings named;
+	named.imports = {{"#kit", "res://kit/a.ts"}, {"#relative", "./kit/b.ts"}, {"#other", "res://other.ts"}, {"pkg", "bare"}};
+	std::map<std::string, std::string> kit_moved = {{"res://kit/a.ts", "res://lib/kit/a.ts"}, {"res://kit/b.ts", "res://lib/kit/b.ts"}};
+	jsb::ModuleBeforeMove names_kit = module_before_move("res://user.ts", "res://user.ts", "import '#kit';\nimport '#relative';\n", named);
+	jsb::ImportRewrites by_name = jsb::plan_import_rewrites(kit_moved, {names_kit}, named);
+	check("a typescript/imports name is never rewritten; its value follows the move, res:// or relative as it was",
+			by_name.modules.empty() && by_name.import_names == std::map<std::string, std::string>{{"#kit", "res://lib/kit/a.ts"}, {"#relative", "./lib/kit/b.ts"}},
+			rewrites_text(by_name));
+
+	// The whole move at once, then the rewritten modules planned again at their new places.
+	std::map<std::string, std::string> move = {{"res://lib/a.ts", "res://other/deep/a.ts"}, {"res://lib/user.ts", "res://top.ts"}};
+	std::vector<jsb::ModuleBeforeMove> modules = {
+		module_before_move("res://top.ts", "res://lib/user.ts", "import './a.ts';\nimport './sibling.ts';\n"),
+		module_before_move("res://other/deep/a.ts", "res://lib/a.ts", "import './sibling.ts';\n"),
+		module_before_move("res://lib/sibling.ts", "res://lib/sibling.ts", "import type { A } from 'res://lib/a.ts';\n"),
+		module_before_move("res://unrelated.ts", "res://unrelated.ts", "import './lib/sibling.ts';\n"),
+	};
+	jsb::ImportRewrites first = jsb::plan_import_rewrites(move, modules, {});
+	check("a move rewrites the importers of moved files and the moved files' own imports, and nothing else",
+			rewrites_text(first) == "\nres://top.ts:\nimport './other/deep/a.ts';\nimport './lib/sibling.ts';\n"
+									"\nres://other/deep/a.ts:\nimport '../../lib/sibling.ts';\n"
+									"\nres://lib/sibling.ts:\nimport type { A } from 'res://other/deep/a.ts';\n",
+			rewrites_text(first));
+	std::vector<jsb::ModuleBeforeMove> after;
+	for (const jsb::ModuleBeforeMove& module : modules) after.push_back(module_before_move(module.path, module.path, planned_text(first, module)));
+	jsb::ImportRewrites second = jsb::plan_import_rewrites(move, after, {});
+	check("planning the rewritten modules again changes nothing", second.modules.empty() && second.import_names.empty(), rewrites_text(second));
+}
+
+// The FileSystem dock's own calls to _rename_dependencies for a move, which a windowed editor makes after
+// plan_import_rewrites has planned the move, since Godot's progress dialog runs the deferred plan inside the dock's move.
+void check_dock_move_renames() {
+	std::map<std::string, std::string> folder_moved = {
+		{"res://a/sub/leaf.ts", "res://deeper/x/sub/leaf.ts"}, {"res://a/sub/m.ts", "res://deeper/x/sub/m.ts"}, {"res://a/sub/n.ts", "res://deeper/x/sub/n.ts"}};
+	check("a call whose renames are the dock's latest move's files_moved pairs is the dock's", jsb::renames_of_dock_move(folder_moved, folder_moved));
+	check("a call with one of those pairs, as a Dependency Editor fix makes, is not",
+			!jsb::renames_of_dock_move({{"res://a/sub/m.ts", "res://deeper/x/sub/m.ts"}}, folder_moved));
+	check("a duplicated folder's renames are not", !jsb::renames_of_dock_move({{"res://a/sub/m.ts", "res://a/sub_copy/m.ts"}}, folder_moved));
+	check("before any move, no call is the dock's", !jsb::renames_of_dock_move({}, {}) && !jsb::renames_of_dock_move(folder_moved, {}));
+
+	// Why those calls must change nothing: the moved module the plan rewrote, planned again from its old path.
+	std::string planned = "import { shared } from '../../../shared.ts';\nimport { leaf } from './leaf.ts';\n";
+	check_rewrite("a module moved deeper has its import from outside the folder rewritten", folder_moved,
+			module_before_move("res://deeper/x/sub/m.ts", "res://a/sub/m.ts", "import { shared } from '../../shared.ts';\nimport { leaf } from './leaf.ts';\n"),
+			planned);
+	check_rewrite("planned again from its old path, that import names a file above res://", folder_moved,
+			module_before_move("res://deeper/x/sub/m.ts", "res://a/sub/m.ts", planned),
+			"import { shared } from '../../../../shared.ts';\nimport { leaf } from './leaf.ts';\n");
+}
+
 std::string json_string(const std::string& text) {
 	std::string quoted = "\"";
 	for (unsigned char c : text) {
@@ -244,7 +402,9 @@ int answer_scan_imports() {
 		text << file.rdbuf();
 		std::string imports;
 		for (const std::string& specifier : specifiers(text.str())) imports += (imports.empty() ? "" : ", ") + json_string(specifier);
-		std::printf("{\"file\": %s, \"imports\": [%s]}\n", json_string(path).c_str(), imports.c_str());
+		std::string type_only;
+		for (const std::string& specifier : specifiers(text.str(), true)) type_only += (type_only.empty() ? "" : ", ") + json_string(specifier);
+		std::printf("{\"file\": %s, \"imports\": [%s], \"type_only\": [%s]}\n", json_string(path).c_str(), imports.c_str(), type_only.c_str());
 	}
 	return 0;
 }
@@ -277,6 +437,8 @@ int main(int argument_count, char** arguments) {
 	check_leftover_uid_warning();
 	check_import_scanner();
 	check_import_closure();
+	check_import_rewrites();
+	check_dock_move_renames();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);
 	return failed == 0 ? 0 : 1;
 }

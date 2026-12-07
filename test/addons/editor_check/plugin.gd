@@ -2,9 +2,10 @@
 extends EditorPlugin
 # The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js, tsconfig.json and a .ts
 # typescript/modules/exclude leaves out, what the attach-script dialog creates and refuses, that a changed
-# typescript/imports or exclude takes effect without a restart, and that saving a script keeps its text. Does nothing unless the editor was started
-# with the user argument --editor-check (test/run.sh); then it runs once the first scan has ended, prints
-# "[editor-check] ok|FAIL <name>" lines and an end line, and quits, with status 0 only when nothing failed.
+# typescript/imports or exclude takes effect without a restart, that a move in the FileSystem dock rewrites imports,
+# and that saving a script keeps its text. Does nothing unless the editor was started with the user argument
+# --editor-check (test/run.sh); then it runs once the first scan has ended, prints "[editor-check] ok|FAIL <name>"
+# lines and an end line, and quits, with status 0 only when nothing failed.
 
 const FOLDER := "res://addons/editor_check"
 const IMPORTS_MAPPED_NAME := [FOLDER + "/imports-mapped-name.ts", FOLDER + "/imports-unmapped-name.ts"]
@@ -21,6 +22,67 @@ const EXCLUDE_SETTING := "typescript/modules/exclude"
 const EXCLUDED := "res://src/excluded/node-only.test.ts"
 const EXCLUDED_MESSAGE := "is not a script: typescript/modules/exclude leaves it out (\"**/*.test.ts\")"
 const EXCLUDED_WHILE_CHECKING := FOLDER + "/excluded-while-checking.ts"
+# A move's modules, written for the check and removed after it. MOVES maps each moved file's old path to its new one,
+# MOVE_MODULES holds each module's text before the move, and MOVED_TEXTS what the move makes of those it rewrites.
+const MOVED_FOLDER := FOLDER + "/moved"
+const MOVE_TARGET := FOLDER + "/move-target.ts"
+const MOVE_BY_PATH := FOLDER + "/move-by-path.ts"
+const MOVE_NAMED := FOLDER + "/move-named.ts"
+const MOVES := {
+	MOVE_TARGET: MOVED_FOLDER + "/move-target.ts",
+	MOVE_BY_PATH: FOLDER + "/move-by-path-renamed.ts",
+	MOVE_NAMED: MOVED_FOLDER + "/move-named.ts",
+}
+const MOVE_NAME := "#editor-check/move-named"
+const MOVE_IMPORTER := FOLDER + "/move-importer.ts"
+const MOVE_IMPORTER_TEXT := "import { Node } from 'godot';\nimport { moved } from './move-target.ts';\nimport type { Moved } from \"./move-target.ts\";\n" + \
+		"import { byPath } from 'res://addons/editor_check/move-by-path.ts';\nimport { named } from '#editor-check/move-named';\n\n" + \
+		"export default class MoveImporter extends Node {\n\treadonly total: Moved = moved + byPath + named;\n}\n"
+const MOVE_MODULES := {
+	MOVE_TARGET: "import { sibling } from './move-sibling.ts';\n\nexport type Moved = number;\nexport const moved: Moved = sibling;\n",
+	MOVE_BY_PATH: "export const byPath = 2;\n",
+	MOVE_NAMED: "export const named = 3;\n",
+	FOLDER + "/move-sibling.ts": "export const sibling = 1;\n",
+	# Left out by the test project's typescript/modules/exclude ("**/*.test.ts").
+	FOLDER + "/move-importer.test.ts": "import { moved } from './move-target.ts';\n",
+	FOLDER + "/move-types.d.ts": "import type { Moved } from './move-target.ts';\n\nexport type Again = Moved;\n",
+	# Godot's cache lists this one with no dependencies: the check writes its imports later.
+	MOVE_IMPORTER: "export {};\n",
+}
+const MOVED_TEXTS := {
+	MOVE_IMPORTER: "import { Node } from 'godot';\nimport { moved } from './moved/move-target.ts';\nimport type { Moved } from \"./moved/move-target.ts\";\n" + \
+		"import { byPath } from 'res://addons/editor_check/move-by-path-renamed.ts';\nimport { named } from '#editor-check/move-named';\n\n" + \
+		"export default class MoveImporter extends Node {\n\treadonly total: Moved = moved + byPath + named;\n}\n",
+	MOVED_FOLDER + "/move-target.ts": "import { sibling } from '../move-sibling.ts';\n\nexport type Moved = number;\nexport const moved: Moved = sibling;\n",
+	FOLDER + "/move-importer.test.ts": "import { moved } from './moved/move-target.ts';\n",
+	FOLDER + "/move-types.d.ts": "import type { Moved } from './moved/move-target.ts';\n\nexport type Again = Moved;\n",
+}
+# The dock's own moves (_check_dock_move), in a folder written for the check and removed after it: a folder moved into
+# a deeper one, and a module moved with a file it imports. DOCK_MOVE_MODULES holds each module's text before the moves,
+# DOCK_MOVED_TEXTS each module's text after them.
+const DOCK_MOVE_FOLDER := FOLDER + "/dock-move"
+const DOCK_MOVE_MODULES := {
+	DOCK_MOVE_FOLDER + "/shared.ts": "export const shared = 1;\n",
+	DOCK_MOVE_FOLDER + "/a/sub/leaf.ts": "export const leaf = 1;\n",
+	DOCK_MOVE_FOLDER + "/a/sub/m.ts": "import { shared } from '../../shared.ts';\nimport { leaf } from './leaf.ts';\n\nexport const m = shared + leaf;\n",
+	DOCK_MOVE_FOLDER + "/a/sub/n.ts": "import { m } from './m.ts';\n\nexport const n = m;\n",
+	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './a/sub/n.ts';\n\nexport const user = n;\n",
+	DOCK_MOVE_FOLDER + "/p/imp.ts": "import { a } from '../w/n.ts';\nimport { b } from '../q/w/n.ts';\n\nexport const imp = a + b;\n",
+	DOCK_MOVE_FOLDER + "/w/n.ts": "export const a = 1;\n",
+	DOCK_MOVE_FOLDER + "/q/w/n.ts": "export const b = 2;\n",
+}
+const DOCK_MOVE_TARGETS := [DOCK_MOVE_FOLDER + "/deeper/x", DOCK_MOVE_FOLDER + "/q/r"]
+const DOCK_MOVED_TEXTS := {
+	DOCK_MOVE_FOLDER + "/shared.ts": "export const shared = 1;\n",
+	DOCK_MOVE_FOLDER + "/deeper/x/sub/leaf.ts": "export const leaf = 1;\n",
+	DOCK_MOVE_FOLDER + "/deeper/x/sub/m.ts": "import { shared } from '../../../shared.ts';\nimport { leaf } from './leaf.ts';\n\nexport const m = shared + leaf;\n",
+	DOCK_MOVE_FOLDER + "/deeper/x/sub/n.ts": "import { m } from './m.ts';\n\nexport const n = m;\n",
+	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './deeper/x/sub/n.ts';\n\nexport const user = n;\n",
+	DOCK_MOVE_FOLDER + "/q/r/imp.ts": "import { a } from './n.ts';\nimport { b } from '../w/n.ts';\n\nexport const imp = a + b;\n",
+	DOCK_MOVE_FOLDER + "/q/r/n.ts": "export const a = 1;\n",
+	DOCK_MOVE_FOLDER + "/q/w/n.ts": "export const b = 2;\n",
+}
+const FILE_MENU_MOVE := 9 # FileSystemDock::FileMenu, editor/docks/filesystem_dock.h
 # The dialog writes these editor-wide settings; they are put back afterwards.
 const KEPT_SETTINGS := ["_script_setup_use_script_templates", "_script_setup_templates_dictionary"]
 # A check that never ends (sources_changed not sent, a dialog that never opens) fails instead of hanging the run.
@@ -31,6 +93,7 @@ var failed := 0
 var kept_settings := {}
 var kept_imports = null
 var kept_exclude = null
+var kept_project_file = null
 
 
 # The errors and warnings the engine logs while it is added.
@@ -53,6 +116,8 @@ func _time_out() -> void:
 	_restore_imports()
 	_restore_exclude()
 	_remove_created()
+	_remove_moved()
+	_remove_folder(DOCK_MOVE_FOLDER)
 	print("[editor-check] FAIL the check did not end within %d s" % TIMEOUT_S)
 	print("[editor-check] end passed=%d failed=%d" % [passed, failed + 1])
 	get_tree().quit(1)
@@ -79,6 +144,8 @@ func _run(_exist: bool) -> void:
 	_check_file_system()
 	await _check_imports_followed()
 	await _check_exclude_followed()
+	await _check_move()
+	await _check_dock_move()
 	var settings := EditorInterface.get_editor_settings()
 	for setting in KEPT_SETTINGS:
 		var value = settings.get_setting(setting)
@@ -178,6 +245,168 @@ func _check_exclude_followed() -> void:
 	await _frames(2)
 	_check("removed from typescript/modules/exclude, it is a script again", file_system.get_file_type(EXCLUDED_WHILE_CHECKING) == "TypeScript" and ResourceLoader.exists(EXCLUDED_WHILE_CHECKING), file_system.get_file_type(EXCLUDED_WHILE_CHECKING))
 	_check("typescript/modules/exclude is restored", ProjectSettings.get_setting(EXCLUDE_SETTING) == kept, str(ProjectSettings.get_setting(EXCLUDE_SETTING)))
+
+
+func _move_paths() -> Array:
+	return MOVE_MODULES.keys() + MOVES.values()
+
+
+func _remove_moved() -> void:
+	for path in _move_paths():
+		for file in [path, path + ".uid"]:
+			if FileAccess.file_exists(file):
+				DirAccess.remove_absolute(file)
+	if DirAccess.dir_exists_absolute(MOVED_FOLDER):
+		DirAccess.remove_absolute(MOVED_FOLDER)
+	# update_file of a file that is gone takes it out of Godot's file system.
+	for path in _move_paths():
+		EditorInterface.get_resource_filesystem().update_file(path)
+	_restore_imports()
+	# The move saved project.godot with the name's new value, in Godot's own layout.
+	_restore_project_file()
+
+
+func _restore_project_file() -> void:
+	if kept_project_file != null:
+		var file := FileAccess.open("res://project.godot", FileAccess.WRITE)
+		file.store_buffer(kept_project_file)
+		file.close()
+		kept_project_file = null
+
+
+func _write(path: String, text: String) -> void:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+# What a move in the FileSystem dock does: renames each file, emits files_moved for it, and leaves the rest to the
+# editor plugin, which reads every .ts, whatever Godot's cache lists.
+func _check_move() -> void:
+	var file_system := EditorInterface.get_resource_filesystem()
+	var dock := EditorInterface.get_file_system_dock()
+	kept_project_file = FileAccess.get_file_as_bytes("res://project.godot")
+	var project_file: PackedByteArray = kept_project_file
+	kept_imports = ProjectSettings.get_setting(IMPORTS_SETTING, {})
+	var kept = kept_imports
+	var imports: Dictionary = kept_imports.duplicate()
+	imports[MOVE_NAME] = MOVE_NAMED
+	ProjectSettings.set_setting(IMPORTS_SETTING, imports)
+	for path in MOVE_MODULES:
+		_write(path, MOVE_MODULES[path])
+		file_system.update_file(path)
+	_write(MOVE_IMPORTER, MOVE_IMPORTER_TEXT)
+	await _frames(2)
+	DirAccess.make_dir_absolute(MOVED_FOLDER)
+	for from in MOVES:
+		DirAccess.rename_absolute(from, MOVES[from])
+		dock.files_moved.emit(from, MOVES[from])
+	await _frames(2)
+	var texts := {}
+	for path in MOVED_TEXTS:
+		texts[path] = FileAccess.get_file_as_string(path)
+	_check("a move rewrites an importer Godot's cache doesn't list, keeping each specifier's form and quote, and a typescript/imports name",
+		texts[MOVE_IMPORTER] == MOVED_TEXTS[MOVE_IMPORTER], texts[MOVE_IMPORTER].c_escape())
+	var target: String = MOVES[MOVE_TARGET]
+	_check("and the moved module's own relative import", texts[target] == MOVED_TEXTS[target], texts[target].c_escape())
+	_check("and a .ts typescript/modules/exclude leaves out, and a .d.ts", texts[FOLDER + "/move-importer.test.ts"] == MOVED_TEXTS[FOLDER + "/move-importer.test.ts"] and
+		texts[FOLDER + "/move-types.d.ts"] == MOVED_TEXTS[FOLDER + "/move-types.d.ts"], str(texts))
+	var moved_name = ProjectSettings.get_setting(IMPORTS_SETTING, {}).get(MOVE_NAME)
+	_check("the typescript/imports value naming a moved file names its new path, and is saved", moved_name == MOVES[MOVE_NAMED] and
+		("\"%s\": \"%s\"" % [MOVE_NAME, MOVES[MOVE_NAMED]]) in FileAccess.get_file_as_string("res://project.godot"), str(moved_name))
+	var script: Script = load(MOVE_IMPORTER)
+	_check("the importer compiles after the move", script != null and script.get_instance_base_type() == &"Node")
+	dock.files_moved.emit(FOLDER + "/not-a-module.txt", FOLDER + "/still-not-a-module.txt")
+	await _frames(2)
+	var unchanged := true
+	for path in MOVED_TEXTS:
+		unchanged = unchanged and FileAccess.get_file_as_string(path) == texts[path]
+	_check("a second plan changes nothing", unchanged and ProjectSettings.get_setting(IMPORTS_SETTING, {}).get(MOVE_NAME) == moved_name)
+	_remove_moved()
+	var left := _move_paths().filter(func(path: String) -> bool: return FileAccess.file_exists(path))
+	_check("the move's modules are removed, and typescript/imports and project.godot are restored",
+		left.is_empty() and ProjectSettings.get_setting(IMPORTS_SETTING) == kept and FileAccess.get_file_as_bytes("res://project.godot") == project_file, str(left))
+
+
+# What _check_move's simulation leaves out: the dock's own move, which also calls _rename_dependencies on each file
+# Godot's cache says imports a moved one. A windowed editor makes those calls after the plugin has planned the move,
+# the headless one before; either way they must change nothing (docs/design.md, "The language").
+func _check_dock_move() -> void:
+	var file_system := EditorInterface.get_resource_filesystem()
+	# The dock saves project.godot after each move, in Godot's own layout.
+	kept_project_file = FileAccess.get_file_as_bytes("res://project.godot")
+	var project_file: PackedByteArray = kept_project_file
+	for path in DOCK_MOVE_MODULES:
+		DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+		_write(path, DOCK_MOVE_MODULES[path])
+	for folder in DOCK_MOVE_TARGETS:
+		DirAccess.make_dir_recursive_absolute(folder)
+	# The dock lists what Godot's file system holds, and new folders reach it only by a scan.
+	file_system.scan_sources()
+	while file_system.is_scanning() or file_system.get_file_type(DOCK_MOVE_FOLDER + "/q/w/n.ts") != "TypeScript":
+		await _frames(1)
+	await _dock_move([DOCK_MOVE_FOLDER + "/a/sub/"], DOCK_MOVE_TARGETS[0])
+	await _dock_move([DOCK_MOVE_FOLDER + "/p/imp.ts", DOCK_MOVE_FOLDER + "/w/n.ts"], DOCK_MOVE_TARGETS[1])
+	var wrong := {}
+	for path in DOCK_MOVED_TEXTS:
+		var text := FileAccess.get_file_as_string(path)
+		if text != DOCK_MOVED_TEXTS[path]:
+			wrong[path] = text
+	var folder_wrong := wrong.keys().filter(func(path: String) -> bool: return not path.begins_with(DOCK_MOVE_FOLDER + "/q/"))
+	_check("the dock's own move of a folder into a deeper one rewrites each import once", folder_wrong.is_empty(),
+		str(folder_wrong.map(func(path: String) -> String: return path + ": " + wrong[path].c_escape())))
+	var pair_wrong := wrong.keys().filter(func(path: String) -> bool: return path.begins_with(DOCK_MOVE_FOLDER + "/q/"))
+	_check("and its move of a module with a file it imports keeps each import naming its file", pair_wrong.is_empty(),
+		str(pair_wrong.map(func(path: String) -> String: return path + ": " + wrong[path].c_escape())))
+	_remove_folder(DOCK_MOVE_FOLDER)
+	_restore_project_file()
+	# A scan of the sources can't change into the removed folders; a whole scan reads the tree again.
+	while file_system.get_filesystem_path(DOCK_MOVE_FOLDER) != null:
+		if not file_system.is_scanning():
+			file_system.scan()
+		await _frames(1)
+	_check("the dock moves' folder is removed, and project.godot is restored", not DirAccess.dir_exists_absolute(DOCK_MOVE_FOLDER) and
+		FileAccess.get_file_as_bytes("res://project.godot") == project_file)
+
+
+# The dock's own move of `paths` (a folder's ends in /) into `folder`: its tree menu's Move/Duplicate To..., then the
+# dialog's Move. Returns once the dock's rescan after the move has ended, by when the plugin has planned the move.
+func _dock_move(paths: Array, folder: String) -> void:
+	var dock := EditorInterface.get_file_system_dock()
+	dock.navigate_to_path(paths[0])
+	await _frames(1)
+	var tree: Tree = dock.find_children("*", "Tree", true, false).filter(func(found: Tree) -> bool:
+		return found.get_selected() != null and str(found.get_selected().get_metadata(0)) == paths[0])[0]
+	for path in paths.slice(1):
+		_tree_item(tree.get_root(), path).select(0)
+	# FileSystemDock::FileSystemDock adds its file list's menu, then its tree's.
+	var tree_menu: PopupMenu = dock.get_children().filter(func(child: Node) -> bool: return child is PopupMenu)[1]
+	var move_dialog: Node = dock.get_children().filter(func(child: Node) -> bool: return child.get_class() == "EditorDirDialog")[0]
+	tree_menu.id_pressed.emit(FILE_MENU_MOVE)
+	move_dialog.hide()
+	move_dialog.emit_signal("move_pressed", folder)
+	await EditorInterface.get_resource_filesystem().sources_changed
+	await _frames(2)
+
+
+func _tree_item(item: TreeItem, path: String) -> TreeItem:
+	if str(item.get_metadata(0)) == path:
+		return item
+	for child in item.get_children():
+		var found := _tree_item(child, path)
+		if found != null:
+			return found
+	return null
+
+
+func _remove_folder(folder: String) -> void:
+	if not DirAccess.dir_exists_absolute(folder):
+		return
+	for child in DirAccess.get_directories_at(folder):
+		_remove_folder(folder.path_join(child))
+	for file in DirAccess.get_files_at(folder):
+		DirAccess.remove_absolute(folder.path_join(file))
+	DirAccess.remove_absolute(folder)
 
 
 func _frames(count: int) -> void:

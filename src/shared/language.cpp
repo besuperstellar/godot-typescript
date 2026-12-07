@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <string>
 
 #include <godot_cpp/classes/class_db_singleton.hpp>
 #include <godot_cpp/classes/engine.hpp>
@@ -1153,6 +1155,56 @@ PackedStringArray TypeScriptLoader::_get_dependencies(const String& path, bool a
 	for (const String& imported : jsb::imported_scripts(text, path, *jsb::current_module_settings()))
 		dependencies.push_back(add_types ? imported + String("::TypeScript") : imported);
 	return dependencies;
+}
+
+namespace {
+
+std::map<std::string, std::string> dock_move_renames;
+
+}
+
+void set_dock_move_renames(const std::map<std::string, std::string>& renames) { dock_move_renames = renames; }
+
+jsb::ModuleBeforeMove read_module_before_move(const String& path, const String& old_path, const jsb::ModuleSettings& settings) {
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	return jsb::module_before_move(path, old_path, std::string(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), settings);
+}
+
+bool write_rewritten_module(const jsb::RewrittenModule& module) {
+	String path = jsb::string_from_utf8(module.path);
+	PackedByteArray bytes;
+	bytes.resize(static_cast<int64_t>(module.text.size()));
+	std::copy(module.text.begin(), module.text.end(), bytes.ptrw());
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+	if (file.is_valid() && file->store_buffer(bytes)) return true;
+	UtilityFunctions::push_error("TypeScript: could not write ", path, " to rewrite its imports of moved files");
+	return false;
+}
+
+// Godot calls this after renaming files: in a FileSystem dock move, for each file whose cached dependencies name a
+// moved file, and when it duplicates a folder or the Dependency Editor fixes a dependency. A dock move is planned
+// whole by TypeScriptEditorPlugin, which also reaches the files Godot's cache doesn't list and the moved files' own
+// imports, so the dock's calls, whose renames are its files_moved pairs, leave the file alone. A windowed editor makes
+// them after that plan has rewritten the file, whose text read from a moved file's old path would resolve to the
+// wrong files (docs/design.md, "The language"). Otherwise the plan is this file's alone, and typescript/imports stays
+// as it is: a duplicated folder's map names the copies, and the originals' names keep their values. Any result but OK
+// has Godot report "Unable to update dependencies", so a file that can't be written reports its own error and still
+// gives OK.
+Error TypeScriptLoader::_rename_dependencies(const String& path, const Dictionary& renames) const {
+	std::map<std::string, std::string> renamed;
+	String old_path = path;
+	Array moved = renames.keys();
+	for (int64_t at = 0; at < moved.size(); ++at) {
+		String from = moved[at];
+		String to = renames[from];
+		renamed[jsb::utf8_std_string(from)] = jsb::utf8_std_string(to);
+		if (to == path) old_path = from;
+	}
+	if (jsb::renames_of_dock_move(renamed, dock_move_renames)) return OK;
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	for (const jsb::RewrittenModule& module : jsb::plan_import_rewrites(renamed, {read_module_before_move(path, old_path, *settings)}, *settings).modules)
+		write_rewritten_module(module);
+	return OK;
 }
 
 Error TypeScriptSaver::_save(const Ref<Resource>& resource, const String& path, uint32_t) {

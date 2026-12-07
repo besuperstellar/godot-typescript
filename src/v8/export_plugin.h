@@ -56,7 +56,8 @@ public:
 // script_file_kind (plan_file_system_pass), and warns once about .uid files left beside .ts files they leave out. When
 // res://.godot/typescript/dependency-scan.json holds no hash, or another than this build's dependency_sources_hash, the
 // pass also has Godot ask for every .ts's dependencies again, since it keeps them cached while a file's time is
-// unchanged. Run as
+// unchanged. After a move in the FileSystem dock it rewrites the imports of every .ts that named a moved file, and
+// typescript/imports values that did (plan_import_rewrites). Run as
 // `godot --headless --editor --path <project> -- --write-declarations`, it is the headless declarations writer: after
 // the editor's first file-system scan it completes and writes the declarations file, then quits, with status 1 when
 // a module not listed in typescript/modules/expected_to_fail threw.
@@ -66,6 +67,13 @@ class TypeScriptEditorPlugin : public EditorPlugin {
 	bool declarations_write_failed = false; // read by _exit_tree, as failed_on_command_line() is
 	bool file_system_pass_waits_for_scan = false;
 	bool warned_of_leftover_uid_files = false;
+	std::map<std::string, std::string> move_renames; // the move's files_moved pairs so far, old path to new
+
+	// files_moved: the dock emits one per moved file, then calls _rename_dependencies on the files its cache says
+	// import one, which set_dock_move_renames has leave them alone. The first has rewrite_imports_after_move run
+	// deferred: in a windowed editor, inside the dock's move (docs/design.md, "The language").
+	void add_moved_file(const String& old_path, const String& new_path);
+	void rewrite_imports_after_move();
 
 	void write_declarations_and_quit();
 	// settings_changed: reads the module settings again when one of them changed, and runs the file-system pass when
@@ -78,7 +86,7 @@ protected:
 	static void _bind_methods() {}
 
 public:
-	void _enter_tree() override; // add_export_plugin, follow_module_settings on settings_changed, the first pass
+	void _enter_tree() override; // add_export_plugin, follow_module_settings and add_moved_file, the first pass
 	void _exit_tree() override;  // remove_export_plugin; get_tree()->quit(1) when an export or the writer failed
 };
 

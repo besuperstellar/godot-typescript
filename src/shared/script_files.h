@@ -7,6 +7,7 @@
 
 #include <godot_cpp/variant/string.hpp>
 
+#include "import_rewrites.h"
 #include "module_patterns.h"
 #include "module_settings.h"
 
@@ -52,12 +53,17 @@ struct ResolvedImport {
 	size_t literal_end = 0;
 	godot::String specifier;
 	ImportResolution resolution;
+	bool type_only = false; // `import type` or `export type`, which stripping removes
 };
-// Any thread, without V8: each static import of `text`, the UTF-8 text of the module at `path`, in source order.
+// Any thread, without V8: each static import of `text`, the UTF-8 text of the module at `path`, type-only ones
+// included, in source order.
 std::vector<ResolvedImport> resolved_imports(std::string_view text, const godot::String& path, const ModuleSettings& settings);
-// The scripts a module imports statically, each once, in source order, leaving out the module itself: its
-// dependencies, for Godot and for an export. A script that doesn't exist is listed.
+// The scripts a module imports statically, each once, in source order, leaving out type-only imports and the module
+// itself: its dependencies, for Godot and for an export. A script that doesn't exist is listed.
 std::vector<godot::String> imported_scripts(std::string_view text, const godot::String& path, const ModuleSettings& settings);
+// plan_import_rewrites' view of the .ts at `path`, whose UTF-8 text is `text`: each import, type-only ones included,
+// resolved from `old_path`, where the module was before the move.
+ModuleBeforeMove module_before_move(const godot::String& path, const godot::String& old_path, std::string text, const ModuleSettings& settings);
 
 std::string utf8_std_string(const godot::String& text);
 godot::String string_from_utf8(const std::string& text);

@@ -5,6 +5,7 @@
 #include <godot_cpp/classes/editor_export_preset.hpp>
 #include <godot_cpp/classes/editor_file_system.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/file_system_dock.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/os.hpp>
@@ -17,6 +18,7 @@
 #include "declarations_writer.h"
 #include "file_system_pass.h"
 #include "import_closure.h"
+#include "language.h"
 #include "runtime.h"
 #include "script_files.h"
 #include "ts_files.h"
@@ -262,6 +264,7 @@ void TypeScriptEditorPlugin::_enter_tree() {
 	export_plugin.instantiate();
 	add_export_plugin(export_plugin);
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
+	EditorInterface::get_singleton()->get_file_system_dock()->connect("files_moved", callable_mp(this, &TypeScriptEditorPlugin::add_moved_file));
 	run_file_system_pass_after_scan();
 	if (!OS::get_singleton()->get_cmdline_user_args().has("--write-declarations")) return;
 	// The plugin enters while the first scan runs, and imports finish within it: its end is the first sources_changed.
@@ -309,6 +312,56 @@ void TypeScriptEditorPlugin::run_file_system_pass() {
 	UtilityFunctions::push_warning(jsb::string_from_utf8(leftover_uid_warning(pass.leftover_uid_files)));
 }
 
+void TypeScriptEditorPlugin::add_moved_file(const String& old_path, const String& new_path) {
+	if (move_renames.empty()) callable_mp(this, &TypeScriptEditorPlugin::rewrite_imports_after_move).call_deferred();
+	move_renames[jsb::utf8_std_string(old_path)] = jsb::utf8_std_string(new_path);
+	set_dock_move_renames(move_renames);
+}
+
+// Reads every .ts rather than asking Godot's cached dependencies which files import a moved one: those miss a file
+// changed outside the editor, and a moved file's own relative imports need rewriting when nothing it imports moved.
+void TypeScriptEditorPlugin::rewrite_imports_after_move() {
+	std::map<std::string, std::string> renames;
+	renames.swap(move_renames);
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	// Until its rescan ends, Godot's file system may list a moved file at its old path, and lack a moved folder.
+	std::set<std::string> paths;
+	std::map<std::string, std::string> old_paths;
+	for (const TsFileInFileSystem& file : ts_files_in_file_system()) {
+		auto moved = renames.find(file.path);
+		paths.insert(moved == renames.end() ? file.path : moved->second);
+	}
+	for (const auto& [from, to] : renames) {
+		old_paths[to] = from;
+		if (jsb::script_file_kind(to, *settings) != jsb::ScriptFileKind::Other) paths.insert(to);
+	}
+	std::vector<jsb::ModuleBeforeMove> modules;
+	for (const std::string& path : paths) {
+		String module = jsb::string_from_utf8(path);
+		if (!FileAccess::file_exists(module)) continue;
+		auto old_path = old_paths.find(path);
+		modules.push_back(read_module_before_move(module, old_path == old_paths.end() ? module : jsb::string_from_utf8(old_path->second), *settings));
+	}
+	jsb::ImportRewrites rewrites = jsb::plan_import_rewrites(renames, modules, *settings);
+	std::vector<String> written;
+	for (const jsb::RewrittenModule& module : rewrites.modules)
+		if (write_rewritten_module(module)) written.push_back(jsb::string_from_utf8(module.path));
+	if (!rewrites.import_names.empty()) {
+		ProjectSettings* project = ProjectSettings::get_singleton();
+		Variant configured = project->get_setting("typescript/imports", Dictionary());
+		Dictionary imports = configured.get_type() == Variant::DICTIONARY ? Dictionary(configured).duplicate() : Dictionary();
+		for (const auto& [name, value] : rewrites.import_names) imports[jsb::string_from_utf8(name)] = jsb::string_from_utf8(value);
+		project->set_setting("typescript/imports", imports);
+		if (project->save() != OK) UtilityFunctions::push_error("TypeScript: could not save project.godot with the moved files' typescript/imports values");
+		jsb::reload_module_settings();
+	}
+	// Godot asks for each written file's dependencies again, resolved with the new typescript/imports.
+	EditorFileSystem* file_system = EditorInterface::get_singleton()->get_resource_filesystem();
+	for (const String& path : written) file_system->update_file(path);
+	UtilityFunctions::print_verbose("TypeScript: a move of ", static_cast<int64_t>(renames.size()), " files rewrote imports in ", static_cast<int64_t>(written.size()),
+			" files and ", static_cast<int64_t>(rewrites.import_names.size()), " typescript/imports values");
+}
+
 void TypeScriptEditorPlugin::write_declarations_and_quit() {
 	DeclarationsCompletion completion = complete_declarations();
 	String text = declarations_file_text(false);
@@ -325,6 +378,10 @@ void TypeScriptEditorPlugin::write_declarations_and_quit() {
 void TypeScriptEditorPlugin::_exit_tree() {
 	remove_export_plugin(export_plugin);
 	ProjectSettings::get_singleton()->disconnect("settings_changed", callable_mp(this, &TypeScriptEditorPlugin::follow_module_settings));
+	// Null once the dock is freed, whichever the editor frees first when it quits.
+	FileSystemDock* dock = EditorInterface::get_singleton()->get_file_system_dock();
+	Callable moved = callable_mp(this, &TypeScriptEditorPlugin::add_moved_file);
+	if (dock != nullptr && dock->is_connected("files_moved", moved)) dock->disconnect("files_moved", moved);
 	// A command-line export exits 0 whatever its plugins report. SceneTree::quit only sets the exit code, the last
 	// call wins, and an editor plugin leaves the tree in SceneTree::finalize, after the editor's own quit(0) and
 	// before Godot reads the code, so this status is the process's and Godot's shutdown still runs.

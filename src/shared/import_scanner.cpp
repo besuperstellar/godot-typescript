@@ -204,18 +204,18 @@ struct Scanner {
 		return n;
 	}
 
-	void add_literal(size_t at) {
+	void add_literal(size_t at, bool type_only) {
 		bool terminated = false;
 		size_t end = string_end(at, terminated);
 		if (!terminated) return;
 		for (const ScannedImport& earlier : found)
 			if (earlier.literal_begin == at) return;
-		found.push_back(ScannedImport{decoded(at + 1, end - 1), at, end});
+		found.push_back(ScannedImport{decoded(at + 1, end - 1), at, end, type_only});
 	}
 
 	// The bindings of an import or export, then `from` and the specifier. Anything else ends it without a request:
 	// `export { a };`, TypeScript's `import x = require(…)`.
-	void bindings_then_from(size_t at) {
+	void bindings_then_from(size_t at, bool type_only) {
 		bool grouped = false;
 		for (int tokens = 0; tokens < 64; ++tokens) {
 			at = skip_trivia(at);
@@ -260,7 +260,7 @@ struct Scanner {
 			if (word_is(at, end, "from")) {
 				size_t specifier = skip_trivia(end);
 				if (specifier < n && is_quote(s[specifier])) {
-					add_literal(specifier);
+					add_literal(specifier, type_only);
 					return;
 				}
 				// `import from from '…'` binds a name `from`.
@@ -275,38 +275,50 @@ struct Scanner {
 		if (at >= n) return;
 		char c = s[at];
 		if (is_quote(c)) {
-			add_literal(at);
+			add_literal(at, false);
 			return;
 		}
 		if (c == '{' || c == '*') {
-			bindings_then_from(at);
+			bindings_then_from(at, false);
 			return;
 		}
 		if (!is_identifier_byte(static_cast<unsigned char>(c)) || is_digit(static_cast<unsigned char>(c))) return;
 		size_t end = identifier_end(at);
 		if (!word_is(at, end, "type")) {
-			bindings_then_from(at);
+			bindings_then_from(at, false);
 			return;
 		}
-		// `import type …` removes the whole declaration, unless `type` is the default binding's name.
+		// `import type …` is type-only, unless `type` is the default binding's name: `import type from '…'` and
+		// `import type, { … } from '…'`.
 		size_t next = skip_trivia(end);
 		if (next >= n) return;
 		if (s[next] == ',') {
-			bindings_then_from(next);
+			bindings_then_from(next, false);
+			return;
+		}
+		if (s[next] == '{' || s[next] == '*') {
+			bindings_then_from(next, true);
 			return;
 		}
 		if (!is_identifier_byte(static_cast<unsigned char>(s[next]))) return;
 		size_t next_end = identifier_end(next);
-		if (!word_is(next, next_end, "from")) return;
 		size_t specifier = skip_trivia(next_end);
-		if (specifier < n && is_quote(s[specifier])) add_literal(specifier);
+		if (word_is(next, next_end, "from") && specifier < n && is_quote(s[specifier])) add_literal(specifier, false);
+		else bindings_then_from(next, true);
 	}
 
 	void export_at(size_t at) {
 		at = skip_trivia(at);
 		if (at >= n) return;
-		// `export type { … } from`, `export type * from` and `export type X = …` make no request.
-		if (s[at] == '{' || s[at] == '*') bindings_then_from(at);
+		if (s[at] == '{' || s[at] == '*') {
+			bindings_then_from(at, false);
+			return;
+		}
+		// `export type { … } from` and `export type * from` are type-only; `export type X = …` names no module.
+		size_t end = identifier_end(at);
+		if (!word_is(at, end, "type")) return;
+		size_t next = skip_trivia(end);
+		if (next < n && (s[next] == '{' || s[next] == '*')) bindings_then_from(next, true);
 	}
 
 	static bool opens_condition(const char* word, size_t length) {
