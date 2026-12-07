@@ -779,8 +779,9 @@ export function pageNatives(tables) {
 				configurable: true,
 			});
 			// Each module registers itself as its evaluation ends (the line the export appends to it). One that threw
-			// never does: evaluate_ahead's failures join the registry, so loading its script names the error.
-			const evaluateAhead = G.evaluate_ahead;
+			// never does: evaluate_ahead's and add_pack_modules' failures join the registry, so loading its script names
+			// the error.
+			const evaluateModules = G.$evaluate_modules;
 			// Chrome aborts a request begun in the engine's first frames (every one: a module's, a fetch, an XHR, Godot's
 			// own audio worklets), so a game's evaluate_ahead before its first scene would find its modules failed to
 			// fetch. A failed import is tried again on the next frames; a module whose evaluation threw fails again at
@@ -795,8 +796,8 @@ export function pageNatives(tables) {
 					}
 				}
 			};
-			G.evaluate_ahead = async (prefixes) => {
-				const result = await evaluateAhead(prefixes);
+			G.$evaluate_modules = async (paths, specifier_of) => {
+				const result = await evaluateModules(paths, specifier_of);
 				for (const path of Object.keys(result.failed)) if (!registry.has(path)) registry.set(path, { error: new Error(result.failed[path]) });
 				return result;
 			};

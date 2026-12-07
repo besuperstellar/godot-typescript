@@ -31,7 +31,7 @@ export interface LayerScripts {
   readonly runtimeSource: string
   // src/js/declarations.js: a script's declarations entry, as the compile and the declarations file hold it.
   readonly declarationEntrySource: string
-  // src/js/modules.js: evaluate_ahead, over the module manifest.
+  // src/js/modules.js: evaluate_ahead, over the module manifest, and add_pack_modules.
   readonly modulesSource: string
   readonly scriptSource: string
   readonly scriptDeclarations: string

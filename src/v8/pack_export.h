@@ -1,11 +1,12 @@
 #pragma once
 
 #include <functional>
-#include <map>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
+
+#include "extension_files.h"
 
 // The pure decisions of an export's kind: a main build, or a pack made to be mounted into one. The export plugin
 // (export_plugin.cpp) reads the files and the options; these decide. Std only, so the host tests (test/native/) run
@@ -18,8 +19,7 @@ constexpr const char* PACK_MAIN_FINGERPRINTS_OPTION = "typescript/pack/main_fing
 // The format of a main build's fingerprints file: {"format", "layer", "settings", "modules": {res:// path: fingerprint}}.
 constexpr const char* MAIN_BUILD_FINGERPRINTS_FORMAT = "godot-typescript-main-build-fingerprints/1";
 
-// Each module of a build with its fingerprint, by res:// path.
-using ModuleFingerprints = std::map<std::string, std::string>;
+using jsb::ModuleFingerprints;
 
 struct MainBuildExport {};
 struct PackExport {

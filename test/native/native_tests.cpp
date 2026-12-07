@@ -365,6 +365,49 @@ void check_main_modules_relied_on() {
 	check("a main module with no fingerprint in the checkout differs", gone.differing && gone.differing->path == "res://main/d.ts", relied_on_text(gone));
 }
 
+std::string merge_text(const jsb::PackMergePlan& plan) {
+	return plan.problems.empty() ? "modules " + joined(plan.modules) : "problems " + joined(plan.problems);
+}
+
+void check_plan_pack_merge() {
+	jsb::ExtensionFileStamp current{"godot-typescript-declarations/1", "layer", "settings"};
+	jsb::ModuleFingerprints running = {{"res://kit/shared.ts", "f-shared"}, {"res://kit/base.ts", "f-base"}};
+	std::vector<jsb::PackEntryFile> levels = {
+		{jsb::pack_entry_path("levels", "res://levels/one.ts"), {{"res://kit/shared.ts", "f-shared"}, {"res://kit/base.ts", "f-base"}}},
+		{jsb::pack_entry_path("levels", "res://levels/two.ts"), {{"res://kit/shared.ts", "f-shared"}}},
+	};
+	std::string matching = merge_text(jsb::plan_pack_merge("levels", current, current, levels, running));
+	check("a pack whose every relied-on fingerprint matches merges its modules", matching == "modules [res://levels/one.ts, res://levels/two.ts]", matching);
+
+	jsb::ModuleFingerprints changed = running;
+	changed["res://kit/shared.ts"] = "f-shared-changed";
+	std::string different = merge_text(jsb::plan_pack_merge("levels", current, current, levels, changed));
+	check("a different fingerprint refuses the pack, naming the module once and the fix, and merges nothing",
+			different == "problems [the pack levels was built against another res://kit/shared.ts than this game has: export the pack again against this build]", different);
+
+	jsb::ModuleFingerprints without_base = running;
+	without_base.erase("res://kit/base.ts");
+	std::string missing = merge_text(jsb::plan_pack_merge("levels", current, current, levels, without_base));
+	check("a relied-on module the running build lacks refuses the pack",
+			missing == "problems [the pack levels relies on res://kit/base.ts, which this game doesn't have: export the pack again against this build]", missing);
+
+	std::string stale = merge_text(jsb::plan_pack_merge("levels", {current.format, "other layer", current.settings}, current, levels, changed));
+	check("a stale header refuses the pack, and no fingerprint is compared",
+			stale == "problems [res://.godot/typescript/packs/levels.json was written by another build of the extension: export the pack again against this build]", stale);
+
+	// Both packs' entry files, as a listing of res://.godot/typescript/packs/ gives them: a name that starts another's
+	// is no prefix of its folder.
+	std::vector<jsb::PackEntryFile> both = levels;
+	both.push_back({jsb::pack_entry_path("levels2", "res://levels2/three.ts"), {{"res://kit/shared.ts", "f-shared-changed"}}});
+	both.push_back({jsb::pack_header_path("levels2"), {}});
+	std::string first = merge_text(jsb::plan_pack_merge("levels", current, current, both, running));
+	std::string second = merge_text(jsb::plan_pack_merge("levels2", current, current, both, changed));
+	check("each pack's merge takes only its own entries, and checks only what they rely on",
+			first == "modules [res://levels/one.ts, res://levels/two.ts]" && second == "modules [res://levels2/three.ts]", first + " / " + second);
+	check("an entry's path gives its module back", jsb::pack_entry_module("levels", jsb::pack_entry_path("levels", "res://a/b.ts")) == "res://a/b.ts" &&
+			!jsb::pack_entry_module("levels", "res://.godot/typescript/packs/levels/.json") && !jsb::pack_entry_module("levels", "res://.godot/typescript/packs/levels/a.ts"));
+}
+
 // A module as the editor plugin hands it to plan_import_rewrites: its imports scanned, each resolved from old_path
 // as resolve_import resolves it, with a target only when it names a .ts. A ".." past res:// stays, as Godot's
 // simplify_path keeps it.
@@ -575,6 +618,7 @@ int main(int argument_count, char** arguments) {
 	check_export_kind();
 	check_declarations_staleness();
 	check_main_modules_relied_on();
+	check_plan_pack_merge();
 	check_import_rewrites();
 	check_dock_move_renames();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);

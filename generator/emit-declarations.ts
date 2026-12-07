@@ -323,6 +323,15 @@ export function declarationsSource(
     ' * promise never rejects. A listed module the build doesn\'t have is skipped.',
     ' */',
     'export function evaluate_ahead(prefixes: readonly string[]): Promise<EvaluatedModules>;',
+    '/**',
+    ' * Adds a pack mounted with ProjectSettings.load_resource_pack: merges its scripts\' declarations, adds its modules to',
+    ' * the manifest evaluate_ahead reads, and evaluates them as evaluate_ahead does. pack is the name of the .pck or .zip',
+    ' * it was exported as, without the extension. Rejects, merging nothing, when no pack of that name is mounted, naming',
+    ' * those that are, or when the pack doesn\'t fit this build: exported by another build of the extension, or against',
+    ' * main modules that differ from this game\'s, naming each.',
+    ' * scripts_url is the URL of the <pack>.scripts/ folder its web export wrote; only the web reads it.',
+    ' */',
+    'export function add_pack_modules(pack: string, options?: { readonly scripts_url?: string }): Promise<EvaluatedModules>;',
     '}',
   ]
   return `${lines.join('\n')}\n`

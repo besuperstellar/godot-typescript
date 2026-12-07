@@ -14,8 +14,11 @@ modules, its header and an entry per module, which lists the main modules it rel
 module of the main build and no declarations file. Every other pack export fails, naming the fix: before the main
 build's fingerprints file exists, with that file from another build, with both pack options set, with an import of a
 missing file or of a module the pack's preset excludes, and after a main module the pack relies on changed in the
-checkout, but not after a change only to its comments and whitespace. The test project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack
-begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after test/import.sh
+checkout, but not after a change only to its comments and whitespace. Mounted into the main build it was exported
+against, the pack's modules evaluate through add_pack_modules, and a background load of its scene is answered by the
+pack's declarations, not the main build's; mounted into a main build whose res://src/packs/shared.ts changed after,
+add_pack_modules refuses it, naming that module, and merges nothing (test/src/packs/mount-probe.ts). The test
+project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after test/import.sh
 (test/run.sh does), so Godot's first-import crash cannot end an export."""
 
 import json
@@ -59,11 +62,14 @@ TS_PLUGIN_EXPORT_BEGIN = '[ts-plugin] _export_begin preset "Android" custom feat
 TYPESCRIPT_FILES = ".godot/typescript/"
 MAIN_BUILD_FINGERPRINTS = PROJECT / ".godot" / "typescript" / "main-builds" / "Android.json"
 MAIN_BUILD_FINGERPRINTS_FORMAT = "godot-typescript-main-build-fingerprints/1"
-PACK_MODULES = ["pack/sibling.ts", "pack/thing.ts"]
+PACK_MODULES = ["pack/sibling.ts", "pack/thing-data.ts", "pack/thing.ts"]
 # What thing.ts reaches in the main build: imported by res:// path, relatively, through typescript/imports, and
 # through shared.ts.
 PACK_RELIES_ON = ["res://imported/imported-statically.ts", "res://src/packs/relative.ts", "res://src/packs/shared-base.ts", "res://src/packs/shared.ts"]
 SHARED = SOURCES / "packs" / "shared.ts"
+# The pack's files check_mounted_pack exports with pieces renamed, so that only the pack's declarations declare it.
+RENAMED_IN_MOUNTED_PACK = [PROJECT / "pack" / "thing-data.ts", PROJECT / "pack" / "thing.tscn"]
+MOUNT_PROBE = "res://src/packs/mount-probe.tscn"
 MISSING_IMPORT_WARNING = ("TypeScript: res://broken-imports/missing.ts doesn't exist, and "
                           "res://broken-imports/imports-missing-and-excluded.ts imports it: the export leaves it out")
 
@@ -133,20 +139,25 @@ def check_contents(pack: Path) -> None:
             shutil.rmtree(extracted, ignore_errors=True)
 
 
-def check_exported_run(pack: Path) -> None:
+def run_exported(main: Path, scene: str, *user_arguments: str) -> subprocess.CompletedProcess:
+    """Runs a scene of the main build exported to main, with this Godot and the built addon."""
     # Godot reads a res:// path the pack lacks from the working folder: there, only the extension's addon.
     folder = Path(tempfile.mkdtemp(prefix="export-check-run-"))
     try:
         (folder / "addons").mkdir()
         (folder / "addons" / "typescript").symlink_to(export_presets.ADDON, target_is_directory=True)
-        ran = subprocess.run([GODOT, "--headless", "--main-pack", str(pack), "res://threads/probe.tscn", "--", "--mode=cold", "--case=exported"],
-                             cwd=folder, capture_output=True, text=True, timeout=300)
-        output = ran.stdout + ran.stderr
-        ended = re.search(r"^\[threads\] end passed=[0-9]+ failed=0$", ran.stdout, re.MULTILINE) is not None
-        failed = "\n".join(line for line in ran.stdout.splitlines() if line.startswith("[threads] FAIL"))
-        expect("the exported pack answers a background load from its declarations file", ran.returncode == 0 and ended, failed or output[-4000:])
+        return subprocess.run([GODOT, "--headless", "--main-pack", str(main), scene, "--", *user_arguments],
+                              cwd=folder, capture_output=True, text=True, timeout=300)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def check_exported_run(pack: Path) -> None:
+    ran = run_exported(pack, "res://threads/probe.tscn", "--mode=cold", "--case=exported")
+    output = ran.stdout + ran.stderr
+    ended = re.search(r"^\[threads\] end passed=[0-9]+ failed=0$", ran.stdout, re.MULTILINE) is not None
+    failed = "\n".join(line for line in ran.stdout.splitlines() if line.startswith("[threads] FAIL"))
+    expect("the exported pack answers a background load from its declarations file", ran.returncode == 0 and ended, failed or output[-4000:])
 
 
 def check_refused() -> None:
@@ -252,6 +263,44 @@ def check_packs(main: Path, main_fingerprints: dict[str, str]) -> None:
         SHARED.write_bytes(source)
 
 
+def expect_mount_probe(name: str, main: Path, pack: Path, *user_arguments: str) -> None:
+    ran = run_exported(main, MOUNT_PROBE, f"--pack={pack}", *user_arguments)
+    output = ran.stdout + ran.stderr
+    ended = re.search(r"^\[typescript-test\] end passed=[0-9]+ failed=0$", ran.stdout, re.MULTILINE) is not None
+    failed = "\n".join(line for line in ran.stderr.splitlines() if line.startswith("FAIL "))
+    expect(name, ran.returncode == 0 and ended, failed or output[-4000:])
+
+
+def check_mounted_pack(main: Path) -> None:
+    """The pack mounted into the main build it was exported against, and into one whose res://src/packs/shared.ts
+    changed after (test/src/packs/mount-probe.ts)."""
+    pack = OUTPUT / "mounted" / "pack.zip"
+    pack.parent.mkdir(exist_ok=True)
+    originals = {path: path.read_bytes() for path in RENAMED_IN_MOUNTED_PACK}
+    try:
+        for path, text in originals.items():
+            path.write_bytes(text.replace(b"pieces", b"mounted_pieces"))
+        exported = export_pack(pack, "Pack")
+        expect("the pack with pieces renamed exits 0", exported.returncode == 0 and pack.exists(), (exported.stdout + exported.stderr)[-4000:])
+    finally:
+        for path, text in originals.items():
+            path.write_bytes(text)
+    expect_mount_probe("add_pack_modules adds the mounted pack's declarations and modules to its main build", main, pack)
+
+    changed_main = OUTPUT / "changed-main.zip"
+    source = SHARED.read_bytes()
+    recorded = MAIN_BUILD_FINGERPRINTS.read_bytes()
+    try:
+        SHARED.write_text(source.decode() + "export const changed = 1;\n")
+        exported = export_pack(changed_main)
+        expect("a main build whose shared.ts changed exits 0", exported.returncode == 0 and changed_main.exists(), (exported.stdout + exported.stderr)[-4000:])
+    finally:
+        SHARED.write_bytes(source)
+        MAIN_BUILD_FINGERPRINTS.write_bytes(recorded)
+    expect_mount_probe("add_pack_modules refuses the pack in a main build whose shared.ts changed, and merges nothing", changed_main, pack,
+                       "--refused-by=res://src/packs/shared.ts")
+
+
 def empty_cached_dependencies() -> None:
     """Empties every .ts's dependencies in Godot's file-system cache, as a cache written before the scripts reported
     any reads: Godot trusts a line while its file's time is unchanged."""
@@ -329,6 +378,7 @@ def main() -> None:
     check_refused()
     check_scene_packs()
     check_packs(pack, main_fingerprints)
+    check_mounted_pack(pack)
     check_dependency_refresh()
 
 

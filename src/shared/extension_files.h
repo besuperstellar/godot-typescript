@@ -1,11 +1,17 @@
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 // The extension's own files under res://.godot/typescript/ that describe modules, and the one beside an export: where
-// each is, and whether one is current for this build. Std only, so the host tests (test/native/) run it.
+// each is, whether one is current for this build, and whether a mounted pack's fit it. Std only, so the host tests
+// (test/native/) run it.
 namespace jsb {
+
+// Each module of a build with its fingerprint, by res:// path.
+using ModuleFingerprints = std::map<std::string, std::string>;
 
 // What makes such a file current: its format, and the hashes of the build and the settings that wrote it.
 struct ExtensionFileStamp {
@@ -29,10 +35,31 @@ std::string pack_header_path(const std::string& pack);
 // res://.godot/typescript/packs/<pack>/<path under res://>.json: one module of the pack, its script's declarations
 // entry or its failure, and the main modules it relies on.
 std::string pack_entry_path(const std::string& pack, const std::string& module);
+// The pack's module whose entry is at entry_path, or nothing when entry_path is no entry of `pack`'s: the inverse of
+// pack_entry_path.
+std::optional<std::string> pack_entry_module(const std::string& pack, const std::string& entry_path);
+// res://.godot/typescript/packs/<pack>/: the folder of a pack's entries, one file per module.
+std::string pack_entries_folder(const std::string& pack);
 // res://.godot/typescript/main-builds/<preset>.json: the project's copy of the fingerprints file of the preset's last
 // export, with each of :/\?*"|%<> in the preset's name replaced by _.
 std::string main_build_fingerprints_path(const std::string& preset);
 // <export path without its extension>.typescript-fingerprints.json: the copy kept with a release.
 std::string fingerprints_beside_export(const std::string& export_path);
+
+// One entry file of a mounted pack, as merge_pack_declarations (src/shared/declarations.cpp) read it.
+struct PackEntryFile {
+	std::string path;             // under res://.godot/typescript/packs/
+	ModuleFingerprints relies_on; // each main module its module reaches, with the main build's fingerprint at export
+};
+// Whether a mounted pack fits the running build: either problems, each naming its fix, or the pack's modules.
+struct PackMergePlan {
+	std::vector<std::string> problems;
+	std::vector<std::string> modules; // res:// paths, sorted; empty when there are problems, so the pack merges nothing
+};
+// A pack fits when its header, stamped `header`, is current for a reader expecting `expected`, and every main module
+// its entries rely on has the same fingerprint in the running build (running_fingerprints, which lacks a module the
+// build doesn't have). Entries that aren't `pack`'s are no part of it.
+PackMergePlan plan_pack_merge(const std::string& pack, const ExtensionFileStamp& header, const ExtensionFileStamp& expected,
+		const std::vector<PackEntryFile>& entries, const ModuleFingerprints& running_fingerprints);
 
 }

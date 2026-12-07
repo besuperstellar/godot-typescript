@@ -241,6 +241,7 @@ void promise_rejected(v8::PromiseRejectMessage message) {
 void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info);
 void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info);
+void add_pack_modules(const v8::FunctionCallbackInfo<v8::Value>& info);
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
@@ -726,6 +727,7 @@ void Runtime::install_layer() {
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$module_manifest"), v8::Function::New(local, module_manifest).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$add_pack_modules"), v8::Function::New(local, add_pack_modules).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$editable"), editable_key.Get(isolate)).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
@@ -1151,6 +1153,19 @@ void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	for (const std::string& path : current_module_settings()->expected_to_fail) expected_to_fail.push_back(string_from_utf8(path));
 	manifest["expected_to_fail"] = expected_to_fail;
 	info.GetReturnValue().Set(to_js(manifest));
+}
+
+// G.$add_pack_modules(pack): merges a mounted pack's declarations and modules (merge_pack_declarations), and returns
+// its modules for add_pack_modules (src/js/modules.js) to evaluate; throws, merging nothing, when the pack doesn't fit.
+void add_pack_modules(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	v8::Isolate* isolate = info.GetIsolate();
+	String error;
+	godot::PackedStringArray modules = godot::merge_pack_declarations(string_from_js(isolate, info[0]), error);
+	if (!error.is_empty()) {
+		isolate->ThrowException(v8::Exception::Error(string_to_js(isolate, error)));
+		return;
+	}
+	info.GetReturnValue().Set(to_js(modules));
 }
 
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
