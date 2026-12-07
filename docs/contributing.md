@@ -46,7 +46,7 @@ The generator (`generator/`) is TypeScript that Node 24 runs as written. It read
 - **`marshallers.gen.cpp`** and **`classes.gen.cpp`** hold a C++ function per call signature, and the tables of classes, methods and singletons.
 - **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
 - **`page/`** holds the web build's tables, typed exports and `godot` module.
-- **`godot.d.ts`** holds the declarations, installed as the addon's `types/godot.d.ts`.
+- **`godot.d.ts`** and **`godot-editor.d.ts`** hold the declarations, installed in the addon's `types/`. The second adds the editor's classes and singletons as values, for an editor plugin's own `tsconfig.json`.
 
 The generated files are build output. Change the generator, never its output.
 
@@ -99,7 +99,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 
 `make test` runs these, in order:
 
-1. `tsc` over the generator, the test project and the hello game.
+1. `tsc` over the generator, the test project, the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
 2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
 3. The host tests ([below](#the-host-tests)).
 4. The test project (`test/run.sh`), and the hello game headless.

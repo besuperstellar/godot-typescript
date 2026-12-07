@@ -5,6 +5,8 @@
 		if (typeof value === 'bigint') return `${value}n`;
 		if (typeof value === 'function') return `[Function ${value.name || 'anonymous'}]`;
 		if (typeof value !== 'object' || value === null) return String(value);
+		const standIn = STAND_IN_MESSAGES.get(value);
+		if (standIn !== undefined) return `<${standIn}>`;
 		if (value instanceof Error) return value.stack ?? `${value.name}: ${value.message}`;
 		if (valueClasses.has(value.constructor)) return `${value.constructor.name}(${Object.values(value).join(', ')})`;
 		if (value instanceof G.GodotObject) return G.is_instance_valid(value) ? value.to_string() : `<freed ${value.constructor.name}>`;

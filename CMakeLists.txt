@@ -100,7 +100,7 @@ set(TYPESCRIPT_GENERATED_PAGE
 # One run writes every generated file; each engine compiles its own. generator/emit-dependency-sources.ts hashes the
 # last three sources.
 add_custom_command(
-  OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts"
+  OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts"
   COMMAND "${NODE_EXECUTABLE}" generator/generate.ts "${TYPESCRIPT_GENERATED_DIR}"
   DEPENDS ${TYPESCRIPT_GENERATOR} generator/extension_api.json src/js/values.js src/js/values.d.ts src/js/edit.js src/js/console.js src/js/signals.js src/js/runtime.js src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
     src/shared/import_scanner.cpp src/shared/script_files.cpp src/shared/module_patterns.cpp
@@ -133,7 +133,7 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neith
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
   install(FILES addon/checks/godot_export.py addon/checks/apk_typescript.py DESTINATION checks COMPONENT common)
-  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" DESTINATION types COMPONENT common)
+  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
   foreach(folder amaro checks types licenses)

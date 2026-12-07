@@ -1,4 +1,4 @@
-// node generator/generate.ts <folder>: writes the bindings and godot.d.ts into <folder>, and
+// node generator/generate.ts <folder>: writes the bindings, godot.d.ts and godot-editor.d.ts into <folder>, and
 // generator/extension_api.exceptions.txt beside this file.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'

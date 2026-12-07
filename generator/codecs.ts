@@ -283,7 +283,7 @@ function codecFromType(typeName: string, index: ApiIndex): Codec | undefined {
   if (typeName === 'Array') return { kind: 'array' }
   if (typeName.startsWith('typedarray::')) {
     const element = typeName.slice('typedarray::'.length)
-    if (index.coreClasses.has(element)) return { kind: 'objectTypedArray', className: element }
+    if (index.boundClasses.has(element)) return { kind: 'objectTypedArray', className: element }
     if (VARIANT_TYPE_NAMES.includes(element)) return { kind: 'typedArray', element }
     return undefined
   }
@@ -292,7 +292,7 @@ function codecFromType(typeName: string, index: ApiIndex): Codec | undefined {
   if (typeName === 'Callable') return { kind: 'callable' }
   if (typeName === 'RID') return { kind: 'rid' }
   if (isPackedName(typeName)) return { kind: 'packed', packed: typeName }
-  if (index.coreClasses.has(typeName)) return { kind: 'object' }
+  if (index.boundClasses.has(typeName)) return { kind: 'object' }
   return undefined
 }
 
@@ -547,7 +547,7 @@ export function tsEnumName(typeName: string, index: ApiIndex): string | undefine
   if (dot === -1) return index.globalEnumNames.has(name) ? name : undefined
   const className = name.slice(0, dot)
   const enumName = name.slice(dot + 1)
-  const isDeclared = index.coreClasses
+  const isDeclared = index.boundClasses
     .get(className)
     ?.enums?.some(apiEnum => apiEnum.name === enumName)
   return isDeclared ? `${tsClassName(className, index)}.${enumName}` : undefined

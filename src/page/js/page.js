@@ -658,7 +658,14 @@ export function pageNatives(tables) {
 	G.GodotObject = classes.Object;
 	G.classes = classes;
 	const singletons = [];
+	// The page runs only exported games, which have no editor singletons: the layer's stand-in takes each one's place.
+	const editorSingletonNames = [];
 	for (const [name, classIndex] of tables.singletons) {
+		const [, , , , , editorOnly] = tables.classes[classIndex];
+		if (editorOnly === 1) {
+			editorSingletonNames.push(name);
+			continue;
+		}
 		const singleton = Object.create(prototypes[classIndex]);
 		Object.defineProperty(singleton, '$h', {
 			configurable: true,
@@ -796,6 +803,7 @@ export function pageNatives(tables) {
 			valueTypes = new Map();
 			for (const [type, name] of tables.structs) valueTypes.set(G[name].prototype, type);
 			valueTypes.set(G.RID.prototype, RID);
+			for (const name of editorSingletonNames) G[name] = G.$singleton_stand_in(name, true);
 			for (const [singleton, classIndex] of singletons) {
 				for (let index = classIndex; index >= 0 && tables.classes[index][0] !== 'Object'; index = tables.classes[index][1]) {
 					for (const key of Object.keys(constructors[index])) {

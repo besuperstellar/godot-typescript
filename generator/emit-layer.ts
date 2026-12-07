@@ -194,9 +194,10 @@ export function layerScript(
     ...plan.classes.map(classInstaller),
     ...plan.utilities.flatMap(utilityInstaller),
     ...globalInstallers(plan),
+    // runtime.js declares the stand-ins' messages the console reads.
+    scripts.runtimeSource,
     scripts.consoleSource,
     scripts.signalsSource,
-    scripts.runtimeSource,
     scripts.declarationEntrySource,
     scripts.scriptSource,
     scripts.modulesSource,

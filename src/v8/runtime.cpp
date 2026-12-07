@@ -651,7 +651,10 @@ void Runtime::build_classes() {
 	for (int index = 0; index < class_count; ++index) {
 		const ClassEntry& entry = jsb::classes[index];
 		if (entry.parent >= 0) templates[index]->Inherit(templates[entry.parent]);
-		for (int at = 0; at < entry.method_count; ++at) {
+		// A class this run of Godot lacks has a null tag: an editor class in an export template, or a class a build
+		// leaves out. Asking for its binds would print an error per method.
+		int method_count = classes[index].tag == nullptr ? 0 : entry.method_count;
+		for (int at = 0; at < method_count; ++at) {
 			const MethodEntry& method = entry.methods[at];
 			StringName method_name(method.name);
 			GDExtensionMethodBindPtr bind = godot::gdextension_interface::classdb_get_method_bind(classes[index].name._native_ptr(), method_name._native_ptr(), method.hash);
@@ -1161,9 +1164,23 @@ void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& 
 
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
 	int index = info.Data().As<v8::Integer>()->Value();
-	StringName name(singletons[index].name);
-	GDExtensionObjectPtr owner = godot::gdextension_interface::global_get_singleton(name._native_ptr());
+	const SingletonEntry& entry = singletons[index];
+	StringName name(entry.name);
 	Runtime* runtime = Runtime::existing();
+	// The godot module's evaluation reads every singleton, and Godot prints an error for one it refuses: an editor
+	// singleton outside the editor, or one this build lacks.
+	godot::Engine* engine = godot::Engine::get_singleton();
+	bool editor_only_in_game = entry.class_index >= 0 && jsb::classes[entry.class_index].editor_only && !engine->is_editor_hint();
+	if (editor_only_in_game || !engine->has_singleton(name)) {
+		v8::Isolate* isolate = info.GetIsolate();
+		v8::Local<v8::Context> local = runtime->local_context();
+		v8::Local<v8::Value> make_stand_in = runtime->namespace_object.Get(isolate)->Get(local, v8::String::NewFromUtf8Literal(isolate, "$singleton_stand_in")).ToLocalChecked();
+		v8::Local<v8::Value> arguments[2] = {v8::String::NewFromUtf8(isolate, entry.name).ToLocalChecked(), v8::Boolean::New(isolate, editor_only_in_game)};
+		v8::Local<v8::Value> stand_in;
+		if (make_stand_in->IsFunction() && make_stand_in.As<v8::Function>()->Call(local, v8::Undefined(isolate), 2, arguments).ToLocal(&stand_in)) info.GetReturnValue().Set(stand_in);
+		return;
+	}
+	GDExtensionObjectPtr owner = godot::gdextension_interface::global_get_singleton(name._native_ptr());
 	v8::Local<v8::Value> wrapped = runtime->wrap(owner, false);
 	if (wrapped->IsObject()) {
 		v8::Isolate* isolate = info.GetIsolate();

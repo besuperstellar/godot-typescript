@@ -1,6 +1,8 @@
+import * as godot from 'godot';
 import {
 	AABB,
 	Basis,
+	classes,
 	Color,
 	Engine,
 	GDScript,
@@ -80,6 +82,37 @@ function handleChecks(): void {
 		});
 	} else {
 		check('the editor binary constructs LightmapperRD', new LightmapperRD() instanceof LightmapperRD);
+	}
+}
+
+// Game code, so it reaches editor values only as a game's code can: a class through the classes record, a singleton
+// through the module's namespace by name. An export template lacks the editor classes, and the editor binary running a
+// game refuses to construct them, so every run here sees the same.
+function editorChecks(): void {
+	for (const name of ['EditorPlugin', 'EditorExportPlugin']) {
+		const editorClass = classes[name];
+		withLoggedErrors(`constructing ${name}, which only the editor constructs`, () => {
+			try {
+				if (typeof editorClass === 'function') Reflect.construct(editorClass, []);
+				check(`new ${name} throws in a game`, false, `classes.${name} is ${typeof editorClass}, and constructing it didn't throw`);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				check(`new ${name} throws a TypeError naming it in a game`, error instanceof TypeError && message === `${name} could not be constructed`, message);
+			}
+		});
+	}
+	const node = new Node();
+	const editorPlugin = classes['EditorPlugin'];
+	check('a node is no EditorPlugin in a game', typeof editorPlugin === 'function' && !(node instanceof editorPlugin));
+	node.free();
+	const editorInterface: unknown = Reflect.get(godot, 'EditorInterface');
+	throws('EditorInterface throws as it is used in a game', () => (editorInterface as { get_editor_scale(): number }).get_editor_scale(), /^EditorInterface exists only in the editor$/);
+	check('EditorInterface compares without throwing in a game', editorInterface === Reflect.get(godot, 'EditorInterface') && editorInterface !== null);
+	try {
+		console.log('EditorInterface in a game logs as', editorInterface);
+		check('EditorInterface logs without throwing in a game', true);
+	} catch (error) {
+		check('EditorInterface logs without throwing in a game', false, String(error));
 	}
 }
 
@@ -212,6 +245,7 @@ function statisticsChecks(): void {
 
 export async function seamTests(tree: SceneTree): Promise<void> {
 	handleChecks();
+	editorChecks();
 	valueChecks();
 	scriptChecks(tree);
 	statisticsChecks();
