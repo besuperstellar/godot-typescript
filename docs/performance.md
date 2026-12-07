@@ -126,7 +126,7 @@ The extension adds about 0.82 MB gzipped to a page. That's the side module at 0.
 
 A game measured both ways (2026-12-01) downloaded 12.24 MB gzipped against 10.17 MB. It took about 160 ms longer from page load to its first line.
 
-At start, the page fetches the start modules at once through `modulepreload` links, while Godot's own wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. A method's binding is looked up on its first call, since looking up all 14,863 at start would take 130–134 ms.
+At start, the page fetches the start modules at once through `modulepreload` links, while Godot's own wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. A method's binding is looked up on its first call, since looking up every bind at start would take about 130 ms.
 
 ### Threads
 

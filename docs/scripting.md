@@ -230,6 +230,35 @@ export default class Level extends script(
 
 `press` names a method written in the class body. Godot calls it by name, so an arrow-function field doesn't work.
 
+#### Reach the editor from a tool script
+
+A tool script runs in the editor and in the game, so it reaches the editor through `this.editor_interface`. That's the `EditorInterface` singleton in the editor, and `null` in a game, including one you run from the editor.
+
+```ts
+import { Node2D, script } from "godot";
+
+export default class SpawnPoint extends script(Node2D, {}, { tool: true }) {
+  override _ready(): void {
+    // in the editor, select this node; in a game, do nothing
+    this.editor_interface?.get_selection()?.add_node(this);
+    // error: Object is possibly 'null'
+    this.editor_interface.get_editor_scale();
+  }
+}
+```
+
+- **TypeScript checks the guard.** It types `editor_interface` as `EditorInterfaceClass | null`, so forgetting `?.` or a `null` check fails `tsc`.
+- **A game file can't import `EditorInterface` as a value.** `tsc` rejects it, and `this.editor_interface` is the safe way in.
+- **Write `tool: true` as a literal in `script()`'s flags.** That's how the types see it. A subclass of a tool script has `editor_interface` too, and a script without `tool: true` has none.
+
+Each kind of file sees the editor differently:
+
+| File | Runs in | What it sees of the editor |
+| --- | --- | --- |
+| an editor plugin, in `addons/<name>/` with its own `tsconfig.json` | the editor | every editor class and singleton, as values ([Write an editor plugin](#write-an-editor-plugin)) |
+| a tool script, `tool: true` | the editor and the game | `this.editor_interface`, which may be `null` |
+| any other script | the game | editor classes as types only, through `import type` |
+
 ### Remote calls
 
 ```ts
@@ -456,6 +485,7 @@ import './math.test.ts': res://lib/math.test.ts is not a script: typescript/modu
 - **Godot's new-script dialog** refuses an excluded name, with the same reason.
 - **The editor follows a change at once,** with no restart. That holds for every `typescript/modules/` setting and for `typescript/imports`. A file you exclude loses its type, and one you include again gets it back. A module the editor already evaluated keeps its old imports until the editor restarts.
 - **A `.uid` written before you excluded its file** stays, and the editor warns about it ([game-setup.md](game-setup.md#leave-files-out-of-godot)).
+- **An editor plugin's folder must be in `include`.** Otherwise Godot can't load the `.ts` its `plugin.cfg` names, and the editor warns, naming the folder to add ([game-setup.md](game-setup.md#list-your-editor-plugins-folders)).
 
 ### Move files in the editor
 
@@ -543,6 +573,114 @@ class Walker {
 - **With `noImplicitOverride`,** every engine callback needs `override`, and `override _proces()` is an error.
 - **Godot refuses what `tsc` would have.** It prints `TypeScript: res://enemies/walker.ts:2:1: TypeScript enum is not supported in strip-only mode`, and the script doesn't load.
 - **An export holds no TypeScript.** Each `.ts` ships under its own path, already stripped. So a script's `res://` path, its imports and its stack traces are the same in the editor and in every export.
+
+## Write an editor plugin
+
+An editor plugin can be TypeScript. Here's one that adds an item to Godot's Project > Tools menu. `plugin.cfg` names its script:
+
+```ini
+; addons/my_plugin/plugin.cfg
+[plugin]
+
+name="My plugin"
+description="Prints the open scene's path."
+author="me"
+version="1.0"
+script="plugin.ts"
+```
+
+```ts
+// addons/my_plugin/plugin.ts
+import { EditorInterface, EditorPlugin, script } from "godot";
+
+const ITEM = "Print the open scene's path";
+
+export default class MyPlugin extends script(EditorPlugin, {}, { tool: true }) {
+  override _enter_tree(): void {
+    this.add_tool_menu_item(ITEM, () => {
+      console.log(EditorInterface.get_edited_scene_root()?.get_scene_file_path() ?? "no scene is open");
+    });
+  }
+
+  override _exit_tree(): void {
+    this.remove_tool_menu_item(ITEM);
+  }
+}
+```
+
+- **Every plugin and export plugin file says `tool: true`.** Godot runs only tool scripts in the editor.
+- **The plugin's folder has its own `tsconfig.json`,** which adds the editor's classes ([game-setup.md](game-setup.md#type-check-an-editor-plugin)).
+- **A project that narrows `typescript/modules/include` lists the plugin's folder** ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)).
+
+### Add an Android library to the APK
+
+An export plugin changes what an export holds. Here's one that adds an Android library to the APK, with the plugin script that adds it:
+
+```ts
+// addons/my_plugin/plugin.ts
+import { EditorPlugin, script } from "godot";
+import MyExport from "./my-export.ts";
+
+export default class MyPlugin extends script(EditorPlugin, {}, { tool: true }) {
+  exporter: MyExport | null = null;
+
+  override _enter_tree(): void {
+    this.exporter = new MyExport();
+    this.add_export_plugin(this.exporter);
+  }
+
+  override _exit_tree(): void {
+    if (this.exporter !== null) this.remove_export_plugin(this.exporter);
+    this.exporter = null;
+  }
+}
+```
+
+```ts
+// addons/my_plugin/my-export.ts
+import {
+  type EditorExportPlatform,
+  EditorExportPlatformAndroid,
+  EditorExportPlugin,
+  script,
+} from "godot";
+
+export default class MyExport extends script(EditorExportPlugin, {}, { tool: true }) {
+  override _get_name(): string {
+    return "MyExport";
+  }
+
+  override _supports_platform(platform: EditorExportPlatform | null): boolean {
+    return platform instanceof EditorExportPlatformAndroid;
+  }
+
+  // only a Gradle build calls these two
+  override _get_android_libraries(_platform: EditorExportPlatform | null, _debug: boolean): string[] {
+    return this.wanted() ? ["my_plugin/bin/my-plugin-release.aar"] : [];
+  }
+
+  override _get_android_dependencies(_platform: EditorExportPlatform | null, _debug: boolean): string[] {
+    return this.wanted() ? ["org.example:my-library:1.0.0"] : [];
+  }
+
+  // a preset asks for the library with a custom feature
+  wanted(): boolean {
+    const features = this.get_export_preset()?.get_custom_features() ?? "";
+    return features.split(",").some((feature) => feature.trim() === "my_library");
+  }
+}
+```
+
+- **Each export plugin is its own file.** A class that extends a Godot class must load as a script resource, and only a file's default export does.
+- **`_get_android_libraries` and `_get_android_dependencies` run only in a Gradle build** (`gradle_build/use_gradle_build`).
+
+### Editor values in a game
+
+A game has no editor classes, so game code that reaches one anyway gets something that fails with a clear message:
+
+- **`new` of an editor class** throws `TypeError: EditorPlugin could not be constructed`, after Godot's own error.
+- **`instanceof` an editor class** is `false`.
+- **`EditorInterface` and `GDScriptLanguageProtocol` are stand-ins.** Reading or setting any property throws `TypeError: EditorInterface exists only in the editor`. Comparing one with `===` and logging it don't throw. A stand-in isn't `null`, since `null` would give only "Cannot read properties of null", which doesn't say why.
 
 ## Debug a script
 

@@ -17,6 +17,8 @@ Here are some of the definitions of the concepts we use in godot-typescript. Mos
 - **Placeholder.** A script instance made off the main thread, C++ only, that answers from the declarations and records what Godot sets until it's set up. It isn't Godot's editor placeholder.
 - **Script.** A `.ts` Godot loads, one that `typescript/modules/include` names and `typescript/modules/exclude` doesn't. Its default export is a script class. A game developer calls every `.ts` a script, so `scripting.md` and `game-setup.md` say which `.ts` files Godot loads instead.
 - **Module.** Any script, or a `.ts` a script imports.
+- **Tool script.** A script whose `script()` flags say `tool: true`. It runs in the editor and in the game, and reaches the editor through `this.editor_interface`.
+- **Stand-in.** The object the `godot` module holds for a singleton the run can't have, such as `EditorInterface` in a game. Using it throws, naming why.
 - **Module list.** The declarations file's `modules`, every script in the project. `evaluate_ahead` picks the modules it evaluates from it.
 - **Declarations file.** `res://.godot/typescript/declarations.json`, which holds each script's declarations and the project's module list.
 - **Side module.** A wasm library that Emscripten's dynamic linker loads into a main module, as the extension loads into Godot's web build.

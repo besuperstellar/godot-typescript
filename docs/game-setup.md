@@ -28,6 +28,7 @@ When you choose a release, record the zip's SHA-256 from that release's `SHA256S
 | `amaro/` | the type stripper the editor runs on `.ts` files, which no export holds |
 | `checks/` | the two export checks ([below](#check-every-export)) |
 | `types/godot.d.ts` | Godot's API and the extension's, for `tsc` |
+| `types/godot-editor.d.ts` | the editor's classes and singletons as values, for an editor plugin's `tsconfig.json` ([below](#type-check-an-editor-plugin)) |
 | `licenses/` | the licences to ship with the game |
 
 - **Keep `addons/typescript/` out of version control.** Record the release's tag in your game's repository instead. A script that installs that tag makes every checkout the same.
@@ -50,7 +51,7 @@ Note that `godot --headless --path . --import` imports too, but doesn't write a 
 
 Save a `tsconfig.json` like the README's ([Try it](../README.md#try-it), step 4) at your project's root. It includes the release's `types/godot.d.ts`, so one release pins the libraries and the types together.
 
-List every folder that holds scripts in `include`. The hello game's is `["*.ts", "game/**/*.ts", "addons/typescript/types/godot.d.ts"]`. `tsc` skips a script outside `include` and still prints nothing, so check what it reads:
+List the game's folders in `include`, and leave your editor plugins' folders out, since each has its own `tsconfig.json` ([below](#type-check-an-editor-plugin)). The hello game's is `["*.ts", "game/**/*.ts", "addons/typescript/types/godot.d.ts"]`. `tsc` skips a script outside `include` and still prints nothing, so check what it reads:
 
 ```sh
 npx --yes --package typescript@6 tsc --listFilesOnly
@@ -69,9 +70,49 @@ If `typescript/modules/exclude` leaves files out, put the same patterns in `tsco
 }
 ```
 
+### Type-check an editor plugin
+
+An editor plugin runs only in the editor, and uses classes a game doesn't have. `godot.d.ts` declares those classes as types only, so a game file that uses one as a value fails `tsc`. Give each plugin's folder its own `tsconfig.json`, which adds `godot-editor.d.ts`:
+
+```jsonc
+// addons/my_plugin/tsconfig.json
+{
+  // compilerOptions as in the README
+  "include": ["*.ts", "../typescript/types/godot.d.ts", "../typescript/types/godot-editor.d.ts"]
+}
+```
+
+Check it on its own, beside the game:
+
+```sh
+npx --yes --package typescript@6 tsc -p addons/my_plugin
+```
+
+- **Your editor picks the program by folder.** VS Code checks each file with the nearest `tsconfig.json`, so a plugin file sees the editor's classes and a game file doesn't.
+- **A game file can name an editor type,** with `import type { EditorExportPreset } from "godot"`, but not use its class or singleton.
+- **A game file can't import a plugin's module.** The game's `tsc` follows the import, and fails on each editor value the plugin's file uses.
+
 ## Leave files out of Godot
 
 `typescript/modules/include` and `typescript/modules/exclude` decide which `.ts` files Godot loads, such as leaving out a package's tests and configs. [scripting.md](scripting.md#leave-tests-and-configs-out-of-godot) says how to write them.
+
+### List your editor plugins' folders
+
+If you narrow `typescript/modules/include`, list each TypeScript editor plugin's folder in it. Otherwise Godot doesn't load the `.ts` its `plugin.cfg` names, and says only "Unable to load addon script". The editor warns after its first scan, and again when you change `include` or `exclude` or turn a plugin on:
+
+```text
+TypeScript: Godot can't load an editor plugin whose script the module settings leave out. res://addons/my_plugin/plugin.ts: typescript/modules/include leaves it out; add "res://addons/my_plugin/" to it.
+```
+
+This `include` fixes it:
+
+```ini
+[typescript]
+
+modules/include=PackedStringArray("res://game/", "res://addons/my_plugin/")
+```
+
+For a plugin that `exclude` leaves out, the warning names the pattern to take out instead, since `include` can't override `exclude`.
 
 ### Delete leftover `.uid` files
 
@@ -135,6 +176,10 @@ textures/vram_compression/import_etc2_astc=true
 ```
 
 [`examples/hello/export_presets.cfg`](../examples/hello/export_presets.cfg) has a preset for every platform. Note that a preset without `include_filter` makes Godot print `Couldn't find the given section "preset.0" and key "include_filter"` on every run.
+
+### Leave editor plugins out
+
+An export ships your editor plugins' modules, as Godot ships a GDScript plugin's script. A game never loads them. To leave a plugin out, add its folder to the preset's `exclude_filter`, such as `addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, addons/my_plugin/*`. Note that an import of a left-out module from game code then fails when the game runs.
 
 ### Each platform's filter
 

@@ -401,12 +401,12 @@ void TypeScriptEditorPlugin::write_declarations_and_quit() {
 	get_tree()->quit(declarations_write_failed ? 1 : 0);
 }
 
-// Godot deletes the tree's nodes after every _exit_tree, and this plugin before EditorExport, which holds the export
-// platforms; ~EditorNode then destroys EditorSettings, before the script languages finish and the extension's SCENE
-// level runs shut_down_bindings (main/main.cpp Main::cleanup, scene/main/scene_tree.cpp SceneTree::finalize). A
-// reference JavaScript still held would destroy its object after EditorSettings, and Android's platform reads an
-// editor setting as it is destroyed. At _exit_tree it would be too soon: the edited scene's tool scripts run their own
-// _exit_tree later, and use what they kept.
+// Godot's shutdown order (main/main.cpp Main::cleanup, scene/main/scene_tree.cpp SceneTree::finalize): every node's
+// _exit_tree runs; the tree's nodes are deleted, this plugin before EditorExport, which holds the export platforms;
+// ~EditorNode destroys EditorSettings; the script languages finish; the extension's SCENE level runs
+// shut_down_bindings. A reference JavaScript still held there would destroy its object after EditorSettings, and
+// Android's export platform reads an editor setting as it is destroyed. _exit_tree is too soon: the edited scene's tool
+// scripts run their own _exit_tree later, and use what they kept (docs/design.md, "Releasing references at exit").
 void TypeScriptEditorPlugin::_notification(int what) {
 	if (what == NOTIFICATION_PREDELETE && entered_tree) jsb::detach_bindings();
 }

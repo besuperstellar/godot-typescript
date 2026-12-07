@@ -65,10 +65,10 @@ V8 is linked with ICU (International Components for Unicode) and its English dat
 
 ## Calls
 
-Each engine method is called through a C++ function generated for its signature. It converts the arguments by their declared types, and calls the engine with no `Variant` and no lookup by name. A method that can't be called this way isn't bound at all. That's 4 of 14,863.
+Each engine method is called through a C++ function generated for its signature. It converts the arguments by their declared types, and calls the engine with no `Variant` and no lookup by name. A method that can't be called this way isn't bound at all. That's a handful, listed in `generator/extension_api.exceptions.txt`, whose first line counts what's bound.
 
 1. **Resolved once.** Each method's `MethodBind` comes from `classdb_get_method_bind` at load. V8 hands it to the method's callback on every call.
-2. **One marshaller per signature.** 14,863 methods share 1,391 marshallers. Each makes a `ptrcall` with typed native arguments.
+2. **One marshaller per signature.** Methods with the same signature share one marshaller, about ten methods each. Each makes a `ptrcall` with typed native arguments.
 3. **Value types cross as numbers.** The layer's shim flattens `set_position(v)` into `$set_position(v.x, v.y)`. A returned struct is written into a shared `Float64Array` and rebuilt in JavaScript.
 4. **Ordinary V8 callbacks.** V8's Fast API calls forbid re-entering JavaScript, which a Godot method may do (signals, notifications). They also measured almost no gain.
 5. **No slow path.** A method the generator can't bind is skipped and listed in `generator/extension_api.exceptions.txt`. Three take raw pointers, and one a `Signal`. Virtual methods aren't bound, since the engine calls a script's override by name.
@@ -141,6 +141,31 @@ Every engine signal is a typed property. So `button.pressed.connect(handler)` re
 - **A script signal** (`hit: signal(["damage", float])`) is an own property of each instance, non-writable and non-configurable, installed by the innermost `script()`. Godot's `get("hit")` answers with Godot's own `Signal`.
 - **`to_signal`** resolves with the arguments typed. A `Signal` isn't a thenable. A Promise unwraps any object with `then`, so returning one from an `async` function would wait for it.
 - **A connected function can keep its emitter alive.** The engine keeps the Callable in the emitter's connection list, where V8 can't see it. A function that reaches a `RefCounted` emitter keeps it alive while connected. It can reach it through `this`, or any variable its closure shares. `to_signal` connects with `CONNECT_ONE_SHOT`, with a function made outside its own scope, so the closure holds only the Promise's `resolve`. `TypeScript.runtime_statistics().function_callables` counts the functions the engine holds.
+
+## Editor classes
+
+The `godot` module binds Godot's editor classes, such as `EditorPlugin` and `EditorExportPlugin`, so a game's editor plugins can be TypeScript. An exported game has none of them, since Godot's export templates don't register editor classes. The editor binary registers them in every run, a game run included, so a check of what a game sees must run an export.
+
+- **One bit says a class is editor-only.** The generator keeps classes whose `api_type` is `core` or `editor`, and marks the second kind (`ClassBinding.isEditorOnly`, from `isEditorOnly` in `generator/api.ts`). It writes the bit into the native class table (`ClassEntry::editor_only`), the page's (the sixth element of each `CLASSES` row in `godot.gen.js`), and the declarations' doc comments. Nothing asks `ClassDB` at run time.
+- **A class a game lacks binds nothing.** `Runtime::build_classes` asks for no method binds of a class whose tag is null. Godot would print `Parameter "mb" is null` for every method of every editor class. The class still exists in JavaScript, so a module that imports it links. `new` throws `TypeError: EditorPlugin could not be constructed`, and `instanceof` is false.
+- **A singleton a game lacks is a stand-in.** `G.$singleton_stand_in(name, editorOnly)` (`src/js/runtime.js`) returns a Proxy whose every string-keyed access throws `<name> exists only in the editor`, or `<name> isn't in this build of Godot`. A symbol key acts on an empty object, so `===` doesn't throw, and the layer's console prints the stand-in's message from `STAND_IN_MESSAGES`. Natively `lazy_singleton` returns one outside the editor for an editor singleton, and for any singleton Godot doesn't have. The page runs only exported games, so `page.js` makes a stand-in for each editor singleton. A `null` in its place would fail with "Cannot read properties of null", which doesn't say why.
+- **A tool script's `editor_interface`** is a getter that `script()` (`src/js/script.js`) puts on the class's prototype when its flags say `tool: true`. It asks `Engine.is_editor_hint()` before it reads `EditorInterface`, so a game never touches the stand-in through it.
+
+### Declarations by program
+
+TypeScript can't tell a plugin file, which runs only in the editor, from a game file. Both import the one `godot` module. What it can tell is which `tsconfig.json` a file belongs to, and the literal flags given to `script()`:
+
+| File | Runs in | What tells TypeScript | What it sees |
+| --- | --- | --- | --- |
+| a plugin, `addons/<name>/` | the editor | its folder's `tsconfig.json`, which includes `godot-editor.d.ts` | every editor class and singleton, as values |
+| a tool script, `tool: true` | both | the `tool: true` literal, through `script()`'s types (`ToolScriptMembers`) | `this.editor_interface: EditorInterfaceClass \| null` |
+| any other script | the game | the game's `tsconfig.json`, which includes `godot.d.ts` only | editor classes as types only |
+
+- **`godot.d.ts` holds the editor classes in `export namespace $editor`.** Each public name is a type alias, `export type EditorPlugin = $editor.EditorPlugin`, and a class with enums gets a namespace of aliases for them. So a game file can `import type` an editor class, and importing one as a value fails.
+- **`godot-editor.d.ts` adds the values,** a `const` for each editor class and singleton, in a second `declare module 'godot'`. An export and its type alias can't be split across two files, as TypeScript reports a duplicate identifier, so the classes themselves stay under `$editor`.
+- **Hovers show `$editor.EditorExportPreset`,** while errors name `EditorExportPreset`.
+- **`import { $editor } from "godot"` compiles in a game file,** and fails to link when it runs, since no `godot` module exports a `$` name.
+- **`test/types/`** checks each program with `tsc`. `check.mjs` expects the exact errors of a game program that imports plugin code, so a broken configuration can't pass for them.
 
 ## Scripts
 
@@ -234,10 +259,29 @@ Each engine object has at most one JavaScript wrapper. A `RefCounted` object tha
 
 - **The wrapper is the instance binding,** Godot's slot on an object for an extension's data. So it's found in O(1), and told when the object is freed. Using a freed object's wrapper throws a `TypeError`.
 - **A `RefCounted` wrapper holds one reference.** It's weak while JavaScript holds the only reference, so the collector may free it. It's strong as soon as the engine holds another. Godot reports count changes through the binding's reference callback.
-- **Two callbacks free a wrapper.** `weak_first_pass` empties the handle during the collection. `weak_second_pass` queues the object's release after it. If JavaScript wraps the object again in between, the new wrapper takes its own reference.
+- **Two callbacks free a wrapper.** `weak_first_pass` empties the handle during the collection. `weak_second_pass` queues the object's release after it, when the wrapper holds a reference. If JavaScript wraps the object again in between, the new wrapper takes its own reference.
 - **The release queue** (`src/shared/bindings.cpp`) is drained by `TypeScriptLanguage::_frame` until the budget runs out. A time budget costs every device the same each frame, where a count would cost a slower device more. Nothing caps the queue.
-- **Bookkeeping is a few pointer writes.** Each binding sits in an intrusive list of live bindings, with a `holds_reference` flag. That's because a scavenge can collect tens of thousands of wrappers at once, and shut-down must find them all.
+- **Bookkeeping is a few pointer writes.** Each binding sits in an intrusive list of live bindings, with a `holds_reference` flag. That's because a scavenge can collect tens of thousands of wrappers at once, and a release at exit must find them all.
 - **Nodes.** Collecting a node's wrapper frees nothing in the engine. So it's weak unless the object has a script, which keeps its wrapper and so its state.
+
+### Releasing references at exit
+
+A reference a wrapper holds lasts until V8 collects the wrapper. No frame runs once the tree is freed, so nothing is collected after that, and every reference still held must be released by the bindings themselves.
+
+- **One value says where the bindings are** (`BindingsPhase`, `src/shared/bindings.cpp`): `Stopped` before `start_bindings` and from `free_bindings` on, `Running`, `Detached` and `ShuttingDown`. `adopt_wrapper`, `update_strength` and the weak callbacks ask it.
+- **One function releases every held reference.** `release_held_references` first drains the release queue, since collected wrappers' releases there wait for a frame that won't come. Then it clears each binding's `holds_reference` and releases the reference. `shut_down_bindings`, at the extension's SCENE level, calls it and also forgets each wrapper.
+- **The editor releases them earlier.** `TypeScriptEditorPlugin`'s `NOTIFICATION_PREDELETE` calls `detach_bindings()`, which sets `Detached` and releases the references while keeping the wrappers. Godot's shutdown order makes that the place (`Main::cleanup` in `main/main.cpp`, `SceneTree::finalize`):
+  1. Every node's `_exit_tree` runs.
+  2. EditorNode's children are deleted, this plugin before `EditorExport`, which holds the export platforms.
+  3. `~EditorNode` destroys EditorSettings.
+  4. The script languages finish, then the extension's SCENE level runs `shut_down_bindings`.
+
+  A reference released at step 4 destroys its object after EditorSettings is gone. Android's export platform reads an editor setting as it's destroyed, so a TypeScript export plugin, which holds the platform through its preset, would make every editor exit print `EditorSettings not instantiated` and leave adb running.
+- **Why not sooner.** At the plugin's `_exit_tree`, the open scene's tool scripts haven't run their own `_exit_tree` yet, and would find what they kept freed. A garbage collection before the teardown frees nothing, since each wrapper is strong while `EditorExport` holds its object.
+- **Only the instance in the tree detaches.** Godot also makes and deletes a `TypeScriptEditorPlugin` it never adds to the tree, so `_enter_tree` sets `entered_tree`.
+- **A detached wrapper owns nothing.** It stays a handle, as a node's wrapper is, and works while the engine holds its object. An object only JavaScript held is destroyed at the detach, and using its wrapper throws "freed". `update_strength` makes such a wrapper weak unless its object has a script.
+- **After the detach, a new wrapper takes no reference.** A reference taken then would last until `shut_down_bindings`, after the editor has gone. A wrapper keeps a reference only when it's the object's only one: an object JavaScript constructs, or a new one a method returns. Otherwise `new RefCounted()` in a late callback would be destroyed as it's made.
+- **A game's quit is unchanged.** A game has no editor plugin to hook, so its references are released at `shut_down_bindings`.
 
 ## Frames
 
@@ -245,7 +289,7 @@ JavaScript runs only on the main thread. Its event loop turns once per Godot fra
 
 - **Each frame,** `TypeScriptLanguage::_frame` destroys V8 handles other threads handed over, runs V8's platform tasks, runs the microtask checkpoint, and releases from the release queue. Godot calls it after drawing, near the end of `Main::iteration`.
 - **The microtask policy is explicit,** so V8 runs promise callbacks only at that checkpoint. A browser runs them when its stack is empty, and Godot's whole web frame is one `requestAnimationFrame` callback. So this is the one timing every platform shares.
-- **At quit,** one more checkpoint runs the callbacks queued while the tree was freed.
+- **At quit,** one more checkpoint runs the callbacks queued while the tree was freed. In the editor, they run after the detach ([Releasing references at exit](#releasing-references-at-exit)). So a callback can use an object the engine still holds, and construct new ones, while one whose object only JavaScript held throws "freed".
 - **Unhandled rejections** are reported after the checkpoint, unless a handler arrived in the meantime.
 
 ## Threads
@@ -281,7 +325,7 @@ The web build is the extension compiled to a wasm32 side module. Godot's stock `
   - a `modulepreload` link per start module
   - the loader, and a hook that makes Godot's engine wait for the loader.
 - **Calls cross as numbers.** Strings cross as UTF-32 in a byte area of wasm memory. `Variant`s cross as `[tag, payload…]` doubles in a values area (`src/page/areas.cpp`, `values.cpp`). Objects cross as handles. The generator writes one wasm export per call shape, and vararg methods go through `callBind`.
-- **Binds are looked up on first call** (`methodBind`), since all 14,863 at start would take 130–134 ms.
+- **Binds are looked up on first call** (`methodBind`), since looking up every bind at start would take about 130 ms.
 - **Checks come first.** An export checks every handle and throws through `typescriptPage.throwError` before any C++ object with a destructor exists. That's because a JavaScript exception unwinds wasm frames without running destructors.
 - **Memory.** A handle is a slot of the page's table (`src/page/handles.cpp`). `page.js` keeps each wrapper in a `WeakRef`, and registers it with a `FinalizationRegistry` whose callback only queues the handle. `_frame` takes the queue, so the engine never frees an object from a browser task. A freed object's slot stays reserved until every wrapper of it is collected.
 - **Startup and modules.** The page imports `page.js`, the `godot` module and the start modules before the engine starts, so a module's top level must not touch the engine. `load_class` reads only the page's registry of evaluated modules. Godot loads a script synchronously and the browser imports asynchronously. So a script no one evaluated fails to load, naming the fix.
