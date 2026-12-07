@@ -1,5 +1,7 @@
 #include "export_plugin.h"
 
+#include <algorithm>
+
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/editor_export_preset.hpp>
@@ -24,6 +26,7 @@
 #include "runtime.h"
 #include "script_files.h"
 #include "ts_files.h"
+#include "web_modules.h"
 
 namespace jsb {
 extern const char* dependency_sources_hash; // the generated dependency_sources.gen.cpp
@@ -75,6 +78,17 @@ bool module_fingerprint(const String& source, const String& path, String& finger
 	if (!runtime->strip_types(source, path, jsb::StripMode::Transform, transformed, error)) return false;
 	fingerprint = jsb::string_from_utf8(fingerprint_text(TYPESCRIPT_AMARO_VERSION, jsb::utf8_std_string(transformed))).sha256_text();
 	return true;
+}
+
+std::string text_of(const PackedByteArray& bytes) {
+	return std::string(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size()));
+}
+
+PackedByteArray bytes_of(const std::string& text) {
+	PackedByteArray bytes;
+	bytes.resize(static_cast<int64_t>(text.size()));
+	std::copy(text.begin(), text.end(), bytes.ptrw());
+	return bytes;
 }
 
 String option_text(const Variant& value) {
@@ -424,6 +438,38 @@ void TypeScriptExportPlugin::write_web_export() {
 	UtilityFunctions::print_verbose("TypeScript: the page imports ", web_start_manifest(web_gathered).size(), " of ", static_cast<int64_t>(web_gathered.modules.size()), " modules before the engine starts");
 }
 
+// After Godot wrote the .pck: plans the pack's folder of modules, then replaces the folder an earlier export left with
+// all of it, or fails the export with nothing written.
+void TypeScriptExportPlugin::write_web_pack(const PackExport& pack) {
+	WebPackGathered gathered;
+	gathered.name = pack.name;
+	for (const std::pair<String, PackedByteArray>& added : web_gathered.modules) {
+		WebPackModule module{jsb::utf8_std_string(added.first), text_of(added.second), {}};
+		for (const jsb::ResolvedImport& imported : jsb::resolved_imports(module.javascript, added.first, web_gathered.module_settings)) {
+			bool script = imported.resolution.outcome == jsb::ImportOutcome::Script;
+			module.imports.push_back(jsb::PackModuleImport{imported.literal_begin, imported.literal_end, jsb::utf8_std_string(imported.specifier),
+					script ? jsb::utf8_std_string(imported.resolution.path) : std::string()});
+		}
+		gathered.modules.push_back(std::move(module));
+	}
+	WebPackPlan plan = web_pack_plan(gathered, pack.main_build_fingerprints);
+	for (const std::string& error : plan.errors) fail(jsb::string_from_utf8(error));
+	if (!failures.is_empty()) return;
+	String folder = export_path.get_base_dir();
+	String scripts = folder.path_join(jsb::string_from_utf8(web_pack_scripts_folder(pack.name)));
+	remove_recursively(scripts);
+	for (const std::pair<std::string, std::string>& file : plan.files) {
+		String target = folder.path_join(jsb::string_from_utf8(file.first));
+		DirAccess::make_dir_recursive_absolute(target.get_base_dir());
+		Ref<FileAccess> written = FileAccess::open(target, FileAccess::WRITE);
+		if (written.is_null() || !written->store_buffer(bytes_of(file.second))) {
+			fail(String("typescript web export: could not write ") + target);
+			remove_recursively(scripts);
+			return;
+		}
+	}
+}
+
 // Written at _export_end, so it lists what the export holds, the modules import_closure added included. That's too
 // late for the pck, so both copies are outside it: the project's, which typescript/pack/main_preset reads, and the
 // one beside the export, to keep with a release for typescript/pack/main_fingerprints.
@@ -464,12 +510,15 @@ void TypeScriptExportPlugin::_export_end() {
 	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1),
 			" ms, and fingerprinted them in ", String::num(static_cast<double>(fingerprinted_usec) / 1000.0, 1), " ms");
 	if (kind && web_export_applies(*kind, web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
+	const PackExport* web_pack = web && kind ? std::get_if<PackExport>(&*kind) : nullptr;
+	if (web_pack != nullptr && failures.is_empty()) write_web_pack(*web_pack);
 	if (failures.is_empty() && kind && std::holds_alternative<MainBuildExport>(*kind)) write_main_build_fingerprints();
 	if (failures.is_empty()) return;
 	FailedExportSteps steps = failed_export_steps(failures, is_command_line_export());
 	UtilityFunctions::push_error(steps.message);
 	if (!export_path.is_empty()) remove_recursively(export_path);
 	if (!pack_beside_path.is_empty()) remove_recursively(pack_beside_path);
+	if (web_pack != nullptr) remove_recursively(export_path.get_base_dir().path_join(jsb::string_from_utf8(web_pack_scripts_folder(web_pack->name))));
 	if (steps.exit_with_failure) command_line_export_failed = true;
 }
 

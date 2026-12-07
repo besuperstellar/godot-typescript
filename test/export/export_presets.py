@@ -106,6 +106,12 @@ PACKS: dict[str, tuple[str, str, str]] = {
                                          PACK_MAIN_PRESET + 'typescript/pack/main_fingerprints="test.typescript-fingerprints.json"\n'),
 }
 
+# The pack of the Web main build, which test/web/run.sh exports after it into its folder, as pack.pck beside
+# pack.scripts/.
+WEB_PACKS: dict[str, tuple[str, str, str]] = {
+    "Web pack": ("res://pack/thing.tscn", "", 'typescript/pack/main_preset="Web"\n'),
+}
+
 # Web presets that test/web/run.sh exports by name, each of which the extension's web export plugin must refuse: the
 # Web preset with Thread Support on, with Extensions Support off, or with typescript.gdextension excluded. Each holds
 # its exclude filter and options.
@@ -168,15 +174,16 @@ encrypt_directory=false
 
 
 def scene_pack_preset(index: int, name: str) -> str:
-    if name in PACKS:
-        scene, exclude_filter, pack_options = PACKS[name]
+    target: Target = "web" if name in WEB_PACKS else "android"
+    if name in PACKS or name in WEB_PACKS:
+        scene, exclude_filter, pack_options = {**PACKS, **WEB_PACKS}[name]
     else:
         scene, exclude_filter = SCENE_PACKS[name]
         pack_options = ""
     return f"""[preset.{index}]
 
 name="{name}"
-platform="{PLATFORMS["android"]}"
+platform="{PLATFORMS[target]}"
 runnable=false
 advanced_options=false
 dedicated_server=false
@@ -195,15 +202,15 @@ encrypt_directory=false
 
 [preset.{index}.options]
 
-{ANDROID_OPTIONS}{pack_options}"""
+{OPTIONS[target]}{pack_options}"""
 
 
 def export_presets() -> str:
     """The test project's export presets, the same on every machine: one per target, in PRESET_NAMES order, then the
-    SCENE_PACKS, then the PACKS, then the REFUSED_WEB_PRESETS."""
-    first_refused = len(PRESET_NAMES) + len(SCENE_PACKS) + len(PACKS)
+    SCENE_PACKS, the PACKS and the WEB_PACKS, then the REFUSED_WEB_PRESETS."""
+    first_refused = len(PRESET_NAMES) + len(SCENE_PACKS) + len(PACKS) + len(WEB_PACKS)
     return "\n".join([*(preset(index, target) for index, target in enumerate(PRESET_NAMES)),
-                      *(scene_pack_preset(len(PRESET_NAMES) + index, name) for index, name in enumerate([*SCENE_PACKS, *PACKS])),
+                      *(scene_pack_preset(len(PRESET_NAMES) + index, name) for index, name in enumerate([*SCENE_PACKS, *PACKS, *WEB_PACKS])),
                       *(refused_web_preset(first_refused + index, name)
                         for index, name in enumerate(REFUSED_WEB_PRESETS))])
 

@@ -3,12 +3,13 @@
 # installs into build/addon/ (the editor loads this computer's library from it to load the project's scripts and run
 # the export plugin; the export takes the web side). Imports with ../import.sh, exports the Web preset of
 # test/export_presets.cfg (Extensions Support on, Thread Support off) into build/intermediate/test-exports/web/
-# through the addon's checks/godot_export.py and checks the page part (check_export.py). Then it exports five refused
-# variants into temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no
-# index.html: the presets "Web, Thread Support on", "Web, Extensions Support off" and "Web, extension excluded"
-# (../export/export_presets.py), and the Web preset with the addon's wasm library moved aside, then with its page
-# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in
-# headless Chrome (run_chrome.mjs) as index.html?scene=<scene>, each writing
+# through the addon's checks/godot_export.py and checks the page part (check_export.py). It exports the Web pack
+# preset into the same folder, as pack.pck and pack.scripts/, and checks that too (check_export.py --pack). Then it
+# exports five refused variants into temporary folders, each expected to fail with its guard's "typescript web
+# export:" error and leave no index.html: the presets "Web, Thread Support on", "Web, Extensions Support off" and
+# "Web, extension excluded" (../export/export_presets.py), and the Web preset with the addon's wasm library moved
+# aside, then with its page files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs
+# each scene in headless Chrome (run_chrome.mjs) as index.html?scene=<scene>, each writing
 # build/test-results/web/console-<scene's base name>.log, and passes when every scene ends with a passing end line and
 # the suite skips exactly the checks expected-skips.txt lists. With no scene it runs the suite; --bench runs
 # res://bench/bench.tscn. GODOT=, CHROME= and TIMEOUT= (seconds per scene) as in run_chrome.mjs; SKIP_GUARDS=1 leaves
@@ -51,6 +52,10 @@ python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --
 	> "$results/export.log" 2>&1 || { cat "$results/export.log"; echo "run.sh: the web export failed" >&2; exit 1; }
 [ -f "$out/index.html" ] || { cat "$results/export.log"; echo "run.sh: the web export wrote no index.html" >&2; exit 1; }
 python3 "$web/check_export.py" "$out" "$project"
+cp "$out/index.html" "$results/index-before-pack.html"
+python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-pack "Web pack" "$out/pack.pck" \
+	> "$results/export-pack.log" 2>&1 || { cat "$results/export-pack.log"; echo "run.sh: the web pack's export failed" >&2; exit 1; }
+python3 "$web/check_export.py" "$out" "$project" --pack pack "$results/index-before-pack.html"
 
 # refused <what> <the error's words> <preset's name>: an export the guards must refuse, with nothing left at its path.
 refused() {

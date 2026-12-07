@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/marshalls.hpp>
 
 #include "script_files.h"
+#include "web_modules.h"
 
 namespace godot {
 
@@ -41,18 +42,23 @@ try {
 }
 )";
 
-String script_url(const String& res_path) {
-	return String("./scripts/") + res_path.trim_prefix("res://");
+constexpr const char* SCRIPTS_FOLDER = "scripts";
+
+String script_file(const String& res_path) {
+	return jsb::string_from_utf8(web_module_file(SCRIPTS_FOLDER, jsb::utf8_std_string(res_path)));
 }
 
-// A module as the page runs it: the line at its end registers its namespace with the page as its evaluation ends, so
-// page.js's registry holds exactly the modules the browser evaluated, at start, through evaluate_ahead, as another's
-// static import or through import(). Appended, so no line or column of the module moves.
-PackedByteArray registering_module(const String& path, const PackedByteArray& javascript) {
-	String quoted = JSON::stringify(path);
-	String line = String("\nimport * as $typescriptModule from ") + quoted + "; globalThis.typescriptPage.registerModule(" + quoted + ", $typescriptModule);\n";
-	PackedByteArray bytes = javascript;
-	bytes.append_array(line.to_utf8_buffer());
+String script_url(const String& res_path) {
+	return String("./") + script_file(res_path);
+}
+
+// A main build's module registers itself by its res:// path, which the import map names.
+PackedByteArray registering_main_module(const String& path, const PackedByteArray& javascript) {
+	std::string module = jsb::utf8_std_string(path);
+	std::string registering = registering_module(module, module, std::string(reinterpret_cast<const char*>(javascript.ptr()), static_cast<size_t>(javascript.size())));
+	PackedByteArray bytes;
+	bytes.resize(static_cast<int64_t>(registering.size()));
+	std::copy(registering.begin(), registering.end(), bytes.ptrw());
 	return bytes;
 }
 
@@ -195,7 +201,7 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 		return plan;
 	}
 	for (const std::pair<String, PackedByteArray>& module : gathered.modules)
-		plan.files.emplace_back(String("scripts/") + module.first.trim_prefix("res://"), registering_module(module.first, module.second));
+		plan.files.emplace_back(script_file(module.first), registering_main_module(module.first, module.second));
 	// The modules are .ts files: in an export folder inside the project, Godot would take them for the project's scripts.
 	plan.files.emplace_back("scripts/.gdignore", PackedByteArray());
 	Dictionary manifest;

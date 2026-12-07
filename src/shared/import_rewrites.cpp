@@ -88,6 +88,20 @@ std::string rewrite_import_specifiers(std::string_view text, std::vector<Specifi
 	return rewritten;
 }
 
+std::vector<SpecifierEdit> plan_pack_import_edits(const std::string& module, const std::vector<PackModuleImport>& imports,
+		const std::set<std::string>& pack_modules) {
+	std::vector<SpecifierEdit> edits;
+	for (const PackModuleImport& imported : imports) {
+		if (imported.target.empty()) continue;
+		std::string wanted;
+		if (pack_modules.contains(imported.target)) wanted = relative_specifier(module, imported.target);
+		else if (is_relative(imported.specifier) || imported.specifier.starts_with(RES)) wanted = imported.target;
+		else continue;
+		if (wanted != imported.specifier) edits.push_back(SpecifierEdit{imported.literal_begin, imported.literal_end, wanted});
+	}
+	return edits;
+}
+
 ImportRewrites plan_import_rewrites(const std::map<std::string, std::string>& renames, const std::vector<ModuleBeforeMove>& modules,
 		const ModuleSettings& settings) {
 	ImportRewrites rewrites;

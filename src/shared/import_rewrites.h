@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,5 +59,20 @@ struct SpecifierEdit {
 // `text` with each literal replaced by the edit's specifier, quoted with the literal's own quote character. Nothing
 // outside the literals changes.
 std::string rewrite_import_specifiers(std::string_view text, std::vector<SpecifierEdit> edits);
+
+// A static import of a pack module's JavaScript, resolved from the module's path.
+struct PackModuleImport {
+	size_t literal_begin = 0; // the byte range of the specifier's string literal, quotes included
+	size_t literal_end = 0;
+	std::string specifier;
+	std::string target; // the res:// .ts it names, or empty when it names none: `godot`, a .js
+};
+// The edits that make a pack module's imports resolve on the page, where the pack's modules are files in a folder
+// beside the .pck and the main build's import map names only the main build's modules, by res:// path and by
+// typescript/imports name. An import of a module of the pack (pack_modules), by any specifier, becomes relative to
+// `module`. A relative or res:// import of any other module becomes its res:// path. A bare name of another module
+// stays, since the map names it, and so does an import of no .ts. A specifier already as wanted gets no edit.
+std::vector<SpecifierEdit> plan_pack_import_edits(const std::string& module, const std::vector<PackModuleImport>& imports,
+		const std::set<std::string>& pack_modules);
 
 }

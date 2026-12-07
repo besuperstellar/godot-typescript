@@ -27,7 +27,9 @@ namespace godot {
 //   pck's .ts are empty, since the page runs each script from scripts/.
 // - A pack leaves out every module its main build has, and fails on any other import it can't carry. It ships a
 //   header and an entry per module under res://.godot/typescript/packs/, never the declarations file, which would
-//   replace the main build's at the mount. A pack whose main modules changed since the main build fails.
+//   replace the main build's at the mount. A pack whose main modules changed since the main build fails. On the web, it
+//   writes its modules into <pack>.scripts/ beside the .pck (web_modules.h), whose .ts are empty, and leaves
+//   index.html alone.
 class TypeScriptExportPlugin : public EditorExportPlugin {
 	GDCLASS(TypeScriptExportPlugin, EditorExportPlugin)
 
@@ -62,6 +64,7 @@ class TypeScriptExportPlugin : public EditorExportPlugin {
 	void describe_pack_module(const PackExport& pack, const std::string& module);
 	void fail(const String& failure);
 	void write_web_export();
+	void write_web_pack(const PackExport& pack);
 	void write_main_build_fingerprints();
 
 protected:

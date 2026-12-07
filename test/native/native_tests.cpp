@@ -30,6 +30,7 @@
 #include "module_patterns.h"
 #include "module_settings.h"
 #include "pack_export.h"
+#include "web_modules.h"
 
 namespace {
 
@@ -534,6 +535,77 @@ void check_import_rewrites() {
 	check("planning the rewritten modules again changes nothing", second.modules.empty() && second.import_names.empty(), rewrites_text(second));
 }
 
+// A pack module's imports as the web export plugin hands them to plan_pack_import_edits: scanned, and each resolved
+// from the module's path as module_before_move resolves it.
+std::vector<jsb::PackModuleImport> pack_module_imports(const std::string& path, const std::string& text, const jsb::ModuleSettings& settings) {
+	std::vector<jsb::PackModuleImport> imports;
+	for (const jsb::ImportBeforeMove& imported : module_before_move(path, path, text, settings).imports)
+		imports.push_back(jsb::PackModuleImport{imported.literal_begin, imported.literal_end, imported.specifier, imported.target});
+	return imports;
+}
+
+// res://pack/ is the pack; res://kit/ is its main build's. "#main" names a main module, "#pack-data" one of the pack's.
+const std::set<std::string> PACK_OF_THREE = {"res://pack/thing.ts", "res://pack/data.ts", "res://pack/sub/sibling.ts"};
+
+jsb::ModuleSettings pack_import_names() {
+	jsb::ModuleSettings settings;
+	settings.imports = {{"#main", "res://kit/main.ts"}, {"#pack-data", "res://pack/data.ts"}};
+	return settings;
+}
+
+void check_pack_edits(const std::string& name, const std::string& module, const std::string& text, const std::string& expected, size_t expected_edits) {
+	std::vector<jsb::SpecifierEdit> edits = jsb::plan_pack_import_edits(module, pack_module_imports(module, text, pack_import_names()), PACK_OF_THREE);
+	std::string edited = jsb::rewrite_import_specifiers(text, edits);
+	check(name, edited == expected && edits.size() == expected_edits, edited + " in " + std::to_string(edits.size()) + " edits");
+}
+
+void check_pack_import_edits() {
+	check_pack_edits("a pack module's res:// import of another pack module becomes relative, in both quote kinds", "res://pack/thing.ts",
+			"import { b } from \"res://pack/data.ts\";\nimport 'res://pack/sub/sibling.ts';\n", "import { b } from \"./data.ts\";\nimport './sub/sibling.ts';\n", 2);
+	check_pack_edits("a pack module's relative import of a pack module stays when it is the relative path, and is made it otherwise", "res://pack/sub/sibling.ts",
+			"import '../thing.ts';\nimport '../../pack/data.ts';\n", "import '../thing.ts';\nimport '../data.ts';\n", 1);
+	check_pack_edits("a typescript/imports name of a pack module becomes relative, since the main build's import map lacks it", "res://pack/sub/sibling.ts",
+			"import data from '#pack-data';\n", "import data from '../data.ts';\n", 1);
+	check_pack_edits("a relative import of a main module becomes its res:// path, which the main build's import map names", "res://pack/thing.ts",
+			"import { c } from '../kit/relative.ts';\nexport * from \"../kit/other.ts\";\n", "import { c } from 'res://kit/relative.ts';\nexport * from \"res://kit/other.ts\";\n", 2);
+	check_pack_edits("a res:// import of a main module, a typescript/imports name of one, godot and an import of no .ts stay", "res://pack/thing.ts",
+			"import 'res://kit/shared.ts';\nimport { e } from '#main';\nimport { Node } from 'godot';\nimport './other.js';\n",
+			"import 'res://kit/shared.ts';\nimport { e } from '#main';\nimport { Node } from 'godot';\nimport './other.js';\n", 0);
+	check_pack_edits("a multi-line import is edited in its literal only, so no line or column moves", "res://pack/thing.ts",
+			"import {\n\tg,\n} from\n\t'res://pack/sub/sibling.ts';\nimport {\n\th,\n} from\n\t\"../kit/relative.ts\"; // h\n",
+			"import {\n\tg,\n} from\n\t'./sub/sibling.ts';\nimport {\n\th,\n} from\n\t\"res://kit/relative.ts\"; // h\n", 2);
+}
+
+void check_web_pack_plan() {
+	check("a main build's module registers itself by its res:// path", godot::registering_module("res://a.ts", "res://a.ts", "x;") ==
+			"x;\nimport * as $typescriptModule from \"res://a.ts\"; globalThis.typescriptPage.registerModule(\"res://a.ts\", $typescriptModule);\n");
+	jsb::ModuleSettings settings = pack_import_names();
+	std::string one = "import { two } from 'res://levels/deep/two.ts';\nimport { shared } from \"../kit/shared.ts\";\nimport { main } from '#main';\n";
+	godot::WebPackGathered gathered{"levels", {
+		{"res://levels/one.ts", one, pack_module_imports("res://levels/one.ts", one, settings)},
+		{"res://levels/deep/two.ts", "export const two = 2;\n", {}},
+	}};
+	jsb::ModuleFingerprints main_build = {{"res://kit/shared.ts", "f-shared"}, {"res://kit/main.ts", "f-main"}};
+	godot::WebPackPlan plan = godot::web_pack_plan(gathered, main_build);
+	std::vector<std::pair<std::string, std::string>> expected = {
+		{"levels.scripts/levels/one.ts", "import { two } from './deep/two.ts';\nimport { shared } from \"res://kit/shared.ts\";\nimport { main } from '#main';\n"
+				"\nimport * as $typescriptModule from \"./one.ts\"; globalThis.typescriptPage.registerModule(\"res://levels/one.ts\", $typescriptModule);\n"},
+		{"levels.scripts/levels/deep/two.ts", "export const two = 2;\n"
+				"\nimport * as $typescriptModule from \"./two.ts\"; globalThis.typescriptPage.registerModule(\"res://levels/deep/two.ts\", $typescriptModule);\n"},
+		{"levels.scripts/.gdignore", ""},
+	};
+	std::string files;
+	for (const auto& [path, text] : plan.files) files += "\n" + path + ":\n" + text;
+	check("a web pack is each module in <pack>.scripts/, its imports edited and registering itself by its file name, and a .gdignore",
+			plan.errors.empty() && plan.files == expected, files);
+
+	godot::WebPackPlan lacking = godot::web_pack_plan(gathered, {{"res://kit/shared.ts", "f-shared"}});
+	check("a web pack importing a module neither it nor its main build has is refused, with no file",
+			lacking.files.empty() && lacking.errors == std::vector<std::string>{"typescript web export: res://levels/one.ts imports res://kit/main.ts, which neither the pack nor its main build has: export the main build with it"},
+			joined(lacking.errors));
+	check("a web pack with no module has no folder", godot::web_pack_plan(godot::WebPackGathered{"levels", {}}, main_build).files.empty());
+}
+
 // The FileSystem dock's own calls to _rename_dependencies for a move, which a windowed editor makes after
 // plan_import_rewrites has planned the move, since Godot's progress dialog runs the deferred plan inside the dock's move.
 void check_dock_move_renames() {
@@ -620,6 +692,8 @@ int main(int argument_count, char** arguments) {
 	check_main_modules_relied_on();
 	check_plan_pack_merge();
 	check_import_rewrites();
+	check_pack_import_edits();
+	check_web_pack_plan();
 	check_dock_move_renames();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);
 	return failed == 0 ? 0 : 1;

@@ -33,9 +33,10 @@ class ExportPresetsTest(unittest.TestCase):
         names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
         self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import", "Pack",
                                  "Pack missing import", "Pack excluding a module", "Pack naming its main build twice",
-                                 "Web, Thread Support on", "Web, Extensions Support off", "Web, extension excluded"])
+                                 "Web pack", "Web, Thread Support on", "Web, Extensions Support off",
+                                 "Web, extension excluded"])
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(indexes, [str(index) for index in range(13)])
+        self.assertEqual(indexes, [str(index) for index in range(14)])
 
     def test_every_target_leaves_the_pack_out_and_each_pack_names_the_android_main_build(self):
         for name in export_presets.PRESET_NAMES.values():
@@ -62,6 +63,13 @@ class ExportPresetsTest(unittest.TestCase):
             refused = [line for line in preset_section(name).rstrip("\n").splitlines() if not identity.match(line)]
             self.assertEqual(len(refused), len(web), name)
             self.assertEqual([(a, b) for a, b in zip(web, refused) if a != b], [change], name)
+
+    def test_the_web_pack_is_a_web_preset_of_the_pack_naming_the_web_main_build(self):
+        preset = preset_section("Web pack")
+        self.assertIn('platform="Web"', preset)
+        self.assertIn('export_files=PackedStringArray("res://pack/thing.tscn")', preset)
+        self.assertIn('typescript/pack/main_preset="Web"', preset)
+        self.assertIn("variant/extensions_support=true", preset)
 
     def test_a_scene_pack_exports_its_scene_and_what_it_needs(self):
         preset = preset_section("Selected scene")
