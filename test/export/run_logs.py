@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a run printed, wherever it ran (the editor, an export, a device's log, Chrome's console): the test project's
+"""What a run printed, wherever it ran (the editor, an export, a device's log, a browser's console): the test project's
 result from its `[typescript-test] end` line, the hello game's (examples/hello) events and screenshots, and how an
 editor process exited.
 
@@ -33,7 +33,7 @@ EVENT_PREFIX = "[hello] "
 SHOT_PREFIX = "[hello-shot] "
 HELLO_END = "[hello] end"
 LAST_LINES = 20
-# How Godot (and run_chrome.mjs, for an uncaught exception) begins an error line.
+# How Godot (and run_browser.mjs, for an uncaught exception) begins an error line.
 ERROR_PREFIXES = ("ERROR:", "USER ERROR:", "SCRIPT ERROR:", "Uncaught:")
 # The extension's warning for a module evaluate_at_start missed, which Godot then evaluated when a script needed it.
 ON_DEMAND_WARNING = "was evaluated when Godot first needed it"

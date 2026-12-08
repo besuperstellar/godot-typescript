@@ -6,11 +6,11 @@ the web, headless in the hello game's own project, or as the hello game's APK, e
 
 Each target runs in turn. The hello game's exports go in build/hello/<target>/ (hello.app, hello.x86_64, the web's
 index.html and its files, hello.apk); the test project's in build/intermediate/test-exports/<target>/. The logs a
-target's runs read (suite.log, hello.log) and shots/<name>.png, one per hello game screenshot, go in
-build/test-results/<target>/. A run passes when the suite ended with failed=0 and the hello game's log passed
-run_logs.py's checks: its events equal to examples/hello/expected-events.txt, no error line, no module evaluated on
-demand, and, where it renders, its screenshots' pixels. When two or more of the targets render, their screenshots are
-compared (compare_exports.py).
+target's runs read (suite.log, on the web suite-<browser>.log, and hello.log) and shots/<name>.png, one per hello
+game screenshot, go in build/test-results/<target>/. A run passes when each suite run ended with failed=0 and the
+hello game's log passed run_logs.py's checks: its events equal to examples/hello/expected-events.txt, no error line,
+no module evaluated on demand, and, where it renders, its screenshots' pixels. When two or more of the targets render,
+their screenshots are compared (compare_exports.py).
 
 The hello game is a project of its own, as a game is: its addon, examples/hello/addons/typescript/, is installed from
 this repository's build by `make test-export` (`make install` with the platforms it runs), and its exports and its APK
@@ -19,8 +19,9 @@ are checked by that addon's checks/, as a game's are. Its runs here ask for its 
 
 - macos, linux: the test project and the hello game exported (release) through checks/godot_export.py, each scene run
   in its export until its end line or RUN_SECONDS: the suite headless, the hello game with the Compatibility renderer.
-- web: test/web/run.sh exports and runs the suite in headless Chrome (with its own checks: the guards, the skip list);
-  the hello game's Web preset is exported, served and run the same way.
+- web: test/web/run.sh exports and runs the suite in headless Chromium, Firefox and WebKit (with its own checks: the
+  guards, the skip list); the hello game's Web preset is exported, served and run the same way, in Chromium only, so
+  its screenshots are Chrome's.
 - headless: the hello game in its project, in the editor's runtime, headless: no export, no screenshots.
 - android: the hello game's APK exported (debug) and checked with its addon's checks/apk_typescript.py; no device.
   Needs ANDROID_HOME and JAVA_HOME (tools/godot_android_settings.py) and Godot's Android export template.
@@ -93,11 +94,12 @@ def desktop_command(binary: Path, user_argument: str, renders: bool) -> list[str
     return [str(binary), *display, "--audio-driver", "Dummy", "--", user_argument]
 
 
-def run_problems(suite: ExportedRun | None, hello: ExportedRun, expected_events: list[str], renders: bool) -> list[str]:
-    """Why a target's runs failed; empty when the suite (when there is one) and the hello game passed."""
-    problems = []
-    if suite is not None and not run_logs.is_passing(suite.result):
-        problems.append(f"the suite: {run_logs.description_of_result(suite.result)}")
+def run_problems(suites: dict[str, ExportedRun], hello: ExportedRun, expected_events: list[str],
+                 renders: bool) -> list[str]:
+    """Why a target's runs failed; empty when each suite run (`suites`, by the name of the log keep() writes) and the
+    hello game passed."""
+    problems = [f"{name}.log: {run_logs.description_of_result(suite.result)}"
+                for name, suite in suites.items() if not run_logs.is_passing(suite.result)]
     problems.extend(run_logs.hello_problems(hello.lines, expected_events))
     if renders:
         problems.extend(run_logs.shot_problems(run_logs.hello_shots(hello.lines)))
@@ -236,16 +238,21 @@ def check_hello_apk(apk: Path) -> int:
                            "--preset", export_presets.PRESET_NAMES["android"], "--project", str(HELLO)]).returncode
 
 
-def run_web(out: Path) -> tuple[ExportedRun, ExportedRun, int]:
-    """test/web/run.sh's export and run of the suite, read from the console log it wrote, its exit status (it also
-    fails on what no log shows: a guard, the suite's skip list), and the hello game's Web export run in headless
-    Chrome the same way. The last runs' logs are deleted first, so a run that stopped early leaves no lines."""
+def run_web(out: Path) -> tuple[dict[str, ExportedRun], ExportedRun, int]:
+    """test/web/run.sh's export and runs of the suite, one per browser, each read from the console log it wrote and
+    named suite-<browser>; its exit status (it also fails on what no log shows: a guard, a run's skip list); and the
+    hello game's Web export run in headless Chromium the same way. The last runs' logs are deleted first, so a run
+    that stopped early leaves no lines."""
     require_hello_addon("bin/libtypescript.web.wasm32.wasm")
     for log in out.glob("console-*.log"):
         log.unlink()
     status = subprocess.run([str(PROJECT / "web" / "run.sh"), SUITE_SCENE],
                             env={**os.environ, "GODOT": godot()}).returncode
-    suite = web_run(out / f"console-{Path(SUITE_SCENE).stem}.log")
+    suite_logs = sorted(out.glob(f"console-{Path(SUITE_SCENE).stem}-*.log"))
+    suites = {log.stem.removeprefix("console-"): web_run(log) for log in suite_logs}
+    if not suites:
+        # run.sh stopped before any browser ran the suite: a run with no lines, which fails.
+        suites = {"suite": ExportedRun([], run_logs.run_result_from_lines([]))}
     hello_export = HELLO_EXPORTS / "web"
     hello_log = out / "hello-console.log"
     hello_log.unlink(missing_ok=True)
@@ -260,12 +267,12 @@ def run_web(out: Path) -> tuple[ExportedRun, ExportedRun, int]:
         port = served.split("http://127.0.0.1:")[1].split(" ")[0] if "http://127.0.0.1:" in served else ""
         if not port:
             sys.exit(f"run_export: serve_web.py did not start: {served!r}")
-        subprocess.run(["node", str(PROJECT / "web" / "run_chrome.mjs"), f"http://127.0.0.1:{port}/index.html?scripted",
-                        str(hello_log)], stdout=subprocess.DEVNULL)
+        subprocess.run(["node", str(PROJECT / "web" / "run_browser.mjs"), "chromium",
+                        f"http://127.0.0.1:{port}/index.html?scripted", str(hello_log)], stdout=subprocess.DEVNULL)
     finally:
         server.kill()
         server.wait()
-    return suite, web_run(hello_log), status
+    return suites, web_run(hello_log), status
 
 
 def web_run(log: Path) -> ExportedRun:
@@ -273,10 +280,10 @@ def web_run(log: Path) -> ExportedRun:
     return ExportedRun(lines, run_logs.run_result_from_lines(lines))
 
 
-def keep(out: Path, suite: ExportedRun | None, hello: ExportedRun) -> None:
+def keep(out: Path, suites: dict[str, ExportedRun], hello: ExportedRun) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    if suite is not None:
-        (out / "suite.log").write_text("\n".join(suite.lines) + "\n")
+    for name, suite in suites.items():
+        (out / f"{name}.log").write_text("\n".join(suite.lines) + "\n")
     (out / "hello.log").write_text("\n".join(hello.lines) + "\n")
     shots = out / "shots"
     shutil.rmtree(shots, ignore_errors=True)
@@ -293,18 +300,19 @@ def run_target(target: Target, out: Path) -> int:
         status = check_hello_apk(apk)
         print(f"run_export: android: {'passed' if status == 0 else 'FAILED'}: the hello game's APK, {apk}", flush=True)
         return 0 if status == 0 else 1
-    suite: ExportedRun | None = None
+    suites: dict[str, ExportedRun] = {}
     web_status = 0
     if target == "web":
-        suite, hello, web_status = run_web(out)
+        suites, hello, web_status = run_web(out)
     elif target == "headless":
         hello = run_headless()
     else:
         suite, hello = run_desktop(target)
-    keep(out, suite, hello)
-    if suite is not None:
-        print(f"run_export: {target}: suite: {run_logs.description_of_result(suite.result)}", flush=True)
-    problems = run_problems(suite, hello, run_logs.expected_events(), renders=target != "headless")
+        suites = {"suite": suite}
+    keep(out, suites, hello)
+    for name, suite in suites.items():
+        print(f"run_export: {target}: {name}: {run_logs.description_of_result(suite.result)}", flush=True)
+    problems = run_problems(suites, hello, run_logs.expected_events(), renders=target != "headless")
     if web_status != 0:
         problems.append(f"test/web/run.sh exited {web_status}; read its errors above")
     for problem in problems:

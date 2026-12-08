@@ -6,6 +6,9 @@ export PYTHONDONTWRITEBYTECODE := 1
 # tools/install-emscripten.sh and the debugger test read this variable.
 TYPESCRIPT_CACHE_DIR ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/godot-typescript
 export TYPESCRIPT_CACHE_DIR
+# Playwright's Firefox and WebKit, which the web's tests run in (test/web/run_browser.mjs), go among those downloads.
+PLAYWRIGHT_BROWSERS_PATH := $(TYPESCRIPT_CACHE_DIR)/playwright
+export PLAYWRIGHT_BROWSERS_PATH
 
 # PLATFORMS: any of macos, linux, android, web; this computer's by default. This computer's library is always built:
 # Godot's editor loads it to export anything, the web and Android included.
@@ -100,9 +103,11 @@ test: node_modules
 	GODOT=$(GODOT) python3 test/export/run_export.py --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"
 
-# The hello game's addon holds this computer's files too: its editor exports every platform.
-test-export:
+# The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
+# downloads only the browsers PLAYWRIGHT_BROWSERS_PATH lacks.
+test-export: node_modules
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
+	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
 	GODOT=$(GODOT) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
 	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
 	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"

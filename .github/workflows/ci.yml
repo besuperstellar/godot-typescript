@@ -5,8 +5,8 @@
 #   make test-debugger, then exports the test project and the hello game for Linux and runs them, the hello game drawn
 #   by Mesa's llvmpipe under Xvfb (make test-export PLATFORMS=linux).
 # - export-macos: the same exports and runs on macOS arm64, the hello game in the runner's desktop session.
-# - export-web: the web exports (single-threaded, the extension's side module) in headless Chrome, which draws WebGL 2
-#   with SwiftShader.
+# - export-web: the web exports (single-threaded, the extension's side module): the suite in headless Chrome, which
+#   draws WebGL 2 with SwiftShader, and in Playwright's Firefox and WebKit; the hello game in Chrome.
 # - apk: the hello game's APK exported and checked by its addon's checks/apk_typescript.py with no device
 #   (make test-export PLATFORMS=android).
 #   No GitHub-hosted runner runs an arm64 Android, so the suite on Android stays a device run.
@@ -221,8 +221,8 @@ jobs:
           path: build/test-results/macos/
           retention-days: 7
 
-  # The web exports run in headless Chrome: the Linux library its editor loads and the side module are built here,
-  # installing Emscripten on a cold cache.
+  # The web exports run in headless Chrome, Firefox and WebKit: the Linux library its editor loads and the side module
+  # are built here, installing Emscripten on a cold cache.
   export-web:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -293,10 +293,29 @@ jobs:
         with:
           name: web_nothreads_release.zip
 
+      # Playwright's Firefox and WebKit, in the folder the Makefile names; package-lock.json's Playwright fixes their
+      # builds.
+      - id: playwright-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/godot-typescript/playwright
+          key: typescript-playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      # --with-deps installs the browsers' Linux libraries, which the cache doesn't hold.
+      - name: Playwright's browsers
+        run: |
+          make node_modules
+          PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/godot-typescript/playwright" npx playwright install --with-deps firefox webkit
+
+      # Firefox draws WebGL 2 through the system's OpenGL, and the runner has none: Mesa's drivers give it a software
+      # renderer, as for the Linux exports. Chrome and WebKit bring their own.
+      - name: Xvfb and Mesa
+        run: sudo apt-get install -y -q xvfb libgl1-mesa-dri || (sudo apt-get update -q && sudo apt-get install -y -q xvfb libgl1-mesa-dri)
+
       - name: The web exports
         run: |
           ccache -z
-          CHROME="$(command -v google-chrome)" make test-export PLATFORMS=web GODOT="$GODOT"
+          CHROME="$(command -v google-chrome)" xvfb-run -a make test-export PLATFORMS=web GODOT="$GODOT"
           ccache -s
 
       - if: success()
@@ -310,6 +329,12 @@ jobs:
         with:
           path: ~/.cache/godot-typescript/emsdk
           key: typescript-emsdk-4.0.20
+
+      - if: success() && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/godot-typescript/playwright
+          key: typescript-playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - if: success() || failure()
         uses: actions/upload-artifact@v7

@@ -9,12 +9,14 @@
 # temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no index.html:
 # the presets "Web, Thread Support on", "Web, Extensions Support off" and "Web, extension excluded"
 # (../export/export_presets.py), and the Web preset with the addon's wasm library moved aside, then with its page
-# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in headless
-# Chrome (run_chrome.mjs) as index.html?scene=<scene>, each writing
-# build/test-results/web/console-<scene's base name>.log, and passes when every scene ends with a passing end line and
-# the suite skips exactly the checks expected-skips.txt lists. With no scene it runs the suite; --bench runs
-# res://bench/bench.tscn. GODOT=, CHROME= and TIMEOUT= (seconds per scene) as in run_chrome.mjs; SKIP_GUARDS=1 leaves
-# out the refused exports.
+# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in each headless
+# browser BROWSERS= names (run_browser.mjs) as index.html?scene=<scene>, each writing
+# build/test-results/web/console-<scene's base name>-<browser>.log, and passes when every run ends with a passing end
+# line and each suite run skips exactly the checks expected-skips.txt lists for its browser. With no scene it runs the
+# suite; --bench runs res://bench/bench.tscn. BROWSERS= is any of chromium, firefox and webkit: by default the suite
+# runs in all three, and every other scene in chromium only, since docs/performance.md's numbers are Chrome's.
+# GODOT=, CHROME= and TIMEOUT= (seconds per run) as in run_browser.mjs, which finds Firefox and WebKit in
+# PLAYWRIGHT_BROWSERS_PATH (the Makefile sets it); SKIP_GUARDS=1 leaves out the refused exports.
 set -e
 cd "$(dirname "$0")"
 web="$(pwd)"
@@ -95,22 +97,44 @@ for _ in $(seq 1 50); do
 done
 [ -n "$port" ] || { echo "run.sh: serve_web.py did not start" >&2; exit 1; }
 
+# expected_skips <browser>: expected-skips.txt's checks for a run in <browser>. Only Chromium's runs give the page a
+# collector, so the [needs gc] checks are expected in every other browser, and in Chromium's runs the lines without it.
+expected_skips() {
+	if [ "$1" = chromium ]; then
+		grep -v -e '^#' -e '^\[needs gc\] ' "$web/expected-skips.txt"
+	else
+		grep -v '^#' "$web/expected-skips.txt" | sed 's/^\[needs gc\] //'
+	fi
+}
+
 failed=""
 for scene in $scenes; do
 	name="$(basename "$scene" .tscn)"
-	echo "run.sh: $scene in headless Chrome"
-	node "$web/run_chrome.mjs" "http://127.0.0.1:$port/index.html?scene=$scene" "$results/console-$name.log" > /dev/null \
-		|| failed="$failed $scene"
-	grep -E '^FAIL|^\[typescript-test\] end|^\[typescript loader\]' "$results/console-$name.log" || true
-	grep '^\[typescript-test\] skipped:' "$results/console-$name.log" || true
-	if [ "$scene" = "res://suite.tscn" ]; then
-		sed -n 's/^\[typescript-test\] skipped: //p' "$results/console-$name.log" | sort > "$results/skipped.txt"
-		grep -v '^#' "$web/expected-skips.txt" | sort > "$results/expected-skips.txt"
-		if ! diff "$results/expected-skips.txt" "$results/skipped.txt"; then
-			echo "run.sh: the suite's skipped checks differ from test/web/expected-skips.txt (< expected, > skipped)" >&2
-			failed="$failed $scene"
-		fi
+	if [ -n "$BROWSERS" ]; then
+		browsers="$BROWSERS"
+	elif [ "$scene" = "res://suite.tscn" ]; then
+		browsers="chromium firefox webkit"
+	else
+		browsers="chromium"
 	fi
+	for browser in $browsers; do
+		log="$results/console-$name-$browser.log"
+		echo "run.sh: $scene in headless $browser"
+		run_failed=""
+		node "$web/run_browser.mjs" "$browser" "http://127.0.0.1:$port/index.html?scene=$scene" "$log" > /dev/null \
+			|| run_failed=1
+		grep -E '^FAIL|^\[typescript-test\] end|^\[typescript loader\]' "$log" || true
+		grep '^\[typescript-test\] skipped:' "$log" || true
+		if [ "$scene" = "res://suite.tscn" ]; then
+			sed -n 's/^\[typescript-test\] skipped: //p' "$log" | sort > "$results/skipped-$browser.txt"
+			expected_skips "$browser" | sort > "$results/expected-skips-$browser.txt"
+			if ! diff "$results/expected-skips-$browser.txt" "$results/skipped-$browser.txt"; then
+				echo "run.sh: the suite's skipped checks in $browser differ from test/web/expected-skips.txt (< expected, > skipped)" >&2
+				run_failed=1
+			fi
+		fi
+		[ -z "$run_failed" ] || failed="$failed $scene($browser)"
+	done
 done
 [ -z "$failed" ] || { echo "run.sh: failed:$failed (logs in $results)" >&2; exit 1; }
 echo "run.sh: passed:$scenes"
