@@ -160,7 +160,6 @@ def export_test_project(target: Desktop, exported: Path) -> None:
     library = export_presets.host_library(platform.system())
     if not library.exists():
         sys.exit(f"run_export: no {library.relative_to(EXTENSION)}; make builds it")
-    export_presets.write_export_presets()
     subprocess.run([str(PROJECT / "import.sh")], env={**os.environ, "GODOT": godot()}, check=True)
     if exported.is_dir():
         shutil.rmtree(exported)

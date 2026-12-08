@@ -22,11 +22,36 @@ def preset_section(name: str) -> str:
 
 
 class ExportPresetsTest(unittest.TestCase):
-    def test_the_file_holds_the_targets_presets_then_the_scene_packs_in_order(self):
+    def test_the_committed_file_is_export_presets(self):
+        presets_file = export_presets.PROJECT / export_presets.PRESETS_FILE
+        rewrite = "python3 test/export/export_presets.py write"
+        self.assertTrue(presets_file.exists(), f"test/export_presets.cfg is missing: {rewrite} writes it")
+        self.assertEqual(presets_file.read_text(), export_presets.export_presets(),
+                         f"test/export_presets.cfg differs from export_presets(): {rewrite} rewrites it")
+
+    def test_the_file_holds_every_preset_in_order(self):
         names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import"])
+        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import",
+                                 "Web, Thread Support on", "Web, Extensions Support off", "Web, extension excluded"])
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(indexes, ["0", "1", "2", "3", "4", "5"])
+        self.assertEqual(indexes, [str(index) for index in range(9)])
+
+    def test_each_refused_web_preset_is_the_web_preset_with_one_change(self):
+        web_filter = export_presets.EXCLUDE_FILTERS["web"]
+        changes = {
+            "Web, Thread Support on": ("variant/thread_support=false", "variant/thread_support=true"),
+            "Web, Extensions Support off": ("variant/extensions_support=true", "variant/extensions_support=false"),
+            "Web, extension excluded": (f'exclude_filter="{web_filter}"',
+                                        f'exclude_filter="{web_filter}, addons/typescript/typescript.gdextension"'),
+        }
+        # Their indexes and names differ too, and only the Web preset itself is runnable.
+        identity = re.compile(r"^(\[preset\.\d+(\.options)?\]|name=.*|runnable=.*)$")
+        web = [line for line in preset_section("Web").rstrip("\n").splitlines() if not identity.match(line)]
+        for name, change in changes.items():
+            self.assertIn("runnable=false", preset_section(name))
+            refused = [line for line in preset_section(name).rstrip("\n").splitlines() if not identity.match(line)]
+            self.assertEqual(len(refused), len(web), name)
+            self.assertEqual([(a, b) for a, b in zip(web, refused) if a != b], [change], name)
 
     def test_a_scene_pack_exports_its_scene_and_what_it_needs(self):
         preset = preset_section("Selected scene")

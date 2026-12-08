@@ -1,13 +1,13 @@
 #!/bin/sh
 # test/web/run.sh [--bench] [res://scene.tscn …]: the test project on the web, from the addon `make PLATFORMS=web`
 # installs into build/addon/ (the editor loads this computer's library from it to load the project's scripts and run
-# the export plugin; the export takes the web side). Writes test/export_presets.cfg (../export/export_presets.py:
-# every export's presets, the same file for every runner; this exports its Web preset, Extensions Support on, Thread
-# Support off), imports with ../import.sh, exports into build/intermediate/test-exports/web/ through the addon's
-# checks/godot_export.py and checks the page part (check_export.py). Then it exports five refused variants into
-# temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no index.html:
-# Thread Support on, Extensions Support off, the addon's wasm library moved aside, its page files moved aside,
-# typescript.gdextension excluded. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in
+# the export plugin; the export takes the web side). Imports with ../import.sh, exports the Web preset of
+# test/export_presets.cfg (Extensions Support on, Thread Support off) into build/intermediate/test-exports/web/
+# through the addon's checks/godot_export.py and checks the page part (check_export.py). Then it exports five refused
+# variants into temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no
+# index.html: the presets "Web, Thread Support on", "Web, Extensions Support off" and "Web, extension excluded"
+# (../export/export_presets.py), and the Web preset with the addon's wasm library moved aside, then with its page
+# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in
 # headless Chrome (run_chrome.mjs) as index.html?scene=<scene>, each writing
 # build/test-results/web/console-<scene's base name>.log, and passes when every scene ends with a passing end line and
 # the suite skips exactly the checks expected-skips.txt lists. With no scene it runs the suite; --bench runs
@@ -40,13 +40,9 @@ cleanup() {
 	[ -z "$server" ] || kill "$server" 2>/dev/null || true
 	[ ! -f "$library.aside" ] || mv -f "$library.aside" "$library"
 	[ ! -f "$page_file.aside" ] || mv -f "$page_file.aside" "$page_file"
-	if [ -n "$preset" ] && [ "$(cat "$project/export_presets.cfg" 2>/dev/null)" != "$preset" ]; then printf '%s\n' "$preset" > "$project/export_presets.cfg"; fi
 }
 trap cleanup EXIT INT TERM
 
-# The presets, written only when they differ; the refused exports below change a copy of them and put them back.
-python3 "$project/export/export_presets.py" write
-preset="$(cat "$project/export_presets.cfg")"
 GODOT="$godot" "$project/import.sh"
 
 rm -rf "$out"
@@ -56,11 +52,10 @@ python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --
 [ -f "$out/index.html" ] || { cat "$results/export.log"; echo "run.sh: the web export wrote no index.html" >&2; exit 1; }
 python3 "$web/check_export.py" "$out" "$project"
 
-# refused <what> <the error's words> <preset>: an export the guards must refuse, with nothing left at its path.
+# refused <what> <the error's words> <preset's name>: an export the guards must refuse, with nothing left at its path.
 refused() {
-	printf '%s\n' "$3" > "$project/export_presets.cfg"
 	folder="$(mktemp -d)"
-	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release Web "$folder/index.html" > "$folder/export.log" 2>&1; then
+	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release "$3" "$folder/index.html" > "$folder/export.log" 2>&1; then
 		cat "$folder/export.log"; echo "run.sh: an export with $1 succeeded" >&2; exit 1
 	fi
 	# Godot checks its export templates before any export plugin runs: a missing template refuses the export first.
@@ -73,16 +68,15 @@ refused() {
 	echo "ok web export: refused with $1"
 }
 if [ -z "$SKIP_GUARDS" ]; then
-	refused "Thread Support on" "turn Thread Support off" "$(printf '%s\n' "$preset" | sed 's#variant/thread_support=false#variant/thread_support=true#')"
-	refused "Extensions Support off" "turn Extensions Support on" "$(printf '%s\n' "$preset" | sed 's#variant/extensions_support=true#variant/extensions_support=false#')"
+	refused "Thread Support on" "turn Thread Support off" "Web, Thread Support on"
+	refused "Extensions Support off" "turn Extensions Support on" "Web, Extensions Support off"
 	mv "$library" "$library.aside"
-	refused "the wasm library missing" "is missing: install the extension's web files" "$preset"
+	refused "the wasm library missing" "is missing: install the extension's web files" Web
 	mv "$library.aside" "$library"
 	mv "$page_file" "$page_file.aside"
-	refused "the page files missing" "are missing beside .*: install the extension's web files" "$preset"
+	refused "the page files missing" "are missing beside .*: install the extension's web files" Web
 	mv "$page_file.aside" "$page_file"
-	refused "the extension excluded" "stop excluding it" "$(printf '%s\n' "$preset" | sed 's#^exclude_filter="\(.*\)"#exclude_filter="\1, addons/typescript/typescript.gdextension"#')"
-	printf '%s\n' "$preset" > "$project/export_presets.cfg"
+	refused "the extension excluded" "stop excluding it" "Web, extension excluded"
 fi
 
 python3 "$extension/tools/serve_web.py" "$out" 0 > "$out/serve.out" 2> "$out/serve.log" &

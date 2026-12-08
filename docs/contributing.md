@@ -140,7 +140,9 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 
 Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports and checks the hello game's APK, with no device.
 
-An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web. Every runner writes the same presets file, `test/export_presets.cfg`, from `test/export/export_presets.py`.
+An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web.
+
+The test project's presets are in `test/export_presets.cfg`, which is committed and generated from `test/export/export_presets.py`. After you change a preset there, run `python3 test/export/export_presets.py write`. `make test` fails while the two differ.
 
 ### On an Android device
 

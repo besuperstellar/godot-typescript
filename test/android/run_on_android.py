@@ -94,7 +94,6 @@ def godot() -> str:
 
 
 def export_when_stale() -> None:
-    export_presets.write_export_presets()
     digest = inputs_digest()
     if EXPORTED_APK.exists() and EXPORTED_INPUTS.exists() and EXPORTED_INPUTS.read_text() == digest:
         return

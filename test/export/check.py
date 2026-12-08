@@ -205,7 +205,6 @@ def check_dependency_refresh() -> None:
 
 
 def main() -> None:
-    export_presets.write_export_presets()
     remove_written()
     OUTPUT.mkdir(parents=True, exist_ok=True)
     pack = OUTPUT / "test.zip"
