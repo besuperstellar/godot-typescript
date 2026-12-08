@@ -32,7 +32,13 @@ export async function typeStrippingTests(): Promise<void> {
 	}
 	onTarget('a stack names the .ts line and column the error was thrown at', {
 		native: () => check('a stack names the .ts line and column the error was thrown at', stack.includes('res://src/positions.ts:3:102'), stack),
-		web: () => check('a stack names the .ts line and column the error was thrown at, by its page URL', stack.includes('/scripts/src/positions.ts:3:102'), stack),
+		// Engines point at different parts of the thrown expression: V8 and SpiderMonkey at its `new` (column 102),
+		// JavaScriptCore at its `(` (111). Any column from the `throw` (96) to the line's end (161) still shows the
+		// types before it were blanked: they are 48 columns, so a stripper that removed them would put it left of 96.
+		web: () => {
+			const [, line, column] = /\/scripts\/src\/positions\.ts:(\d+):(\d+)/.exec(stack) ?? [];
+			check('a stack names the .ts line and column the error was thrown at, by its page URL', line === '3' && Number(column) >= 96 && Number(column) <= 161, stack);
+		},
 	});
 
 	const [refusedInstantiates, refusedErrors] = loadWritten('refused-enum.ts', ['const before = 1;', 'enum Refused { A }', 'export default before;', ''], 'a .ts using enum, which strip-only refuses');

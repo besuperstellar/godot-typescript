@@ -58,27 +58,30 @@ export async function moduleTests(): Promise<void> {
 	moduleListOutOfDate();
 }
 
-async function importError(specifier: string): Promise<string> {
+// The message of the import's rejection, or undefined when it resolved, so a rejection with no message still counts.
+async function importRejection(specifier: string): Promise<string | undefined> {
 	try {
 		await import(specifier);
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
-	return '';
+	return undefined;
 }
 
 // Nothing guesses an extension: an import without one, or naming a .js, is refused.
 async function importsNameTheirTsFile(): Promise<void> {
-	const extensionless = await importError('./bunny');
-	const javascript = await importError('./stray/not-a-script.js');
+	const extensionless = await importRejection('./bunny');
+	const javascript = await importRejection('./stray/not-a-script.js');
 	onTarget('an import without .ts is refused, naming the rule', {
 		native: () => {
-			check('an import without .ts is refused, naming the rule', extensionless.includes('an import names its .ts file'), extensionless);
-			check('so is an import of a .js', javascript.includes('an import names its .ts file'), javascript);
+			check('an import without .ts is refused, naming the rule', extensionless?.includes('an import names its .ts file') === true, String(extensionless));
+			check('so is an import of a .js', javascript?.includes('an import names its .ts file') === true, String(javascript));
 		},
+		// The export holds neither file, so the browser fails to fetch it. Each browser words that its own way, and
+		// Safari's names no file, so only the rejection is checked.
 		web: () => {
-			check('an import without .ts fails on the web, naming it', extensionless.includes('bunny'), extensionless);
-			check('so does an import of a .js', javascript.includes('not-a-script.js'), javascript);
+			check('an import without .ts fails on the web', extensionless !== undefined);
+			check('so does an import of a .js', javascript !== undefined);
 		},
 	});
 }
@@ -98,8 +101,8 @@ const EXCLUDED_FIXTURE_RELATIVE = './excluded/__fixtures__/reads-a-file.ts';
 
 async function excludedFilesAreNoScripts(): Promise<void> {
 	check('ResourceLoader.exists refuses a file typescript/modules/exclude leaves out', !ResourceLoader.exists(EXCLUDED_TEST) && !ResourceLoader.exists(EXCLUDED_FIXTURE));
-	const byPath = await importError(EXCLUDED_TEST);
-	const relative = await importError(EXCLUDED_FIXTURE_RELATIVE);
+	const byPath = await importRejection(EXCLUDED_TEST);
+	const relative = await importRejection(EXCLUDED_FIXTURE_RELATIVE);
 	onTarget('importing an excluded file fails, naming the setting and its pattern', {
 		native: () => {
 			equal('importing an excluded file fails, naming the setting and its pattern', byPath,
@@ -107,10 +110,11 @@ async function excludedFilesAreNoScripts(): Promise<void> {
 			equal('so does a relative import, naming the resolved path', relative,
 				`import('${EXCLUDED_FIXTURE_RELATIVE}'): ${EXCLUDED_FIXTURE} is not a script: typescript/modules/exclude leaves it out ("**/__fixtures__/")`);
 		},
-		// The import map has no entry for an excluded file: the browser fails to fetch it.
+		// The import map has no entry for an excluded file: the browser fails to fetch it, in words of its own that in
+		// Safari name no file, so only the rejection is checked.
 		web: () => {
-			check('importing an excluded file fails on the web, naming it', byPath.includes('node-only.test.ts'), byPath);
-			check('so does a relative import', relative.includes('reads-a-file.ts'), relative);
+			check('importing an excluded file fails on the web', byPath !== undefined);
+			check('so does a relative import', relative !== undefined);
 		},
 	});
 }

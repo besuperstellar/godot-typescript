@@ -97,8 +97,22 @@ return [{
 		return `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 	};
 
+	// Why edit() can't assign the property, or undefined if it can: checked before the block runs, since each engine
+	// words its own error for the assignment. The search starts at the object, which holds a script's fields itself.
+	const unassignable = (object, name) => {
+		for (let owner = object; owner !== null; owner = Object.getPrototypeOf(owner)) {
+			const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+			if (descriptor === undefined) continue;
+			if (descriptor.writable === false) return 'is read-only';
+			if (Object.hasOwn(descriptor, 'set') && descriptor.set === undefined) return 'has no setter';
+			return undefined;
+		}
+		return undefined;
+	};
+
 	// Runs when a property has no method yet, or its value is of another class than its method was compiled for: the
-	// pair for this value class is compiled once, its method installed in place of any other for the name.
+	// pair for this value class is compiled once, its method installed in place of any other for the name. A property
+	// edit() can't assign gets no method, so each edit of it comes back here and is refused again.
 	const installMethodAndRun = (editable, name, value, block) => {
 		const object = editable[OBJECT];
 		const C = value?.constructor;
@@ -108,6 +122,8 @@ return [{
 		if (byValueClass === undefined) Editable.pairs.set(name, byValueClass = new Map());
 		let pair = byValueClass.get(C);
 		if (pair === undefined) {
+			const refusal = unassignable(object, name);
+			if (refusal !== undefined) throw new TypeError(`edit(): ${object.constructor.name}.${name} ${refusal}, so edit() can't write it back`);
 			const source = `${pairSource(name, C.name, storedFields(C))}\n//# sourceURL=godot-typescript/edit/${Editable.objectClassName}.${name}.js`;
 			pair = new Function('OBJECT', C.name, `${C.name}Draft`, 'throwReturnedObject', 'installMethodAndRun', source)(OBJECT, C, draftClassOf(C), throwReturnedObject, installMethodAndRun);
 			byValueClass.set(C, pair);
