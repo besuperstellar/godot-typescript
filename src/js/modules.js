@@ -4,15 +4,16 @@
 // add_pack_modules: a mounted pack's modules joined to the manifest and evaluated the same way.
 {
 	const messageOf = (error) => (error instanceof Error ? error.message : String(error));
-	// import(), or the web page's own (G.$import_module), which tries a fetch the browser aborted again.
-	const importModule = (specifier) => (G.$import_module ? G.$import_module(specifier) : import(specifier));
+	// import(), or the web page's own (G.$import_module), which tries a fetch the browser aborted again, and counts the
+	// module at res:// path evaluated only once it has registered itself.
+	const importModule = (path, specifier) => (G.$import_module ? G.$import_module(path, specifier) : import(specifier));
 	// Imports each module by specifier_of(path) and resolves with { evaluated, failed } by res:// path. The page wraps
 	// it (src/page/js/page.js), so evaluate_ahead and add_pack_modules call it through G.
 	G.$evaluate_modules = async (paths, specifier_of) => {
 		const expected = new Set(G.$module_manifest().expected_to_fail);
 		// Every import() starts before any is awaited: natively each module evaluates during its import() call, and
 		// awaiting them one by one would spread them over a frame each.
-		const settled = await Promise.allSettled(paths.map((path) => importModule(specifier_of(path))));
+		const settled = await Promise.allSettled(paths.map((path) => importModule(path, specifier_of(path))));
 		const evaluated = [];
 		const failed = {};
 		settled.forEach((result, at) => {

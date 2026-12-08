@@ -17,7 +17,9 @@ const TYPED_ARRAY_OF = { [PACKED_BYTE]: Uint8Array, [PACKED_INT32]: Int32Array, 
 // The side module's exports, in the order of src/page/exports.cpp's table.
 const EXPORTS = ['intern', 'construct', 'methodBind', 'callBind', 'callUtility', 'valueMethod', 'valueStatic', 'defaultResource', 'singleton', 'rewrap', 'freeObject', 'loadScript', 'callHeld', 'growValues', 'growBytes', 'setUpReachable', 'addPackModules'];
 const THROWN = ['', 'the Godot object behind this value has been freed', 'an argument is a Godot object of the wrong class', 'an argument must be a Godot object or null'];
-// How many times evaluate_ahead imports a module that failed, a frame apart (see G.$import_module).
+// How many times evaluate_ahead and add_pack_modules import a module, a frame apart, while its import rejects (see
+// importUntilEvaluated). A module that threw counts as failed whether its import rejects or resolves, since it never
+// registered itself.
 const IMPORT_ATTEMPTS = 5;
 // The areas' table (src/page/areas.h AREA_*), int32s: the values area and its capacity in doubles, the byte area and
 // its capacity in bytes, then side results.
@@ -596,6 +598,33 @@ function objectOf(handle) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Modules: when an import has evaluated one.
+
+// Imports a module until it has evaluated, and returns the namespace it registered. load() imports it, evaluated()
+// gives the namespace the module registered or undefined, and nextFrame() waits a frame. A rejected import is tried
+// again on the next frame, up to attempts, since Chrome aborts a request begun in the engine's first frames. A resolved
+// one counts only if the module registered itself: Safari resolves a second import of a module whose evaluation threw,
+// with an empty namespace, even one begun before the first settles. Its error is then the last rejection's, not the
+// first's, which in Chrome can be the aborted fetch. test/web/check_import_until_evaluated.mjs checks each sequence.
+export async function importUntilEvaluated(load, evaluated, nextFrame, attempts) {
+	let rejection = null; // { error } of the last import that rejected: a rejection's reason can be undefined
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await load();
+		} catch (error) {
+			rejection = { error };
+			if (attempt >= attempts) throw error;
+			await nextFrame();
+			continue;
+		}
+		const namespace = evaluated();
+		if (namespace !== undefined) return namespace;
+		if (rejection !== null) throw rejection.error;
+		throw new Error('the import resolved, but the module never registered itself, so it did not finish evaluating');
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // What the layer is called with (generator/layer-natives.ts): the engine classes, singletons, utilities and the
 // layer's natives, over the side module's generic exports.
 
@@ -792,18 +821,11 @@ export function pageNatives(tables) {
 			const evaluateModules = G.$evaluate_modules;
 			// Chrome aborts a request begun in the engine's first frames (every one: a module's, a fetch, an XHR, Godot's
 			// own audio worklets), so a game's evaluate_ahead before its first scene would find its modules failed to
-			// fetch. A failed import is tried again on the next frames; a module whose evaluation threw fails again at
-			// once, since the browser keeps its error.
-			G.$import_module = async (path) => {
-				for (let attempt = 1; ; attempt++) {
-					try {
-						return await import(path);
-					} catch (error) {
-						if (attempt >= IMPORT_ATTEMPTS) throw error;
-						await new Promise((resolve) => requestAnimationFrame(resolve));
-					}
-				}
-			};
+			// fetch. A rejected import is tried again on the next frames. The module has evaluated only once it has
+			// registered, whatever the import gave: Safari resolves a second import of a module that threw.
+			const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+			G.$import_module = (path, specifier) =>
+				importUntilEvaluated(() => import(specifier), () => registry.get(path)?.namespace, nextFrame, IMPORT_ATTEMPTS);
 			// A mounted pack's modules are files under scripts_url, the <pack>.scripts/ folder its web export wrote, which
 			// the main build's import map doesn't name. Each is imported by its URL there, whichever call asks, since the
 			// pack's relative imports of it resolve to that URL too, and a module imported by two URLs evaluates twice.
