@@ -372,7 +372,7 @@ python3 addons/typescript/checks/godot_export.py godot --headless --path . --exp
 
 - **Evaluate a game's modules before its scenes need them.** List their folders in `typescript/modules/evaluate_at_start`, or call `evaluate_ahead` from a start scene ([scripting.md](scripting.md#organize-code-in-modules)). On the web, a script whose module wasn't evaluated fails to load.
 - **The download grows** by about 0.82 MB gzipped for the extension. Godot's dlink template adds about 1.25 MB more over its threaded one ([performance.md](performance.md#the-webs-download)).
-- **It's tested in headless Chrome,** on a Mac and in CI on Linux, not in Safari, Firefox or on a phone.
+- **It's tested in headless Chrome, Firefox and WebKit (Safari's engine),** on a Mac and in CI on Linux, and once in Safari. It isn't tested on a phone.
 
 ## Check every export
 

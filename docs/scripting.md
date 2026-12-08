@@ -365,6 +365,7 @@ export function examples(node: Node2D): void {
 ```
 
 - **`edit()` reads the property once and writes it once,** however many fields the block changes. It writes nothing when no field changed, or when the block throws.
+- **`edit()` refuses a property it can't write back,** such as a getter with no setter, before the block runs. It throws a `TypeError` that names the class and the property, with the same text on every platform.
 - **`edit()` and `with()` take any field you can read,** such as a `Rect2`'s `end`, a `Color`'s `h` and `r8`, or a `Transform2D`'s `origin.x`. They set them in the order you write them, as GDScript's assignments would. An integer type truncates each number you assign, as GDScript does.
 - **Inside the block, the property still has its old value.** The block changes a copy, which `edit()` writes back when the block returns.
 - **Change the parameter's fields, don't destructure them.** `({ x }) => { x += 1; }` changes a local copy of the number, and nothing is written.
