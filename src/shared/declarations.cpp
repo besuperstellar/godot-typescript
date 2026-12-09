@@ -1,9 +1,10 @@
 #include "declarations.h"
 
-#include <mutex>
-
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <optional>
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -12,6 +13,9 @@
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+
+#include "extension_files.h"
+#include "script_files.h"
 
 namespace jsb {
 extern const char* layer_source_hash; // the generated layer.gen.cpp: the layer's hash, the file's `layer`
@@ -371,8 +375,13 @@ struct Table {
 	bool file_stripped_at_export = false;
 	HashMap<String, std::shared_ptr<const ScriptDeclarations>> file_decoded;
 	HashMap<String, String> file_hashes; // FileAccess::get_sha256 of each source, once per process
-	bool expected_to_fail_read = false;
-	PackedStringArray expected_to_fail;
+	// The mounted packs' entries and modules (merge_pack_declarations), kept apart from the file's: a re-read of the
+	// file keeps them, and a writer never writes them. The file may hold an entry of a pack's module too, from the main
+	// build's export, so a pack's entry is answered first.
+	Dictionary pack_scripts;
+	Dictionary pack_failed;
+	HashSet<String> pack_modules;
+	HashMap<String, std::shared_ptr<const ScriptDeclarations>> pack_decoded;
 	int64_t statistics_scripts = 0;
 	int64_t statistics_bytes = 0;
 	int64_t statistics_read_usec = 0;
@@ -390,9 +399,19 @@ Table& table() {
 // The setting values only: the prelude's text is a source of every entry (module_sources, src/shared/language.cpp), so an
 // export, which ships the prelude stripped, still matches.
 String settings_hash() {
-	ProjectSettings* settings = ProjectSettings::get_singleton();
-	String prelude = settings->get_setting("typescript/prelude", String());
-	return (JSON::stringify(settings->get_setting("typescript/imports", Dictionary()), "", true, true) + "\n" + prelude + "\n").sha256_text();
+	String prelude = ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
+	Dictionary imports;
+	for (const std::pair<const std::string, std::string>& mapped : jsb::current_module_settings()->imports) imports[jsb::string_from_utf8(mapped.first)] = jsb::string_from_utf8(mapped.second);
+	return (JSON::stringify(imports, "", true, true) + "\n" + prelude + "\n").sha256_text();
+}
+
+jsb::ExtensionFileStamp stamp_of(const Dictionary& data) {
+	return jsb::ExtensionFileStamp{jsb::utf8_std_string(data.get("format", String())), jsb::utf8_std_string(data.get("layer", String())),
+		jsb::utf8_std_string(data.get("settings", String()))};
+}
+
+jsb::ExtensionFileStamp this_build_stamp(const String& format) {
+	return jsb::ExtensionFileStamp{jsb::utf8_std_string(format), jsb::layer_source_hash, jsb::utf8_std_string(settings_hash())};
 }
 
 const String& file_hash_locked(const String& path) {
@@ -435,14 +454,14 @@ void read_file_locked() {
 	}
 	Dictionary data = json->get_data();
 	table().file_problem_source = DeclarationsSource::stale;
-	if (String(data.get("format", String())) != DECLARATIONS_FORMAT) {
-		table().file_problem = String("has no usable entry: ") + path + " is in another format";
+	std::optional<jsb::Staleness> staleness = jsb::declarations_staleness(stamp_of(data), this_build_stamp(DECLARATIONS_FORMAT));
+	String why = staleness ? jsb::string_from_utf8(jsb::staleness_text(*staleness)) : String();
+	if (staleness == jsb::Staleness::OtherFormat) {
+		table().file_problem = String("has no usable entry: ") + path + " " + why;
 		table().file_problem_source = DeclarationsSource::unreadable;
-		table().manifest_problem = path + " is in another format";
-	} else if (String(data.get("layer", String())) != String(jsb::layer_source_hash))
-		table().file_problem = String("has a stale entry: ") + path + " was written by another build of the extension";
-	else if (String(data.get("settings", String())) != settings_hash())
-		table().file_problem = String("has a stale entry: ") + path + " was written for other typescript/imports or another prelude";
+		table().manifest_problem = path + " " + why;
+	} else if (staleness)
+		table().file_problem = String("has a stale entry: ") + path + " " + why;
 	table().statistics_read_usec = static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
 	// The list of the project's modules, and whether an export stripped the scripts, depend on neither the layer nor
 	// the settings.
@@ -460,6 +479,25 @@ void read_file_locked() {
 	table().statistics_error = String();
 }
 
+// An entry of the file's or of a pack's, decoded once into `decoded`; `where` names its file for the reason.
+DeclarationsLookup decoded_entry_locked(const String& path, const Variant& entry, HashMap<String, std::shared_ptr<const ScriptDeclarations>>& decoded, const String& where) {
+	DeclarationsLookup lookup;
+	Variant decoded_entry;
+	String error;
+	PackedStringArray warnings;
+	std::shared_ptr<const ScriptDeclarations> tables;
+	if (decode(entry, decoded_entry, error)) tables = declarations_from_decoded_entry(decoded_entry, path, warnings, error);
+	if (tables == nullptr) {
+		lookup.source = DeclarationsSource::unreadable;
+		lookup.reason = String("has an unreadable entry in ") + where + ": " + error;
+		return lookup;
+	}
+	decoded.insert(path, tables);
+	lookup.declarations = tables;
+	lookup.source = DeclarationsSource::file;
+	return lookup;
+}
+
 }
 
 DeclarationsLookup look_up_declarations(const String& path) {
@@ -470,6 +508,21 @@ DeclarationsLookup look_up_declarations(const String& path) {
 		lookup.declarations = compiled->declarations;
 		lookup.source = DeclarationsSource::compiled;
 		return lookup;
+	}
+	// A pack's entries are its export's, which stripped its scripts: no source hash to check.
+	if (table().pack_failed.has(path)) {
+		lookup.source = DeclarationsSource::failed;
+		lookup.reason = String("has no entry: its module threw when its pack was exported (") + String(table().pack_failed[path]) + ")";
+		return lookup;
+	}
+	if (table().pack_scripts.has(path)) {
+		const std::shared_ptr<const ScriptDeclarations>* decoded = table().pack_decoded.getptr(path);
+		if (decoded != nullptr) {
+			lookup.declarations = *decoded;
+			lookup.source = DeclarationsSource::file;
+			return lookup;
+		}
+		return decoded_entry_locked(path, table().pack_scripts[path], table().pack_decoded, "its pack");
 	}
 	read_file_locked();
 	if (!table().file_problem.is_empty()) {
@@ -505,20 +558,7 @@ DeclarationsLookup look_up_declarations(const String& path) {
 			return lookup;
 		}
 	}
-	Variant decoded_entry;
-	String error;
-	PackedStringArray warnings;
-	std::shared_ptr<const ScriptDeclarations> tables;
-	if (decode(entry, decoded_entry, error)) tables = declarations_from_decoded_entry(decoded_entry, path, warnings, error);
-	if (tables == nullptr) {
-		lookup.source = DeclarationsSource::unreadable;
-		lookup.reason = String("has an unreadable entry in ") + DECLARATIONS_FILE + ": " + error;
-		return lookup;
-	}
-	table().file_decoded.insert(path, tables);
-	lookup.declarations = tables;
-	lookup.source = DeclarationsSource::file;
-	return lookup;
+	return decoded_entry_locked(path, entry, table().file_decoded, DECLARATIONS_FILE);
 }
 
 void put_compiled_declarations(const String& path, std::shared_ptr<const ScriptDeclarations> declarations, const String& entry_json, const Dictionary& sources) {
@@ -571,30 +611,118 @@ PackedStringArray module_manifest(String& problem) {
 	std::lock_guard<std::mutex> lock(table_mutex);
 	read_file_locked();
 	problem = table().manifest_problem;
+	HashSet<String> listed;
+	for (int64_t at = 0; at < table().file_modules.size(); ++at) listed.insert(table().file_modules[at]);
+	for (const String& module : table().pack_modules) listed.insert(module);
 	PackedStringArray modules;
-	for (int64_t at = 0; at < table().file_modules.size(); ++at) modules.push_back(table().file_modules[at]);
+	for (const String& module : listed) modules.push_back(module);
+	modules.sort();
 	return modules;
 }
 
 namespace {
 
-bool is_expected_to_fail_locked(const String& path) {
-	Table& state = table();
-	if (!state.expected_to_fail_read) {
-		state.expected_to_fail_read = true;
-		state.expected_to_fail = ProjectSettings::get_singleton()->get_setting("typescript/modules/expected_to_fail", PackedStringArray());
-	}
-	return state.expected_to_fail.has(path);
+// Each file under `folder`, through any number of folders.
+void files_under(const String& folder, PackedStringArray& files) {
+	Ref<DirAccess> directory = DirAccess::open(folder);
+	if (directory.is_null()) return;
+	for (const String& name : directory->get_files()) files.push_back(folder.path_join(name));
+	for (const String& name : directory->get_directories()) files_under(folder.path_join(name), files);
 }
 
+Variant parsed_json_file(const String& path) {
+	Ref<JSON> json;
+	json.instantiate();
+	if (json->parse(FileAccess::get_file_as_string(path)) != OK) return Variant();
+	return json->get_data();
+}
+
+}
+
+PackedStringArray merge_pack_declarations(const String& pack, String& error) {
+	const String fix = ": export the pack again against this build";
+	String header_path = jsb::string_from_utf8(jsb::pack_header_path(jsb::utf8_std_string(pack)));
+	if (!FileAccess::file_exists(header_path)) {
+		String packs_folder = header_path.get_base_dir() + "/";
+		PackedStringArray names;
+		for (const String& file : DirAccess::get_files_at(packs_folder))
+			if (file.get_extension() == "json") names.push_back(file.get_basename());
+		names.sort();
+		error = String("no pack named ") + pack + " is mounted: " + packs_folder +
+				(names.is_empty() ? String(" holds none, so mount it first with ProjectSettings.load_resource_pack") : String(" holds ") + String(", ").join(names));
+		return PackedStringArray();
+	}
+	Variant header = parsed_json_file(header_path);
+	if (header.get_type() != Variant::DICTIONARY) {
+		error = header_path + String(" is not JSON") + fix;
+		return PackedStringArray();
+	}
+	std::vector<jsb::PackEntryFile> entries;
+	HashMap<String, Dictionary> entry_data;
+	jsb::ModuleFingerprints running_fingerprints;
+	PackedStringArray files;
+	files_under(jsb::string_from_utf8(jsb::pack_entries_folder(jsb::utf8_std_string(pack))), files);
+	for (const String& file : files) {
+		Variant data = parsed_json_file(file);
+		if (data.get_type() != Variant::DICTIONARY) {
+			error = file + String(" is not JSON") + fix;
+			return PackedStringArray();
+		}
+		jsb::PackEntryFile entry{jsb::utf8_std_string(file), {}};
+		Dictionary relies_on = Dictionary(data).get("relies_on", Dictionary());
+		Array modules = relies_on.keys();
+		for (int64_t at = 0; at < modules.size(); ++at) {
+			std::string module = jsb::utf8_std_string(modules[at]);
+			entry.relies_on[module] = jsb::utf8_std_string(relies_on[modules[at]]);
+			String fingerprint = jsb::string_from_utf8(jsb::fingerprint_path(module));
+			if (!running_fingerprints.contains(module) && FileAccess::file_exists(fingerprint)) running_fingerprints[module] = jsb::utf8_std_string(FileAccess::get_file_as_string(fingerprint));
+		}
+		entries.push_back(std::move(entry));
+		entry_data.insert(file, data);
+	}
+	jsb::PackMergePlan plan = jsb::plan_pack_merge(jsb::utf8_std_string(pack), stamp_of(header), this_build_stamp(DECLARATIONS_FORMAT), entries, running_fingerprints);
+	if (!plan.problems.empty()) {
+		PackedStringArray problems;
+		for (const std::string& problem : plan.problems) problems.push_back(jsb::string_from_utf8(problem));
+		error = String("\n").join(problems);
+		return PackedStringArray();
+	}
+	PackedStringArray modules;
+	std::lock_guard<std::mutex> lock(table_mutex);
+	for (const std::string& planned : plan.modules) {
+		String module = jsb::string_from_utf8(planned);
+		const Dictionary& data = entry_data[jsb::string_from_utf8(jsb::pack_entry_path(jsb::utf8_std_string(pack), planned))];
+		table().pack_scripts.erase(module);
+		table().pack_failed.erase(module);
+		table().pack_decoded.erase(module);
+		if (data.has("script")) table().pack_scripts[module] = data["script"];
+		else if (data.has("failed")) table().pack_failed[module] = data["failed"];
+		table().pack_modules.insert(module);
+		modules.push_back(module);
+	}
+	return modules;
 }
 
 bool is_expected_to_fail(const String& path) {
-	std::lock_guard<std::mutex> lock(table_mutex);
-	return is_expected_to_fail_locked(path);
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	return std::find(settings->expected_to_fail.begin(), settings->expected_to_fail.end(), jsb::utf8_std_string(path)) != settings->expected_to_fail.end();
 }
 
-String declarations_file_text(bool stripped_at_export) {
+Dictionary this_build_file_stamp(const String& format) {
+	jsb::ExtensionFileStamp stamp = this_build_stamp(format);
+	Dictionary data;
+	data["format"] = format;
+	data["layer"] = jsb::string_from_utf8(stamp.layer);
+	data["settings"] = jsb::string_from_utf8(stamp.settings);
+	return data;
+}
+
+String file_staleness(const Dictionary& data, const String& expected_format) {
+	std::optional<jsb::Staleness> staleness = jsb::declarations_staleness(stamp_of(data), this_build_stamp(expected_format));
+	return staleness ? jsb::string_from_utf8(jsb::staleness_text(*staleness)) : String();
+}
+
+String declarations_file_text(bool stripped_at_export, const std::function<bool(const String&)>& admits_module) {
 	std::lock_guard<std::mutex> lock(table_mutex);
 	// A writer's run meanwhile (the headless writer, an export) changed the file: merge over what it wrote.
 	if (FileAccess::file_exists(DECLARATIONS_FILE) && FileAccess::get_modified_time(DECLARATIONS_FILE) != table().file_modified) table().file_read = false;
@@ -614,11 +742,18 @@ String declarations_file_text(bool stripped_at_export) {
 			failed[compiled.key] = compiled.value.failure;
 		}
 	}
+	// The file's old lists are merged in: a path the module settings now leave out goes from each.
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	auto kept = [&](const String& path) { return jsb::is_script_path(path, *settings) && (!admits_module || admits_module(path)); };
 	Array script_paths = scripts.keys();
 	for (int64_t at = 0; at < script_paths.size(); ++at)
-		if (is_expected_to_fail_locked(script_paths[at])) scripts.erase(script_paths[at]);
+		if (is_expected_to_fail(script_paths[at]) || !kept(script_paths[at])) scripts.erase(script_paths[at]);
+	Array failed_paths = failed.keys();
+	for (int64_t at = 0; at < failed_paths.size(); ++at)
+		if (!kept(failed_paths[at])) failed.erase(failed_paths[at]);
 	PackedStringArray sorted;
-	for (const String& module : modules) sorted.push_back(module);
+	for (const String& module : modules)
+		if (kept(module)) sorted.push_back(module);
 	sorted.sort();
 	Dictionary data;
 	data["format"] = DECLARATIONS_FORMAT;

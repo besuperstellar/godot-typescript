@@ -13,7 +13,8 @@
     "skipLibCheck": false,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
-    "paths": { "#test/imported-statically": ["./imported/imported-statically.ts"] }
+    "paths": { "#test/imported-statically": ["./imported/imported-statically.ts"], "res://*": ["./*"] }
   },
-  "include": ["src/**/*.ts", "ahead/**/*.ts", "imported/**/*.ts", "addons/typescript/types/godot.d.ts"]
+  "include": ["src/**/*.ts", "ahead/**/*.ts", "imported/**/*.ts", "broken-imports/**/*.ts", "pack/**/*.ts", "addons/typescript/types/godot.d.ts"],
+  "exclude": ["**/*.test.ts", "**/__fixtures__/"]
 }

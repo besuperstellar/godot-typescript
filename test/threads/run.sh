@@ -33,15 +33,24 @@ log="$(mktemp)"
 # The project is left with the file as test/import.sh wrote it.
 trap 'rm -f "$log"; cp generated/declarations-written.json "$declarations"' EXIT
 failures=0
+# Every case takes under a second, on CI and on a Mac. 60 s leaves a wide margin for a loaded machine, and ends a hung
+# case well within CI's job time limit.
+case_timeout=60
 run() {
 	mode="$1"
 	case="$2"
 	shift 2
 	status=0
-	timeout 600 "$GODOT" --headless --path .. res://threads/probe.tscn -- --mode="$mode" --case="$case" "$@" > "$log" 2>&1 || status=$?
+	timeout "$case_timeout" "$GODOT" --headless --path .. res://threads/probe.tscn -- --mode="$mode" --case="$case" "$@" > "$log" 2>&1 || status=$?
 	if [ "$status" -ne 0 ] || ! grep -q '^\[threads\] end passed=[0-9]* failed=0$' "$log"; then
-		echo "FAIL threads: $mode $case (exit status $status)"
+		if [ "$status" -eq 124 ]; then
+			echo "FAIL threads: $mode $case (timed out after $case_timeout s, exit status 124)"
+		else
+			echo "FAIL threads: $mode $case (exit status $status)"
+		fi
 		grep -E '^\[threads\] FAIL|ERROR|signal|Abort|crash' "$log" | head -20
+		echo "the last lines of its output:"
+		tail -n 20 "$log" | sed 's/^/  /'
 		failures=$((failures + 1))
 		return
 	fi

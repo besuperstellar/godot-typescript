@@ -3,7 +3,6 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
-#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -29,14 +28,12 @@ ScriptClass& slot_of(Runtime* rt, script_engine::ClassRef script_class) {
 	return *rt->script_classes[static_cast<size_t>(script_class)];
 }
 
-// The warning for a module evaluated on demand. One that typescript/modules/evaluate_at_start names (a prefix ending
-// in "/" names a folder, as in src/js/modules.js) but the declarations file's module list lacks was added since the
-// list was written, and listing its folder again would not help.
-String evaluated_on_demand_warning(const String& path, const PackedStringArray& evaluate_at_start, const PackedStringArray& listed_modules) {
+// The warning for a module evaluated on demand. One that typescript/modules/evaluate_at_start names but the
+// declarations file's module list lacks was added since the list was written, and listing its folder again would not
+// help.
+String evaluated_on_demand_warning(const String& path, const std::vector<std::string>& evaluate_at_start, const PackedStringArray& listed_modules) {
 	String warning = path + String(" was evaluated when Godot first needed it");
-	bool named = false;
-	for (const String& prefix : evaluate_at_start) named = named || (prefix.ends_with("/") ? path.begins_with(prefix) : path == prefix);
-	if (named && !listed_modules.has(path))
+	if (folders_and_files_name(evaluate_at_start, utf8_std_string(path)) && !listed_modules.has(path))
 		return warning + ", though typescript/modules/evaluate_at_start lists it. The module list in " + godot::DECLARATIONS_FILE +
 				" is out of date: open the project in the editor, or run godot --headless --editor --path <project> -- --write-declarations";
 	return warning + ". On the web a script's module must be evaluated ahead: list its folder in typescript/modules/evaluate_at_start, or call evaluate_ahead before loading it.";
@@ -115,7 +112,7 @@ v8::MaybeLocal<v8::Module> Runtime::compiled_module(TypeScript& script, String& 
 	String javascript = script.source;
 	// A marked pack's res:// scripts are its own, stripped already; a .ts from elsewhere (user://) is not.
 	bool stripped_at_export = path.begins_with("res://") && godot::scripts_stripped_at_export();
-	if (script_file_kind(path) == ScriptFileKind::TypeScript && !stripped_at_export && !strip_types(script.source, path, javascript, problem)) return {};
+	if (is_script_path(path, *current_module_settings()) && !stripped_at_export && !strip_types(script.source, path, StripMode::StripOnly, javascript, problem)) return {};
 	v8::Local<v8::Module> compiled_local;
 	if (!compile_module(javascript, path, problem).ToLocal(&compiled_local)) return {};
 	slot.module.Reset(isolate, compiled_local);
@@ -163,9 +160,8 @@ bool load_class(TypeScript& script, StringName& base_type, String& error) {
 	// A module evaluated already (ahead, or as another's static import) is not evaluated on demand.
 	if (!godot::Engine::get_singleton()->is_editor_hint() && module_local->GetStatus() < v8::Module::kEvaluating && !rt->warned_evaluated_on_demand.has(path)) {
 		rt->warned_evaluated_on_demand.insert(path);
-		PackedStringArray evaluate_at_start = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/evaluate_at_start", PackedStringArray());
 		String problem;
-		UtilityFunctions::push_warning("TypeScript: ", evaluated_on_demand_warning(path, evaluate_at_start, godot::module_manifest(problem)));
+		UtilityFunctions::push_warning("TypeScript: ", evaluated_on_demand_warning(path, current_module_settings()->evaluate_at_start, godot::module_manifest(problem)));
 	}
 	v8::Local<v8::Object> exported_namespace;
 	if (!rt->evaluate_now(module_local, error).ToLocal(&exported_namespace)) {

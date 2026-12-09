@@ -1,5 +1,7 @@
-# The checks the suite skips in headless Chrome, as "<name>: <reason>" after "[typescript-test] skipped: ": run.sh
-# fails when a run's skips differ, so a check that starts skipping (a lost --expose-gc, say) is seen.
+# The checks the suite skips on the web, as "<name>: <reason>" after "[typescript-test] skipped: ": run.sh fails when a
+# run's skips differ, so a check that starts skipping (a lost --expose-gc, say) is seen. A line tagged "[needs gc] " is
+# a check that needs a forced collection, which only Chromium's runs give the page (run_browser.mjs): run.sh expects it
+# in every other browser's run, and not in Chromium's. The other lines are expected in every browser's run.
 console is routed to Godot, not V8's silent built-in: on the web: scripts share the browser's console, where Godot's web build prints
 scripts see no gc global: on the web: scripts share the page's globals, and the test harness gives the page the browser's gc
 a field initialiser that contradicts its declared default is reported once per script: on the web: the page does not compare an instance's fields with their declared defaults
@@ -7,5 +9,31 @@ a field named like a native property warns once per script: on the web: the page
 an export has no type stripper to strip a .ts it did not export: on the web: the page runs only the modules its export holds
 a V8 syntax error names its file, line and column: an export has no type stripper for a .ts it did not export
 a module the module list lacks warns that the list is out of date: on the web: the page evaluates only the modules its export holds
+a script lists the scripts it imports statically as its dependencies: on the web: the pck's .ts files are empty, since the page runs each module from scripts/
 edit() allocates no more than the same change by hand: on the web: the browser reports no heap
 edit() leaves an object's hidden class as it was: on the web: the browser's engine has no %HaveSameMap
+typescript/modules/exclude equals tsconfig.json's exclude: an export holds no tsconfig.json
+[needs gc] 1,000 dropped RefCounteds are released: this engine can't force a garbage collection
+[needs gc] a RefCounted nobody holds is freed a frame after its wrapper is collected: this engine can't force a garbage collection
+[needs gc] a RefCounted only JS held is freed after collection: this engine can't force a garbage collection
+[needs gc] a RefCounted script object only JS held is freed after collection: this engine can't force a garbage collection
+[needs gc] a RefCounted script object the engine holds keeps its state: this engine can't force a garbage collection
+[needs gc] a RefCounted the engine holds keeps its wrapper and expando across a collection: this engine can't force a garbage collection
+[needs gc] a RefCounted the engine still holds survives collection: this engine can't force a garbage collection
+[needs gc] a RefCounted waiting in the release queue can be wrapped again: this engine can't force a garbage collection
+[needs gc] a RefCounted wrapped again is freed once its new wrapper is collected: this engine can't force a garbage collection
+[needs gc] a RefCounted wrapped again outlives its queued release: this engine can't force a garbage collection
+[needs gc] a capturing closure connected one-shot or disconnected in its handler frees its timer: this engine can't force a garbage collection
+[needs gc] a closure connected to its own timer keeps the fired timer alive: this engine can't force a garbage collection
+[needs gc] a pending to_signal does not keep a source nothing else holds: this engine can't force a garbage collection
+[needs gc] a plain engine object stays usable across collection: this engine can't force a garbage collection
+[needs gc] a script object keeps its identity across collection: this engine can't force a garbage collection
+[needs gc] an abandoned await keeps its continuation while the source lives: this engine can't force a garbage collection
+[needs gc] awaiting SceneTreeTimers with to_signal in a loop frees every timer: this engine can't force a garbage collection
+[needs gc] awaiting with to_signal leaves no Callable behind: this engine can't force a garbage collection
+[needs gc] collect_garbage forces a collection: this engine can't force a garbage collection
+[needs gc] disconnecting the closures frees the timers they kept: this engine can't force a garbage collection
+[needs gc] each kept timer holds its Callable: this engine can't force a garbage collection
+[needs gc] freeing the source drops an abandoned await without resuming it: this engine can't force a garbage collection
+[needs gc] runtime_statistics counts the released RefCounted objects: this engine can't force a garbage collection
+[needs gc] the release queue is empty a frame after collection: this engine can't force a garbage collection

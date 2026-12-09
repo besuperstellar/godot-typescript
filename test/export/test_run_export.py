@@ -49,23 +49,29 @@ class DesktopCommandTest(unittest.TestCase):
 
 class RunProblemsTest(unittest.TestCase):
     def test_a_good_pair_of_runs_has_none(self):
-        self.assertEqual(run_export.run_problems(suite(), hello(), EVENTS, renders=False), [])
+        self.assertEqual(run_export.run_problems({"suite": suite()}, hello(), EVENTS, renders=False), [])
 
     def test_the_headless_hello_game_needs_no_suite(self):
-        self.assertEqual(run_export.run_problems(None, hello(), EVENTS, renders=False), [])
+        self.assertEqual(run_export.run_problems({}, hello(), EVENTS, renders=False), [])
 
     def test_a_failed_suite(self):
-        problems = run_export.run_problems(suite(failed=2), hello(), EVENTS, renders=False)
+        problems = run_export.run_problems({"suite": suite(failed=2)}, hello(), EVENTS, renders=False)
         self.assertEqual(len(problems), 1)
-        self.assertIn("the suite: the suite ended: 500 passed, 2 failed", problems[0])
+        self.assertIn("suite.log: the suite ended: 500 passed, 2 failed", problems[0])
+
+    def test_each_browser_s_failed_suite_names_its_log(self):
+        suites = {"suite-chromium": suite(), "suite-firefox": suite(failed=1), "suite-webkit": suite(failed=2)}
+        problems = run_export.run_problems(suites, hello(), EVENTS, renders=False)
+        self.assertEqual(problems, ["suite-firefox.log: the suite ended: 500 passed, 1 failed",
+                                    "suite-webkit.log: the suite ended: 500 passed, 2 failed"])
 
     def test_a_differing_event_log(self):
-        problems = run_export.run_problems(suite(), hello(events=EVENTS[:1]), EVENTS, renders=False)
+        problems = run_export.run_problems({"suite": suite()}, hello(events=EVENTS[:1]), EVENTS, renders=False)
         self.assertEqual(len(problems), 1)
         self.assertIn("-[hello] moved to 2,4", problems[0])
 
     def test_a_run_that_renders_needs_its_screenshots(self):
-        problems = run_export.run_problems(suite(), hello(), EVENTS, renders=True)
+        problems = run_export.run_problems({"suite": suite()}, hello(), EVENTS, renders=True)
         self.assertEqual(problems, ["the hello game printed no start screenshot",
                                     "the hello game printed no won screenshot"])
 
@@ -93,7 +99,7 @@ class RunTargetTest(unittest.TestCase):
         for status, exit_code in ((1, 1), (0, 0)):
             with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()) as errors, \
-                    mock.patch.object(run_export, "run_web", return_value=(suite(), passing_hello, status)), \
+                    mock.patch.object(run_export, "run_web", return_value=({"suite-chromium": suite()}, passing_hello, status)), \
                     mock.patch.object(run_logs, "shot_problems", return_value=[]):
                 self.assertEqual(run_export.run_target("web", Path(folder)), exit_code)
             self.assertEqual("test/web/run.sh exited 1" in errors.getvalue(), status == 1)

@@ -6,6 +6,9 @@ export PYTHONDONTWRITEBYTECODE := 1
 # tools/install-emscripten.sh and the debugger test read this variable.
 TYPESCRIPT_CACHE_DIR ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/godot-typescript
 export TYPESCRIPT_CACHE_DIR
+# Playwright's Firefox and WebKit, which the web's tests run in (test/web/run_browser.mjs), go among those downloads.
+PLAYWRIGHT_BROWSERS_PATH := $(TYPESCRIPT_CACHE_DIR)/playwright
+export PLAYWRIGHT_BROWSERS_PATH
 
 # PLATFORMS: any of macos, linux, android, web; this computer's by default. This computer's library is always built:
 # Godot's editor loads it to export anything, the web and Android included.
@@ -13,6 +16,7 @@ HOST := $(if $(filter Darwin,$(shell uname -s)),macos,linux)
 PLATFORMS ?= $(HOST)
 BUILDS = $(strip $(HOST) $(filter-out $(HOST),$(sort $(PLATFORMS))))
 CMAKE_BUILDS := build/intermediate/cmake
+NATIVE_TESTS = $(CMAKE_BUILDS)/$(HOST)/typescript-native-tests
 ADDON := build/addon
 HELLO_ADDON := examples/hello/addons/typescript
 
@@ -55,7 +59,7 @@ help:
 	@echo "make install ADDON_DIR=<game>/addons/typescript [PLATFORMS=…]"
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
-	@echo "make test                    the type checks, the tools' tests, the suite, the editor and export checks, the hello game headless"
+	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's APK, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
 	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
@@ -84,16 +88,27 @@ test: node_modules
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
 	node_modules/.bin/tsc -p examples/hello
+	node_modules/.bin/tsc -p test/types/game
+	node_modules/.bin/tsc -p test/types/plugin
+	node_modules/.bin/tsc -p test/addons/ts_plugin
+	node test/types/check.mjs
 	python3 -m unittest discover -s tools/tests
 	python3 -m unittest discover -s test/android
 	python3 -m unittest discover -s test/export
+	$(NATIVE_TESTS)
+	node test/native/compare_patterns.mjs $(NATIVE_TESTS)
+	node --experimental-vm-modules --no-warnings test/native/compare_imports.mjs $(NATIVE_TESTS)
+	GODOT=$(GODOT) node --no-warnings test/native/compare_fingerprints.mjs
+	node test/web/check_import_until_evaluated.mjs
 	GODOT=$(GODOT) test/run.sh
 	GODOT=$(GODOT) python3 test/export/run_export.py --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"
 
-# The hello game's addon holds this computer's files too: its editor exports every platform.
-test-export:
+# The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
+# downloads only the browsers PLAYWRIGHT_BROWSERS_PATH lacks.
+test-export: node_modules
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
+	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
 	GODOT=$(GODOT) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
 	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
 	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"

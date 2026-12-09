@@ -1,24 +1,15 @@
 #include "declarations_writer.h"
 
-#include <godot_cpp/classes/editor_file_system.hpp>
-#include <godot_cpp/classes/editor_file_system_directory.hpp>
-#include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 
 #include "declarations.h"
 #include "language.h"
 #include "runtime.h"
+#include "ts_files.h"
 
 namespace godot {
 
 namespace {
-
-void list_modules(EditorFileSystemDirectory* directory, PackedStringArray& modules) {
-	if (directory == nullptr) return;
-	for (int32_t at = 0; at < directory->get_file_count(); ++at)
-		if (is_project_module(directory->get_file_path(at))) modules.push_back(directory->get_file_path(at));
-	for (int32_t at = 0; at < directory->get_subdir_count(); ++at) list_modules(directory->get_subdir(at), modules);
-}
 
 bool needs_evaluating(const String& path) {
 	DeclarationsLookup lookup = look_up_declarations(path);
@@ -27,15 +18,20 @@ bool needs_evaluating(const String& path) {
 
 }
 
-bool is_project_module(const String& path) {
-	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeScript;
+PackedStringArray project_scripts() {
+	PackedStringArray scripts;
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	for (const TsFileInFileSystem& file : ts_files_in_file_system()) {
+		String path = jsb::string_from_utf8(file.path);
+		if (jsb::is_script_path(path, *settings)) scripts.push_back(path);
+	}
+	scripts.sort();
+	return scripts;
 }
 
 DeclarationsCompletion complete_declarations() {
 	DeclarationsCompletion completion;
-	EditorInterface* editor = EditorInterface::get_singleton();
-	if (editor != nullptr && editor->get_resource_filesystem() != nullptr) list_modules(editor->get_resource_filesystem()->get_filesystem(), completion.modules);
-	completion.modules.sort();
+	completion.modules = project_scripts();
 	set_project_modules(completion.modules);
 	PackedStringArray evaluated;
 	for (const String& path : completion.modules)

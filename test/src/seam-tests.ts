@@ -1,6 +1,8 @@
+import * as godot from 'godot';
 import {
 	AABB,
 	Basis,
+	classes,
 	Color,
 	Engine,
 	GDScript,
@@ -8,6 +10,7 @@ import {
 	Input,
 	instance_from_id,
 	is_instance_id_valid,
+	LightmapperRD,
 	Node,
 	Plane,
 	Quaternion,
@@ -24,7 +27,7 @@ import {
 	Vector3,
 	Vector4,
 } from 'godot';
-import { check, equal, NO_FORCED_COLLECTION, skip, throws } from './check.ts';
+import { check, equal, inExport, NO_FORCED_COLLECTION, skip, throws, withLoggedErrors } from './check.ts';
 import SeamShape from './seam/seam-shape.ts';
 
 // The seam's checks, written once for both engines (V8 natively, the browser's own on the web): handles and
@@ -72,6 +75,45 @@ function handleChecks(): void {
 	scripted?.free();
 	throws('the replaced wrapper of a freed object throws', () => plain.get_name(), /freed/);
 	parent.free();
+	// Godot builds LightmapperRD's module only into the editor, so no export template has the class.
+	if (inExport()) {
+		withLoggedErrors('constructing LightmapperRD, which an export template lacks', () => {
+			throws('a class this build of Godot lacks throws as it is constructed', () => new LightmapperRD(), /LightmapperRD could not be constructed/);
+		});
+	} else {
+		check('the editor binary constructs LightmapperRD', new LightmapperRD() instanceof LightmapperRD);
+	}
+}
+
+// Game code, so it reaches editor values only as a game's code can: a class through the classes record, a singleton
+// through the module's namespace by name. An export template lacks the editor classes, and the editor binary running a
+// game refuses to construct them, so every run here sees the same.
+function editorChecks(): void {
+	for (const name of ['EditorPlugin', 'EditorExportPlugin']) {
+		const editorClass = classes[name];
+		withLoggedErrors(`constructing ${name}, which only the editor constructs`, () => {
+			try {
+				if (typeof editorClass === 'function') Reflect.construct(editorClass, []);
+				check(`new ${name} throws in a game`, false, `classes.${name} is ${typeof editorClass}, and constructing it didn't throw`);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				check(`new ${name} throws a TypeError naming it in a game`, error instanceof TypeError && message === `${name} could not be constructed`, message);
+			}
+		});
+	}
+	const node = new Node();
+	const editorPlugin = classes['EditorPlugin'];
+	check('a node is no EditorPlugin in a game', typeof editorPlugin === 'function' && !(node instanceof editorPlugin));
+	node.free();
+	const editorInterface: unknown = Reflect.get(godot, 'EditorInterface');
+	throws('EditorInterface throws as it is used in a game', () => (editorInterface as { get_editor_scale(): number }).get_editor_scale(), /^EditorInterface exists only in the editor$/);
+	check('EditorInterface compares without throwing in a game', editorInterface === Reflect.get(godot, 'EditorInterface') && editorInterface !== null);
+	try {
+		console.log('EditorInterface in a game logs as', editorInterface);
+		check('EditorInterface logs without throwing in a game', true);
+	} catch (error) {
+		check('EditorInterface logs without throwing in a game', false, String(error));
+	}
 }
 
 function valueChecks(): void {
@@ -203,6 +245,7 @@ function statisticsChecks(): void {
 
 export async function seamTests(tree: SceneTree): Promise<void> {
 	handleChecks();
+	editorChecks();
 	valueChecks();
 	scriptChecks(tree);
 	statisticsChecks();

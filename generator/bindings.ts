@@ -1,7 +1,7 @@
 import { type ExtensionApi, indexFromApi } from './api.ts'
 import { bindingPlanFromApi } from './binding-plan.ts'
 import { classesSource, marshallersSource } from './emit-cpp.ts'
-import { declarationsSource } from './emit-declarations.ts'
+import { declarationsSource, editorDeclarationsSource } from './emit-declarations.ts'
 import { createHash } from 'node:crypto'
 import { godotModuleSource } from './emit-godot-module.ts'
 import { type LayerScripts, layerHash, layerScript, layerSource } from './emit-layer.ts'
@@ -19,6 +19,7 @@ export type GeneratedPath =
   | 'page/godot.gen.js'
   | 'page/exports.gen.cpp'
   | 'godot.d.ts'
+  | 'godot-editor.d.ts'
 
 export interface Bindings {
   readonly files: ReadonlyMap<GeneratedPath, string>
@@ -50,6 +51,7 @@ export function bindingsFromApi(api: ExtensionApi, scripts: LayerScripts, walked
     ['page/godot.gen.js', godotModuleSource(plan, signatures, layer, layerHash(layer), generatorHash)],
     ['page/exports.gen.cpp', pageExportsSource(signatures)],
     ['godot.d.ts', declarationsSource(plan, valueTypes.declarations, scripts.scriptDeclarations)],
+    ['godot-editor.d.ts', editorDeclarationsSource(plan)],
   ])
   return { files, exceptions: exceptionsSource(plan, valueTypes), summary: bindingSummary(plan) }
 }

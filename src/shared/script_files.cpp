@@ -1,39 +1,129 @@
 #include "script_files.h"
 
-#include <godot_cpp/variant/variant.hpp>
+#include <algorithm>
 
-using godot::Dictionary;
+#include <godot_cpp/variant/char_string.hpp>
+
+#include "import_scanner.h"
+
 using godot::String;
 
 namespace jsb {
 
-ScriptFileKind script_file_kind(const String& path) {
-	String lower = path.to_lower();
-	if (lower.ends_with(".d.ts")) return ScriptFileKind::TypeDeclaration;
-	if (lower.ends_with(".ts")) return ScriptFileKind::TypeScript;
-	return ScriptFileKind::Other;
+namespace {
+
+String excluded_text(const String& path, const ModuleExclusion& exclusion) {
+	if (exclusion.setting == ModuleSetting::Include) return path + String(" is not a script: typescript/modules/include leaves it out");
+	return path + String(" is not a script: typescript/modules/exclude leaves it out (\"") + string_from_utf8(exclusion.pattern) + "\")";
+}
+
+}
+
+ScriptFileKind script_file_kind(const String& path, const ModuleSettings& settings) {
+	return script_file_kind(utf8_std_string(path), settings);
+}
+
+bool is_script_path(const String& path, const ModuleSettings& settings) {
+	return script_file_kind(path, settings) == ScriptFileKind::TypeScript;
+}
+
+String why_not_a_script(const String& path, const ModuleSettings& settings) {
+	switch (script_file_kind(path, settings)) {
+		case ScriptFileKind::TypeDeclaration: return "A .d.ts file declares types; a script needs another name.";
+		case ScriptFileKind::ExcludedTypeScript: return excluded_text(path, *module_exclusion(utf8_std_string(path), settings));
+		case ScriptFileKind::TypeScript:
+		case ScriptFileKind::Other: return String();
+	}
+	return String();
+}
+
+bool folders_and_files_name(const std::vector<std::string>& entries, const std::string& path) {
+	for (const std::string& entry : entries) {
+		bool is_folder = !entry.empty() && entry.back() == '/';
+		if (is_folder ? path.starts_with(entry) : path == entry) return true;
+	}
+	return false;
 }
 
 String compile_error_text(const String& path, int64_t line, int64_t column, const String& message) {
 	return path + String(":") + String::num_int64(line) + ":" + String::num_int64(column) + ": " + message;
 }
 
-ImportResolution resolve_import(const String& specifier, const String& referrer, const Dictionary& imports) {
+ImportResolution resolve_import(const String& specifier, const String& referrer, const ModuleSettings& settings) {
 	ImportResolution resolution;
-	String path;
+	String path = specifier;
 	String base = referrer;
-	if (imports.has(specifier)) {
-		path = imports[specifier];
+	auto mapped = settings.imports.find(utf8_std_string(specifier));
+	if (mapped != settings.imports.end()) {
+		path = string_from_utf8(mapped->second);
 		base = "res://";
-	} else {
-		path = specifier;
 	}
 	if (path.begins_with("./") || path.begins_with("../")) path = base.get_base_dir().path_join(path).simplify_path();
 	else if (!path.begins_with("res://")) return resolution;
 	// Nothing guesses an extension, as neither Node nor a browser would.
-	if (script_file_kind(path) == ScriptFileKind::TypeScript) resolution.path = path;
-	else resolution.error = "an import names its .ts file";
+	switch (script_file_kind(path, settings)) {
+		case ScriptFileKind::TypeScript:
+			resolution.outcome = ImportOutcome::Script;
+			resolution.path = path;
+			break;
+		case ScriptFileKind::ExcludedTypeScript:
+			resolution.outcome = ImportOutcome::ExcludedTypeScript;
+			resolution.path = path;
+			resolution.exclusion = *module_exclusion(utf8_std_string(path), settings);
+			break;
+		case ScriptFileKind::TypeDeclaration:
+		case ScriptFileKind::Other: resolution.outcome = ImportOutcome::NamedOtherThanByTs; break;
+	}
 	return resolution;
+}
+
+String import_error_text(const ImportResolution& resolution) {
+	switch (resolution.outcome) {
+		case ImportOutcome::Script: return String();
+		case ImportOutcome::ExcludedTypeScript: return excluded_text(resolution.path, resolution.exclusion);
+		case ImportOutcome::NamedOtherThanByTs: return "an import names its .ts file";
+		case ImportOutcome::Unmapped: return "only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script";
+	}
+	return String();
+}
+
+std::vector<ResolvedImport> resolved_imports(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<ResolvedImport> resolved;
+	for (const ScannedImport& scanned : scan_static_imports(text)) {
+		String specifier = string_from_utf8(scanned.specifier);
+		resolved.push_back(ResolvedImport{scanned.literal_begin, scanned.literal_end, specifier, resolve_import(specifier, path, settings), scanned.type_only});
+	}
+	return resolved;
+}
+
+std::vector<String> imported_scripts(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<String> scripts;
+	for (const ResolvedImport& imported : resolved_imports(text, path, settings)) {
+		const ImportResolution& resolution = imported.resolution;
+		if (imported.type_only || resolution.outcome != ImportOutcome::Script || resolution.path == path) continue;
+		if (std::find(scripts.begin(), scripts.end(), resolution.path) == scripts.end()) scripts.push_back(resolution.path);
+	}
+	return scripts;
+}
+
+ModuleBeforeMove module_before_move(const String& path, const String& old_path, std::string text, const ModuleSettings& settings) {
+	ModuleBeforeMove module{utf8_std_string(path), utf8_std_string(old_path), std::move(text), {}};
+	for (const ResolvedImport& imported : resolved_imports(module.text, old_path, settings)) {
+		ImportOutcome outcome = imported.resolution.outcome;
+		bool names_a_ts = outcome == ImportOutcome::Script || outcome == ImportOutcome::ExcludedTypeScript;
+		module.imports.push_back(ImportBeforeMove{imported.literal_begin, imported.literal_end, utf8_std_string(imported.specifier),
+				names_a_ts ? utf8_std_string(imported.resolution.path) : std::string()});
+	}
+	return module;
+}
+
+std::string utf8_std_string(const String& text) {
+	godot::CharString utf8 = text.utf8();
+	return std::string(utf8.get_data(), static_cast<size_t>(utf8.length()));
+}
+
+String string_from_utf8(const std::string& text) {
+	return String::utf8(text.c_str(), static_cast<int64_t>(text.size()));
 }
 
 }

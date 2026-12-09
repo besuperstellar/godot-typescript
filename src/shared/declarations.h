@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -98,14 +99,24 @@ void put_failed_declarations(const String& path, const String& failure);
 void put_evaluated_module(const String& path);
 // complete_declarations' list of every project module.
 void set_project_modules(const PackedStringArray& modules);
-// The file's `modules`, sorted, also from a file whose entries are stale; empty, with `problem` saying why, when
-// there is no file or it can't be read.
+// The file's `modules` and the mounted packs' merged ones, sorted, also from a file whose entries are stale; with
+// `problem` saying why the file's are missing when there is no file or it can't be read.
 PackedStringArray module_manifest(String& problem);
-// typescript/modules/expected_to_fail, read once: modules that fail on purpose.
+// Main thread: a mounted pack's entries (under res://.godot/typescript/packs/<pack>/) join the table, and its modules
+// the module list, all at once under the table's lock, when the pack fits the running build (jsb::plan_pack_merge).
+// Returns the pack's modules, sorted; empty, with `error` naming each module at fault and the fix, when no pack of that
+// name is mounted or it doesn't fit, and then nothing of it is merged.
+PackedStringArray merge_pack_declarations(const String& pack, String& error);
+// Whether typescript/modules/expected_to_fail lists the module: it fails on purpose.
 bool is_expected_to_fail(const String& path);
 // The table as the file's text: compact JSON, object keys sorted, with this build's `layer` and `settings`, merged
-// over the file as it is on disk. An export's copy passes true, and is written before it strips any script.
-String declarations_file_text(bool stripped_at_export);
+// over the file as it is on disk. An export's copy passes true, and is written before it strips any script. With
+// admits_module, the lists hold only the modules it admits: a pack's header admits none.
+String declarations_file_text(bool stripped_at_export, const std::function<bool(const String&)>& admits_module = nullptr);
+// The `format`, `layer` and `settings` that mark a file of the extension's (src/shared/extension_files.h) as this
+// build's, and why a file holding `data` isn't ("was written by another build of the extension"; empty when it is).
+Dictionary this_build_file_stamp(const String& format);
+String file_staleness(const Dictionary& data, const String& expected_format);
 // <name>.<pid>.tmp, then a rename over the file.
 bool write_declarations_file(const String& text);
 // TypeScriptLanguage::_frame, in the editor: at most once a frame, when a compile changed the table.

@@ -95,7 +95,7 @@ export default class Player extends script(Node2D, {
 
 Everything Godot has comes from the `godot` module. That's every class, singleton, enum, constant and utility function, typed from Godot's API. `new Label()` creates an engine object. `new Player()` creates a `Node2D` with the script attached, as a scene does.
 
-Name your files in kebab-case, such as `player-ship.ts`, as Godot's attach-script dialog does. Godot writes a `.uid` file beside each `.ts`. Commit it.
+Name your files in kebab-case, such as `player-ship.ts`, as Godot's attach-script dialog does. Godot writes a `.uid` file beside each script. Commit it.
 
 ## Declare what the inspector shows
 
@@ -230,6 +230,35 @@ export default class Level extends script(
 
 `press` names a method written in the class body. Godot calls it by name, so an arrow-function field doesn't work.
 
+#### Reach the editor from a tool script
+
+A tool script runs in the editor and in the game, so it reaches the editor through `this.editor_interface`. That's the `EditorInterface` singleton in the editor, and `null` in a game, including one you run from the editor.
+
+```ts
+import { Node2D, script } from "godot";
+
+export default class SpawnPoint extends script(Node2D, {}, { tool: true }) {
+  override _ready(): void {
+    // in the editor, select this node; in a game, do nothing
+    this.editor_interface?.get_selection()?.add_node(this);
+    // error: Object is possibly 'null'
+    this.editor_interface.get_editor_scale();
+  }
+}
+```
+
+- **TypeScript checks the guard.** It types `editor_interface` as `EditorInterfaceClass | null`, so forgetting `?.` or a `null` check fails `tsc`.
+- **A game file can't import `EditorInterface` as a value.** `tsc` rejects it, and `this.editor_interface` is the safe way in.
+- **Write `tool: true` as a literal in `script()`'s flags.** That's how the types see it. A subclass of a tool script has `editor_interface` too, and a script without `tool: true` has none.
+
+Each kind of file sees the editor differently:
+
+| File | Runs in | What it sees of the editor |
+| --- | --- | --- |
+| an editor plugin, in `addons/<name>/` with its own `tsconfig.json` | the editor | every editor class and singleton, as values ([Write an editor plugin](#write-an-editor-plugin)) |
+| a tool script, `tool: true` | the editor and the game | `this.editor_interface`, which may be `null` |
+| any other script | the game | editor classes as types only, through `import type` |
+
 ### Remote calls
 
 ```ts
@@ -336,6 +365,7 @@ export function examples(node: Node2D): void {
 ```
 
 - **`edit()` reads the property once and writes it once,** however many fields the block changes. It writes nothing when no field changed, or when the block throws.
+- **`edit()` refuses a property it can't write back,** such as a getter with no setter, before the block runs. It throws a `TypeError` that names the class and the property, with the same text on every platform.
 - **`edit()` and `with()` take any field you can read,** such as a `Rect2`'s `end`, a `Color`'s `h` and `r8`, or a `Transform2D`'s `origin.x`. They set them in the order you write them, as GDScript's assignments would. An integer type truncates each number you assign, as GDScript does.
 - **Inside the block, the property still has its old value.** The block changes a copy, which `edit()` writes back when the block returns.
 - **Change the parameter's fields, don't destructure them.** `({ x }) => { x += 1; }` changes a local copy of the number, and nothing is written.
@@ -416,6 +446,59 @@ import settings from "#game/settings";
 - **`import()`** loads a module later, and that module may use top-level `await`.
 - **`import.meta.url`** is the script's `res://` path natively, and its page URL on the web.
 - **npm packages** are bundled into the script that uses them, since the extension has no `node_modules` resolution.
+- **Godot sees a script's static imports as its dependencies.** `ResourceLoader.get_dependencies` lists them, and so do the editor's dependency views, such as the warning when you delete a file another script imports.
+
+### Leave tests and configs out of Godot
+
+A package often keeps its tests, configs and Node-only code beside its source. Godot loads every `.ts` by default, and a web export fails on any of them that throws as it's evaluated. Leave them out with `typescript/modules/exclude`:
+
+```ini
+[typescript]
+
+; read like tsconfig.json's exclude
+modules/exclude=PackedStringArray("**/*.test.ts", "**/*.config.ts", "**/__fixtures__/", "**/node_modules/")
+```
+
+Godot loads a `.ts` when a pattern in `typescript/modules/include` names it and none in `typescript/modules/exclude` does. `include` is `res://` by default, which names every file.
+
+The patterns read as `tsconfig.json`'s `exclude` reads them, so you can copy the same lines into both ([game-setup.md](game-setup.md#type-check-the-games-scripts)):
+
+| Pattern | Names | Doesn't name |
+| --- | --- | --- |
+| `*.test.ts` | `res://cast.test.ts` | `res://lib/cast.test.ts` |
+| `**/*.test.ts` | `res://cast.test.ts`, `res://lib/deep/cast.test.ts` | `res://lib/cast.ts` |
+| `lib/*/src/*.ts` | `res://lib/pkg/src/cast.ts` | `res://lib/pkg/src/deep/cast.ts` |
+| `lib/c?st.ts` | `res://lib/cast.ts` | `res://lib/coast.ts` |
+| `**/__fixtures__/` | `res://lib/__fixtures__/nested/data.ts` | `res://lib/fixtures.ts` |
+| `res://lib/pkg/scripts` | `res://lib/pkg/scripts/tool.ts` | `res://lib/pkg/scripts.ts` |
+
+- `res://` at the start is optional, and `res://` alone names every file.
+- A pattern ending in `/` names only folders.
+- Case matters, as it does in an export's pack and on Linux and Android.
+
+Godot ignores a file the settings leave out. You can't attach it, import it or export it. Importing it fails, naming the setting and the pattern:
+
+```text
+import './math.test.ts': res://lib/math.test.ts is not a script: typescript/modules/exclude leaves it out ("**/*.test.ts")
+```
+
+- **On the web,** the page's import map has no entry for the file. So the import fails with the browser's own message, which names the file but not the setting.
+- **Godot's new-script dialog** refuses an excluded name, with the same reason.
+- **The editor follows a change at once,** with no restart. That holds for every `typescript/modules/` setting and for `typescript/imports`. A file you exclude loses its type, and one you include again gets it back. A module the editor already evaluated keeps its old imports until the editor restarts.
+- **A `.uid` written before you excluded its file** stays, and the editor warns about it ([game-setup.md](game-setup.md#leave-files-out-of-godot)).
+- **An editor plugin's folder must be in `include`.** Otherwise Godot can't load the `.ts` its `plugin.cfg` names, and the editor warns, naming the folder to add ([game-setup.md](game-setup.md#list-your-editor-plugins-folders)).
+
+### Move files in the editor
+
+When you move or rename a `.ts`, or a folder holding some, in Godot's FileSystem dock, the editor rewrites the imports that named it. So they keep working.
+
+- **Every `.ts` that imported a moved file is rewritten.** That includes excluded `.ts` files, `.d.ts` files, and the moved files' own relative imports.
+- **Each import keeps its form.** A `res://` path stays a `res://` path, a relative one stays relative, and its quotes stay. `import type` is rewritten too.
+- **A `typescript/imports` name stays as written.** Its value moves with the file instead, and the editor saves `project.godot`.
+- **Duplicating a folder** gives you copies that import each other, not the originals.
+- **An open script tab reloads** with the rewritten text. A tab with unsaved edits gets Godot's dialog asking whether to reload.
+- **`import()` isn't rewritten.** Fix a dynamic import of a moved file by hand.
+- **A move outside the editor,** such as `git mv`, rewrites nothing.
 
 ### Evaluate modules before the scenes need them
 
@@ -435,6 +518,36 @@ export default class Main extends script(Node, {}) {
 ```
 
 A native run evaluates a module on demand instead, and warns once.
+
+### Add a pack's modules
+
+A pack's scripts run once your game has added its modules ([game-setup.md](game-setup.md#export-a-pack) says how to export one). Mount the pack, then call `add_pack_modules` with the pack's name, the `.pck`'s name without its extension:
+
+```ts
+import { add_pack_modules, Node, ProjectSettings, script } from "godot";
+
+export default class LevelLoader extends script(Node, {}) {
+  async open_level_2(): Promise<void> {
+    // the game downloaded level-2.pck into user:// first
+    if (!ProjectSettings.load_resource_pack("user://level-2.pck"))
+      throw new Error("level-2.pck didn't mount");
+    const { failed } = await add_pack_modules("level-2", {
+      // where the pack's web export put level-2.scripts/, relative to the page; unused natively
+      scripts_url: "packs/level-2.scripts/",
+    });
+    for (const [path, message] of Object.entries(failed))
+      console.error(`${path}: ${message}`);
+    this.get_tree().change_scene_to_file("res://levels/level-2/level.tscn");
+  }
+}
+```
+
+`add_pack_modules` makes the pack's scripts loadable, then evaluates its modules as `evaluate_ahead` does, and resolves with the same `{ evaluated, failed }`. After it, the pack's scenes load, in the background too, and a later `evaluate_ahead` covers the pack's modules.
+
+- **A pack module that imports a game module gets the game's instance,** with its state.
+- **It rejects, adding nothing,** when the pack was exported against other game modules than the running game's, naming each one ([game-setup.md](game-setup.md#when-the-game-refuses-a-pack)). It also rejects when no pack of that name is mounted, naming the packs that are.
+- **On the web it needs `scripts_url`,** the URL of the `<pack>.scripts/` folder the pack's web export wrote. It may be absolute or relative to the page. Without it, the call rejects before it adds anything.
+- **On the web, `import()` of a pack module by a `res://` path fails,** since the main build's import map doesn't name it. A pack module's static imports, and its `import()` of a relative path, work on every platform.
 
 ### Keep the module list up to date
 
@@ -466,7 +579,7 @@ modules/evaluate_at_start=PackedStringArray("res://scripts/", "res://game/")
 
 `tsc` checks every script against `addons/typescript/types/godot.d.ts`, with the `tsconfig.json` in [game-setup.md](game-setup.md#type-check-the-games-scripts).
 
-Only `.ts` files are scripts. Godot ignores a `.js` file, such as one under `node_modules/` or a tool's.
+Godot loads only `.ts` files, and only those the module settings keep ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)). It ignores a `.js` file, such as one under `node_modules/` or a tool's.
 
 The extension runs each `.ts` as written. As it loads a script, it replaces each type with spaces and runs the rest, so lines and columns stay the same. This works only for erasable TypeScript, the syntax that stays valid once the types are removed. With `erasableSyntaxOnly` on, `tsc` refuses the rest:
 
@@ -491,6 +604,114 @@ class Walker {
 - **With `noImplicitOverride`,** every engine callback needs `override`, and `override _proces()` is an error.
 - **Godot refuses what `tsc` would have.** It prints `TypeScript: res://enemies/walker.ts:2:1: TypeScript enum is not supported in strip-only mode`, and the script doesn't load.
 - **An export holds no TypeScript.** Each `.ts` ships under its own path, already stripped. So a script's `res://` path, its imports and its stack traces are the same in the editor and in every export.
+
+## Write an editor plugin
+
+An editor plugin can be TypeScript. Here's one that adds an item to Godot's Project > Tools menu. `plugin.cfg` names its script:
+
+```ini
+; addons/my_plugin/plugin.cfg
+[plugin]
+
+name="My plugin"
+description="Prints the open scene's path."
+author="me"
+version="1.0"
+script="plugin.ts"
+```
+
+```ts
+// addons/my_plugin/plugin.ts
+import { EditorInterface, EditorPlugin, script } from "godot";
+
+const ITEM = "Print the open scene's path";
+
+export default class MyPlugin extends script(EditorPlugin, {}, { tool: true }) {
+  override _enter_tree(): void {
+    this.add_tool_menu_item(ITEM, () => {
+      console.log(EditorInterface.get_edited_scene_root()?.get_scene_file_path() ?? "no scene is open");
+    });
+  }
+
+  override _exit_tree(): void {
+    this.remove_tool_menu_item(ITEM);
+  }
+}
+```
+
+- **Every plugin and export plugin file says `tool: true`.** Godot runs only tool scripts in the editor.
+- **The plugin's folder has its own `tsconfig.json`,** which adds the editor's classes ([game-setup.md](game-setup.md#type-check-an-editor-plugin)).
+- **A project that narrows `typescript/modules/include` lists the plugin's folder** ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)).
+
+### Add an Android library to the APK
+
+An export plugin changes what an export holds. Here's one that adds an Android library to the APK, with the plugin script that adds it:
+
+```ts
+// addons/my_plugin/plugin.ts
+import { EditorPlugin, script } from "godot";
+import MyExport from "./my-export.ts";
+
+export default class MyPlugin extends script(EditorPlugin, {}, { tool: true }) {
+  exporter: MyExport | null = null;
+
+  override _enter_tree(): void {
+    this.exporter = new MyExport();
+    this.add_export_plugin(this.exporter);
+  }
+
+  override _exit_tree(): void {
+    if (this.exporter !== null) this.remove_export_plugin(this.exporter);
+    this.exporter = null;
+  }
+}
+```
+
+```ts
+// addons/my_plugin/my-export.ts
+import {
+  type EditorExportPlatform,
+  EditorExportPlatformAndroid,
+  EditorExportPlugin,
+  script,
+} from "godot";
+
+export default class MyExport extends script(EditorExportPlugin, {}, { tool: true }) {
+  override _get_name(): string {
+    return "MyExport";
+  }
+
+  override _supports_platform(platform: EditorExportPlatform | null): boolean {
+    return platform instanceof EditorExportPlatformAndroid;
+  }
+
+  // only a Gradle build calls these two
+  override _get_android_libraries(_platform: EditorExportPlatform | null, _debug: boolean): string[] {
+    return this.wanted() ? ["my_plugin/bin/my-plugin-release.aar"] : [];
+  }
+
+  override _get_android_dependencies(_platform: EditorExportPlatform | null, _debug: boolean): string[] {
+    return this.wanted() ? ["org.example:my-library:1.0.0"] : [];
+  }
+
+  // a preset asks for the library with a custom feature
+  wanted(): boolean {
+    const features = this.get_export_preset()?.get_custom_features() ?? "";
+    return features.split(",").some((feature) => feature.trim() === "my_library");
+  }
+}
+```
+
+- **Each export plugin is its own file.** A class that extends a Godot class must load as a script resource, and only a file's default export does.
+- **`_get_android_libraries` and `_get_android_dependencies` run only in a Gradle build** (`gradle_build/use_gradle_build`).
+
+### Editor values in a game
+
+A game has no editor classes, so game code that reaches one anyway gets something that fails with a clear message:
+
+- **`new` of an editor class** throws `TypeError: EditorPlugin could not be constructed`, after Godot's own error.
+- **`instanceof` an editor class** is `false`.
+- **`EditorInterface` and `GDScriptLanguageProtocol` are stand-ins.** Reading or setting any property throws `TypeError: EditorInterface exists only in the editor`. Comparing one with `===` and logging it don't throw. A stand-in isn't `null`, since `null` would give only "Cannot read properties of null", which doesn't say why.
 
 ## Debug a script
 
@@ -566,10 +787,14 @@ You debug scripts in VS Code or Zed as you would a Node program. You get breakpo
 
 Every setting goes under `[typescript]` in `project.godot`.
 
+Godot's Project Settings dialog lists a `typescript/` setting only once `project.godot` has it. So add one by its full name, such as `typescript/modules/exclude`, with Advanced Settings on, or write it in the file.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `prelude` | none | a script that runs before any other |
 | `imports` | none | maps bare module names to scripts, as a web import map does |
+| `modules/include` | `res://` | patterns naming the `.ts` files Godot loads ([Leave tests and configs out of Godot](#leave-tests-and-configs-out-of-godot)) |
+| `modules/exclude` | none | patterns naming the `.ts` files Godot doesn't load, though `include` names them |
 | `modules/evaluate_at_start` | none | folders (ending in `/`) or files whose modules are evaluated when JavaScript starts |
 | `modules/expected_to_fail` | none | modules whose evaluation fails on purpose, which never fail an export |
 | `release_budget_ms` | `2` | how long each frame may spend freeing objects after a garbage collection |

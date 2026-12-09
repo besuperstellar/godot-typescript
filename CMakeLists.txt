@@ -91,16 +91,19 @@ file(GLOB TYPESCRIPT_GENERATOR CONFIGURE_DEPENDS generator/*.ts)
 set(TYPESCRIPT_GENERATED
   "${TYPESCRIPT_GENERATED_DIR}/marshallers.gen.cpp"
   "${TYPESCRIPT_GENERATED_DIR}/classes.gen.cpp"
-  "${TYPESCRIPT_GENERATED_DIR}/layer.gen.cpp")
+  "${TYPESCRIPT_GENERATED_DIR}/layer.gen.cpp"
+  "${TYPESCRIPT_GENERATED_DIR}/dependency_sources.gen.cpp")
 set(TYPESCRIPT_GENERATED_PAGE
   "${TYPESCRIPT_GENERATED_DIR}/page/classes.gen.cpp"
   "${TYPESCRIPT_GENERATED_DIR}/page/exports.gen.cpp"
   "${TYPESCRIPT_GENERATED_DIR}/page/godot.gen.js")
-# One run writes every generated file; each engine compiles its own.
+# One run writes every generated file; each engine compiles its own. generator/emit-dependency-sources.ts hashes the
+# last three sources.
 add_custom_command(
-  OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts"
+  OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts"
   COMMAND "${NODE_EXECUTABLE}" generator/generate.ts "${TYPESCRIPT_GENERATED_DIR}"
   DEPENDS ${TYPESCRIPT_GENERATOR} generator/extension_api.json src/js/values.js src/js/values.d.ts src/js/edit.js src/js/console.js src/js/signals.js src/js/runtime.js src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
+    src/shared/import_scanner.cpp src/shared/script_files.cpp src/shared/module_patterns.cpp
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   COMMENT "Generating the bindings from extension_api.json")
 
@@ -112,6 +115,15 @@ set_target_properties(typescript PROPERTIES
   OUTPUT_NAME "typescript.${TARGET_PLATFORM}.${TARGET_ARCH}"
   PREFIX "lib")
 
+# The host tests (test/native/): the std-only decisions, built without Godot or V8, so only where they can run.
+# `make test` runs them, and compares the matcher with TypeScript and the import scanner with V8.
+if(NOT CMAKE_CROSSCOMPILING)
+  add_executable(typescript-native-tests test/native/native_tests.cpp src/shared/module_patterns.cpp src/shared/import_scanner.cpp
+    src/shared/import_rewrites.cpp src/shared/extension_files.cpp src/v8/file_system_pass.cpp src/v8/import_closure.cpp
+    src/v8/pack_export.cpp src/v8/web_modules.cpp)
+  target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
+endif()
+
 # The addon, declared one file at a time so nothing else left in these folders is installed. Each rule's component
 # says whose file it is: the platform's (TARGET_PLATFORM), or common, every platform's, from a native build. The
 # Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
@@ -122,7 +134,7 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neith
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
   install(FILES addon/checks/godot_export.py addon/checks/apk_typescript.py DESTINATION checks COMPONENT common)
-  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" DESTINATION types COMPONENT common)
+  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
   foreach(folder amaro checks types licenses)

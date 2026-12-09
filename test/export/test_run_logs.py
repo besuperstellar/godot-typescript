@@ -1,4 +1,5 @@
-"""run_logs.py: a run's result, and the hello game's events and screenshots, read from its lines.
+"""run_logs.py: a run's result, the hello game's events and screenshots, and an editor process's exit, read from its
+lines.
 Run: python3 -m unittest discover -s test/export (part of make test)."""
 import base64
 import sys
@@ -132,6 +133,40 @@ class ShotProblemsTest(unittest.TestCase):
     def test_an_unreadable_shot_fails(self):
         problems = run_logs.shot_problems({"start": b"not a png", "won": hello_screen((4, 6), run_logs.GOAL_REACHED)})
         self.assertEqual(problems, ["the start screenshot can't be read: not a PNG"])
+
+class EditorExitProblemsTest(unittest.TestCase):
+    def test_a_clean_exit_passes(self):
+        self.assertEqual(run_logs.editor_exit_problems(["Godot Engine v4.7.2", "[ts-plugin] late construct ok"]), [])
+
+    def test_the_editor_settings_error_fails_quoting_it(self):
+        error = 'ERROR: EditorSettings not instantiated yet when getting setting "export/android/shutdown_adb_on_exit".'
+        problems = run_logs.editor_exit_problems(["Godot Engine v4.7.2", error, "   at: _EDITOR_GET"])
+        self.assertEqual(len(problems), 1)
+        self.assertIn(error, problems[0])
+
+
+class TsPluginProblemsTest(unittest.TestCase):
+    def lines(self) -> list[str]:
+        return [f"{start} and more\r" for start in run_logs.TS_PLUGIN_LINES.values()]
+
+    def test_every_line_once_passes(self):
+        self.assertEqual(run_logs.ts_plugin_problems(self.lines()), [])
+
+    def test_a_line_more_than_once_passes(self):
+        self.assertEqual(run_logs.ts_plugin_problems(self.lines() + self.lines()[1:2] * 3), [])
+
+    def test_a_missing_line_fails_naming_what_it_shows(self):
+        lines = [line for line in self.lines() if "late construct" not in line]
+        self.assertEqual(run_logs.ts_plugin_problems(lines),
+                         ["the TypeScript plugin's log lacks the tool script's late construction: no line starting "
+                          "'[ts-plugin] late construct ok'"])
+
+    def test_a_failed_late_use_fails(self):
+        lines = [line.replace("late use ok in _exit_tree", "late use failed in _exit_tree") for line in self.lines()]
+        problems = run_logs.ts_plugin_problems(lines)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("late use in _exit_tree", problems[0])
+
 
 if __name__ == "__main__":
     unittest.main()

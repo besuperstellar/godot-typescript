@@ -90,7 +90,7 @@ function typedFactory(position: number, row: PageSignature): string {
 export function godotModuleSource(plan: BindingPlan, signatures: PageSignatures, layer: string, layerHash: string, generatorHash: string): string {
   const classRows = plan.classes.map(
     (binding, index) =>
-      `[${JSON.stringify(binding.apiClass.name)},${binding.parentIndex},${binding.isRefCounted ? 1 : 0},${binding.apiClass.is_instantiable ? 1 : 0},[${signatures.classMethods[index]!.join(',')}]]`,
+      `[${JSON.stringify(binding.apiClass.name)},${binding.parentIndex},${binding.isRefCounted ? 1 : 0},${binding.apiClass.is_instantiable ? 1 : 0},[${signatures.classMethods[index]!.join(',')}],${binding.isEditorOnly ? 1 : 0}]`,
   )
   const signatureRows = signatures.rows.map(row => JSON.stringify([row.returned, row.codes, row.typed ? 1 : 0]))
   const singletonRows = plan.singletons.map(([name, className]) => `[${JSON.stringify(name)},${plan.classPositions.get(className) ?? -1}]`)

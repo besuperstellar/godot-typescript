@@ -19,7 +19,7 @@ The first section follows a script through those steps, naming the extension's s
 
 Follow `res://game/player.ts`, attached to a node in a scene:
 
-1. **Godot loads the file.** The language's resource loader (`src/shared/language.cpp`) reads the `.ts` as text. `script_file_kind` (`src/shared/script_files.h`) decides whether a path is TypeScript, JavaScript, a `.d.ts` or none of them.
+1. **Godot loads the file.** The language's resource loader (`src/shared/language.cpp`) reads the `.ts` as text. `script_file_kind` (`src/shared/module_patterns.h`) decides whether a path is a script, a `.d.ts`, a `.ts` the module settings leave out, or none of them.
 2. **The runtime strips and compiles it.** `Runtime::compiled_module` (`src/v8/runtime.cpp`) hands the text to amaro (`src/v8/type_stripper.cpp`), which replaces each type with spaces. Then it compiles the result as an ES module under the `.ts`'s own path. Imports resolve `godot` first, then the project's import map, then relative and `res://` paths.
 3. **Its class becomes a script.** The module's default export must extend a Godot class. `$declaration_entry` (`src/js/declarations.js`) turns the class's `script()` declarations into a JSON entry. `declarations_from_entry` (`src/shared/declarations.cpp`) builds the script's immutable tables from it: properties, signals, onready names, rpc config and methods.
 4. **Godot makes an instance.** `_instance_create` constructs the JavaScript class around the existing engine object. The innermost `script()` of the class chain (`src/js/script.js`) installs the declared defaults and signals in its constructor, before the class's own field initialisers run. The scene's saved values arrive next, through the instance's `set`.
@@ -33,8 +33,8 @@ On the web, steps 2 to 6 run on the browser's JavaScript engine instead of V8, b
 
 | Folder | What it holds |
 | --- | --- |
-| `src/shared/` | the part both builds compile: the script language (`language.cpp`), declarations (`declarations.cpp`), placeholders and the main-thread rule (`placeholders.cpp`, `threads.cpp`), the bindings' policy (`bindings.cpp`), and the engine seam (`script_engine.h`). It includes no V8 header. |
-| `src/v8/` | the native engine: the runtime (`runtime.cpp`, `script_engine_v8.cpp`), conversions (`conversions.cpp`), the type stripper, the export plugin (`export_plugin.cpp`, `web_export.cpp`), the declarations writer and the debugger (`inspector.cpp`) |
+| `src/shared/` | the part both builds compile: the script language (`language.cpp`), declarations (`declarations.cpp`), placeholders and the main-thread rule (`placeholders.cpp`, `threads.cpp`), the bindings' policy (`bindings.cpp`), and the engine seam (`script_engine.h`). The module rules are here too: the settings (`module_settings.cpp`), the patterns (`module_patterns.cpp`), imports (`script_files.cpp`, `import_scanner.cpp`) and moves (`import_rewrites.cpp`), and the extension's files and whether a pack fits (`extension_files.cpp`). It includes no V8 header. |
+| `src/v8/` | the native engine: the runtime (`runtime.cpp`, `script_engine_v8.cpp`), conversions (`conversions.cpp`), the type stripper, the export plugin and the editor plugin (`export_plugin.cpp`, `pack_export.cpp`, `web_export.cpp`, `web_modules.cpp`, `import_closure.cpp`, `file_system_pass.cpp`), the declarations writer and the debugger (`inspector.cpp`) |
 | `src/page/` | the web engine: the handle table, the values areas, the typed exports, and its JavaScript half, `js/page.js` |
 | `src/js/` | the layer's hand-written JavaScript, the same text on both engines: value types (`values.js`), `edit()` (`edit.js`), `script()` and its builders (`script.js`), signals, modules, the console |
 | `generator/` | the generator: the binding plan (`binding-plan.ts`), and one emitter per output (`emit-cpp.ts`, `emit-layer.ts`, `emit-declarations.ts`, `emit-page.ts`, `emit-godot-module.ts`) |
@@ -65,10 +65,10 @@ V8 is linked with ICU (International Components for Unicode) and its English dat
 
 ## Calls
 
-Each engine method is called through a C++ function generated for its signature. It converts the arguments by their declared types, and calls the engine with no `Variant` and no lookup by name. A method that can't be called this way isn't bound at all. That's 4 of 14,863.
+Each engine method is called through a C++ function generated for its signature. It converts the arguments by their declared types, and calls the engine with no `Variant` and no lookup by name. A method that can't be called this way isn't bound at all. That's a handful, listed in `generator/extension_api.exceptions.txt`, whose first line counts what's bound.
 
 1. **Resolved once.** Each method's `MethodBind` comes from `classdb_get_method_bind` at load. V8 hands it to the method's callback on every call.
-2. **One marshaller per signature.** 14,863 methods share 1,391 marshallers. Each makes a `ptrcall` with typed native arguments.
+2. **One marshaller per signature.** Methods with the same signature share one marshaller, about ten methods each. Each makes a `ptrcall` with typed native arguments.
 3. **Value types cross as numbers.** The layer's shim flattens `set_position(v)` into `$set_position(v.x, v.y)`. A returned struct is written into a shared `Float64Array` and rebuilt in JavaScript.
 4. **Ordinary V8 callbacks.** V8's Fast API calls forbid re-entering JavaScript, which a Godot method may do (signals, notifications). They also measured almost no gain.
 5. **No slow path.** A method the generator can't bind is skipped and listed in `generator/extension_api.exceptions.txt`. Three take raw pointers, and one a `Signal`. Virtual methods aren't bound, since the engine calls a script's override by name.
@@ -142,6 +142,31 @@ Every engine signal is a typed property. So `button.pressed.connect(handler)` re
 - **`to_signal`** resolves with the arguments typed. A `Signal` isn't a thenable. A Promise unwraps any object with `then`, so returning one from an `async` function would wait for it.
 - **A connected function can keep its emitter alive.** The engine keeps the Callable in the emitter's connection list, where V8 can't see it. A function that reaches a `RefCounted` emitter keeps it alive while connected. It can reach it through `this`, or any variable its closure shares. `to_signal` connects with `CONNECT_ONE_SHOT`, with a function made outside its own scope, so the closure holds only the Promise's `resolve`. `TypeScript.runtime_statistics().function_callables` counts the functions the engine holds.
 
+## Editor classes
+
+The `godot` module binds Godot's editor classes, such as `EditorPlugin` and `EditorExportPlugin`, so a game's editor plugins can be TypeScript. An exported game has none of them, since Godot's export templates don't register editor classes. The editor binary registers them in every run, a game run included, so a check of what a game sees must run an export.
+
+- **One bit says a class is editor-only.** The generator keeps classes whose `api_type` is `core` or `editor`, and marks the second kind (`ClassBinding.isEditorOnly`, from `isEditorOnly` in `generator/api.ts`). It writes the bit into the native class table (`ClassEntry::editor_only`), the page's (the sixth element of each `CLASSES` row in `godot.gen.js`), and the declarations' doc comments. Nothing asks `ClassDB` at run time.
+- **A class a game lacks binds nothing.** `Runtime::build_classes` asks for no method binds of a class whose tag is null. Godot would print `Parameter "mb" is null` for every method of every editor class. The class still exists in JavaScript, so a module that imports it links. `new` throws `TypeError: EditorPlugin could not be constructed`, and `instanceof` is false.
+- **A singleton a game lacks is a stand-in.** `G.$singleton_stand_in(name, editorOnly)` (`src/js/runtime.js`) returns a Proxy whose every string-keyed access throws `<name> exists only in the editor`, or `<name> isn't in this build of Godot`. A symbol key acts on an empty object, so `===` doesn't throw, and the layer's console prints the stand-in's message from `STAND_IN_MESSAGES`. Natively `lazy_singleton` returns one outside the editor for an editor singleton, and for any singleton Godot doesn't have. The page runs only exported games, so `page.js` makes a stand-in for each editor singleton. A `null` in its place would fail with "Cannot read properties of null", which doesn't say why.
+- **A tool script's `editor_interface`** is a getter that `script()` (`src/js/script.js`) puts on the class's prototype when its flags say `tool: true`. It asks `Engine.is_editor_hint()` before it reads `EditorInterface`, so a game never touches the stand-in through it.
+
+### Declarations by program
+
+TypeScript can't tell a plugin file, which runs only in the editor, from a game file. Both import the one `godot` module. What it can tell is which `tsconfig.json` a file belongs to, and the literal flags given to `script()`:
+
+| File | Runs in | What tells TypeScript | What it sees |
+| --- | --- | --- | --- |
+| a plugin, `addons/<name>/` | the editor | its folder's `tsconfig.json`, which includes `godot-editor.d.ts` | every editor class and singleton, as values |
+| a tool script, `tool: true` | both | the `tool: true` literal, through `script()`'s types (`ToolScriptMembers`) | `this.editor_interface: EditorInterfaceClass \| null` |
+| any other script | the game | the game's `tsconfig.json`, which includes `godot.d.ts` only | editor classes as types only |
+
+- **`godot.d.ts` holds the editor classes in `export namespace $editor`.** Each public name is a type alias, `export type EditorPlugin = $editor.EditorPlugin`, and a class with enums gets a namespace of aliases for them. So a game file can `import type` an editor class, and importing one as a value fails.
+- **`godot-editor.d.ts` adds the values,** a `const` for each editor class and singleton, in a second `declare module 'godot'`. An export and its type alias can't be split across two files, as TypeScript reports a duplicate identifier, so the classes themselves stay under `$editor`.
+- **Hovers show `$editor.EditorExportPreset`,** while errors name `EditorExportPreset`.
+- **`import { $editor } from "godot"` compiles in a game file,** and fails to link when it runs, since no `godot` module exports a `$` name.
+- **`test/types/`** checks each program with `tsc`. `check.mjs` expects the exact errors of a game program that imports plugin code, so a broken configuration can't pass for them.
+
 ## Scripts
 
 A script is an ES module whose default export is the script class. It declares its inspector properties, signals and onready nodes as data, in `script(Base, declarations, flags?)`. The engine reads and writes its fields as it does GDScript's.
@@ -155,8 +180,17 @@ A script is an ES module whose default export is the script class. It declares i
 
 - **Godot's dialog creates `.ts` files** (`_get_extension()`), in kebab-case, from typed templates that name the class for the file and import its base.
 - **Only `.ts` is a script.** The language claims the `ts` extension alone, so Godot's scan skips a `.js` file (a `node_modules/` package, a web export's own files). It gets no `.uid`, and no loader or export takes it.
-- **A `.d.ts` isn't a script.** The loader recognises it but gives it no type, so Godot neither lists, loads nor exports it.
-- **There's one import rule.** `resolve_import` (`src/shared/script_files.cpp`) resolves every import natively and the web export's import map, so the two can't disagree. A specifier names its `.ts` file. Nothing guesses an extension.
+- **One function says which `.ts` is a script.** `script_file_kind` (`src/shared/module_patterns.h`) returns `TypeScript` for a `.ts` that `typescript/modules/include` names and `exclude` doesn't. A `.d.ts` is `TypeDeclaration`, and a `.ts` the settings leave out is `ExcludedTypeScript`. The loader gives both no type, so Godot neither lists, loads nor exports them, and writes no `.uid`. The module list, the export, the strip check and `resolve_import` read the same function, so none of them can disagree.
+- **The patterns are tsconfig's.** `module_pattern_matches` reads them as `tsconfig.json`'s `exclude` does, so a package's own lines mean the same files in both. Godot's `String.match` doesn't: its `*` crosses `/`, and `res://**/*.test.ts` misses a file at the root. The host tests compare the matcher with TypeScript's own reading ([contributing.md](contributing.md#the-host-tests)). A call costs a few microseconds with patterns, and almost nothing without.
+- **The settings are one immutable snapshot.** `current_module_settings()` (`src/shared/module_settings.h`) reads `include`, `exclude`, `evaluate_at_start`, `expected_to_fail` and `imports` on first use, and returns a `shared_ptr<const ModuleSettings>`. Every reader takes them from there. The editor plugin calls `reload_module_settings()` on `ProjectSettings::settings_changed`, which swaps in a new snapshot. A loader thread holding the old one reads it unchanged, with no lock held while it reads. The snapshot holds only `std` values, since a Godot value at namespace scope is constructed as the library loads, before Godot has handed over its interface, and crashes the load.
+- **The editor fixes Godot's cached types.** Godot keeps a file's cached type, and its `.uid`, while the file's modification time is unchanged. So a `.ts` scanned before `exclude` named it stays a script. After the first scan, and after `include` or `exclude` changes, `plan_file_system_pass` (`src/v8/file_system_pass.h`) names each `.ts` whose cached type disagrees with `script_file_kind`, in either direction. The editor plugin calls `EditorFileSystem::update_file` on each, which asks the loader again. That takes under a millisecond a file.
+- **Leftover `.uid` files are reported, never deleted.** An excluded `.ts`'s old `.uid` keeps its uid registered. The editor warns once per start. Deleting them would delete files the user tracks, and one mistaken pattern such as `**` would delete every script's `.uid`.
+- **There's one import rule.** `resolve_import` (`src/shared/script_files.cpp`) resolves every import natively and the web export's import map, so the two can't disagree. A specifier names its `.ts` file. Nothing guesses an extension. An import of an excluded `.ts` fails with `why_not_a_script`'s reason, which the new-script dialog (`_validate_path`) gives too. The web's import map has no entry for such a file, so there the browser's own error stands.
+- **A script's imports are its dependencies.** `TypeScriptLoader::_get_dependencies` returns the scripts a module imports statically (`imported_scripts`), leaving out `godot`, unmapped bare names, `import type` and `import()`. An import of a missing file is listed, so the Dependency Editor shows it in red and can fix it. Godot asks on its scan thread, where V8 can't run. So `scan_static_imports` (`src/shared/import_scanner.h`) finds the imports in the text without parsing it, in a few microseconds a file. The host tests compare it with V8's module requests for every `.ts` in `test/`, `examples/` and `generator/`. Its header describes the one known gap, a division after an identifier named `of`, `yield` or `await`.
+- **An upgrade refreshes dependencies once.** Godot keeps a file's dependencies cached while its time is unchanged, so a release whose rules changed would otherwise go unseen. The build hashes the sources that decide dependencies (`import_scanner.cpp`, `script_files.cpp`, `module_patterns.cpp`) into `dependency_sources_hash`. The editor plugin keeps it in `res://.godot/typescript/dependency-scan.json`. When that file holds another hash, or none, the pass calls `update_file` on every `.ts`, under a millisecond a file, then writes the file. `update_file` lists the files in Godot's `filesystem_update4`, so Godot reads them again at the next start.
+- **A move is planned once.** The FileSystem dock emits `files_moved` for each moved file. Then it updates Godot's file system for the moved files, and calls `_rename_dependencies` on each file whose cached dependencies name one, with the `files_moved` pairs as the renames. The editor plugin gathers the pairs, and has `rewrite_imports_after_move` run deferred. It reads every `.ts` and plans the whole move with `plan_import_rewrites` (`src/shared/import_rewrites.h`). It finds the importers by reading the files, since Godot's cache misses files changed outside the editor, and the moved files' own relative imports need rewriting too. It writes each changed file, and sets and saves a `typescript/imports` value that named a moved file.
+- **In the editor window, the plan runs during the dock's move.** When the move includes a script, Godot's update of the file system shows a progress dialog, which runs the main loop and its deferred calls (`ProgressDialog::_update_ui`). So `rewrite_imports_after_move` runs before the dock's `_rename_dependencies` calls. The headless editor shows no dialog, and plans the move once the dock is done. Either way `_rename_dependencies` does nothing when its renames are the dock's latest move: read from a moved file's old folder, a relative import the plan already rewrote would name the wrong file. Outside a move, such as for a duplicated folder or a Dependency Editor fix, it rewrites only its own file and never changes `typescript/imports`. It always returns `OK`, since any other result has Godot report "Unable to update dependencies".
+- **A move rewrites only specifier literals.** `rewrite_import_specifiers` replaces each literal's bytes and keeps its quote. A `res://` specifier stays `res://`. A relative one that no longer names its file is written from the module's new folder. A `typescript/imports` name stays. The scanner marks `import type` and `export type … from` as type-only, so moves rewrite them while dependencies leave them out. It never reports `import()`, so a move doesn't rewrite one.
 - **A missing file** returns the open error instead of an empty source. So a scene naming it fails to load the script, as with a missing `.gd`.
 - **The script instance holds a reference to its script,** since Godot 4.7's `get_script()` goes through the instance.
 - **Constructing works from either side.** From the engine, the JavaScript class is constructed around the existing object. From `new Bunny()`, the engine object is created first, and the script is attached while the JavaScript constructor runs.
@@ -189,6 +223,8 @@ Godot's `set` and `get` ask the script instance first, so an AnimationPlayer tra
 - **A class imported before its script compiled.** The first `new` of such a class compiles the loaded script whose module exports it, then attaches it.
 - **The `godot` module** is a synthetic module whose evaluation creates every class, so an import binds once. Its 2,000 lazy properties are set on object templates. Adding them one by one would copy a growing descriptor array each time.
 - **Modules evaluated ahead.** The web can't evaluate a module at the moment Godot asks for a script, so every platform can evaluate a game's modules first. `evaluate_ahead` (`src/js/modules.js`) imports every module of the manifest under the given folders. A native run that compiles a script no one evaluated still evaluates it, and warns once. When `typescript/modules/evaluate_at_start` names the module but the declarations file's list lacks it, the warning says the list is out of date.
+- **One function evaluates modules.** `evaluate_ahead` chooses the paths, and `G.$evaluate_modules(paths, specifier_of)` imports them and collects `{ evaluated, failed }`. It's a `$` name, so scripts can't import it. The page wraps it once, to put each failure into its registry, so every caller's failures reach `load_class`.
+- **A pack extends the manifest.** `add_pack_modules(pack)` calls the native `$add_pack_modules`, which merges the mounted pack's declarations and adds its modules to the manifest that `evaluate_ahead` reads (`module_manifest`). Then it evaluates them through `$evaluate_modules`. It evaluates them on every platform, since the web must import a module to register it, and one timing everywhere keeps the platforms alike.
 
 ### The declarations file
 
@@ -196,9 +232,13 @@ No JavaScript runs off the main thread. So Godot's questions about a script ther
 
 - **One shape, two sources.** `declarations_from_entry` builds the tables whether the entry comes from the main thread's compile or the file, so they can't disagree.
 - **The file** is `{ format, layer, settings, modules, scripts, failed }`, with keys sorted, and with `stripped_at_export: true` in an export's copy. `layer` is the JavaScript layer's hash, and `settings` hashes the import map and the prelude. A reader whose `layer` or `settings` differs treats every entry as stale. Each entry hashes every file its module evaluated, so a changed import makes it stale.
+- **The module list holds only scripts.** `declarations_file_text` merges the file's old `modules` with this run's, so a module once listed would stay listed. It drops every path that isn't a script under the current module settings, from `modules`, `scripts` and `failed`.
 - **The writers are the extension's own engine.** The editor writes the file after its compiles, the export completes and ships it, and `--write-declarations` does the same headless. No Node step writes it, or every exporting machine would need a matching Node.
 - **A script with no usable entry is blind** off the main thread. Its objects keep every value Godot sets, with one warning, and the values are checked at set-up.
 - **`typescript/modules/expected_to_fail`** lists modules that throw on purpose. Any other module that throws fails the export.
+- **A pack never ships `declarations.json`.** Its copy would replace the main build's at the mount. A pack describes itself under `res://.godot/typescript/packs/` instead. Its header, `packs/<pack>.json`, is `declarations_file_text`'s output with no module, so it has the same format, hashes and stripped mark. Each module has its own entry file, `packs/<pack>/<path under res://>.json`, holding `relies_on` and its script's entry, or its failure.
+- **Why one file per module.** The export adds each entry in `_export_file`, as it adds the module, so the files under `packs/<pack>/` are exactly the pack's modules, which `DirAccess` lists after the mount. A single file listing the modules the main build lacks would also claim a module another pack mounted earlier, and on the web would import it from the wrong folder. An export plugin can add a file in `_export_file`, but not in `_export_end`.
+- **A pack's entries are kept apart.** `merge_pack_declarations` (`src/shared/declarations.cpp`) gathers the header and the entries, has the pure `plan_pack_merge` (`src/shared/extension_files.h`) check them, then merges the entries under the table's lock. A loader thread sees all of a pack or none of it. `look_up_declarations` answers from a pack's entries before the file, since the main build's file holds an entry for every project module, the pack's included, from the main build's checkout.
 
 ### Type stripping
 
@@ -213,9 +253,40 @@ No JavaScript runs off the main thread. So Godot's questions about a script ther
 
 `src/v8/export_plugin.cpp` is an `EditorExportPlugin`, so it exists in the editor only. Every export strips, so no export needs amaro.
 
-- **In place.** Each `.ts` is added under its own path, holding its stripped JavaScript. So `res://x.ts`, its imports and its stacks are the same as in the editor. On the web, the pack holds an empty file there, and the page runs the module from `scripts/`.
-- **One mark per pack.** The export writes the declarations file in `_export_begin`, before it strips any script, with `"stripped_at_export": true`. A runtime that reads the mark compiles each `res://` `.ts` as it is, though a type stripper is present. It skips the entries' source hashes, since an exported pack's files never change.
+- **The export adds imports itself.** For each script Godot hands over, `import_closure` (`src/v8/import_closure.h`) reads the files and returns every script it reaches through static imports. The export strips and adds each once. Godot's own walk reads the scan's cached dependencies and never asks the loader, and those are stale after an upgrade and for files changed outside the editor. A module the preset's `exclude_filter` names is left out, by Godot's own rule for its filters. A `.ts` that doesn't exist is skipped, since Godot would store it empty, and `_export_end` warns once per file, naming an importer.
+- **In place.** Each `.ts` is added under its own path, holding its stripped JavaScript. So `res://x.ts`, its imports and its stacks are the same as in the editor. On the web, the pck holds an empty file there, and the page runs the module from `scripts/`.
+- **One mark per export.** A main build's export writes the declarations file in `_export_begin`, before it strips any script, with `"stripped_at_export": true`. A runtime that reads the mark compiles each `res://` `.ts` as it is, though a type stripper is present. It skips the entries' source hashes, since an export's files never change. A pack writes its header there instead, and its modules compile as they are under its main build's mark.
 - **A failed strip fails the export.** Godot 4.7.2 gives a plugin no way to fail one. So the plugin reports the file and removes what the export wrote. A command-line export also sets a flag that `TypeScriptEditorPlugin::_exit_tree` reads, to call `SceneTree::quit(1)` after the editor's own `quit(0)`.
+
+### Packs
+
+A pack is an export of part of the project, made to be mounted into one main build. It must hold no module the main build has. On the web, a pack's copy of a main module would run as a second instance, with its own state and a second class, and natively it would replace the main build's file at the mount.
+
+- **One kind per export.** `_export_begin` decides the `ExportKind` (`src/v8/pack_export.h`) once, from the options `typescript/pack/main_preset` and `typescript/pack/main_fingerprints` and the export path. `_export_file`, `_export_end` and `web_export_applies` all switch on it, so no two steps can disagree about what the export is. A refused export has no kind, and adds nothing.
+- **The main build records its own modules.** Godot can't tell a pack export which modules the main build has. The editor hides mounted packs from an export plugin, and the main build's declarations file lists the whole project's modules. So a main build's export writes its fingerprints file at `_export_end`, once it knows what it shipped, closure included. That's too late to add a file to the pck, so it goes into the project (`res://.godot/typescript/main-builds/<preset>.json`) and beside the export, to keep with a release.
+- **One predicate decides what a pack needn't carry.** `import_closure`'s `provided_elsewhere(path)` is the preset's exclude filter in a main build, and the fingerprints file's list in a pack. A pack export fails on any other import it can't carry. Two predicates would let a module the pack's preset excludes and the main build lacks pass the export and fail at run time.
+- **Godot hands a pack its scripts' main modules** as dependencies (`TypeScriptLoader::_get_dependencies`), so the plugin skips a root that is a main module before the closure runs.
+- **What each pack module relies on.** `main_modules_relied_on` follows a pack module's imports into the main build, and checks each main module as it reaches it. Its fingerprint in the checkout must equal the main build's. Only a module that matches has its imports followed, since equal fingerprints mean equal imports, so the walk never follows an import the main build lacks. At the first module that differs, the export fails, naming it. The modules relied on, with their fingerprints, go into the module's entry ([The declarations file](#the-declarations-file)).
+- **The mount checks the pairing.** `plan_pack_merge` compares each fingerprint an entry relies on with the running build's file for that module, and checks the header with `declarations_staleness`. On any problem, `add_pack_modules` throws and merges nothing.
+- **Why not Godot's `--export-patch`.** It drops a main module only while its bytes are unchanged. On the web every `.ts` in the pck is empty, so it can't tell modules apart. A patch from a selective preset also deletes the main build's other files at the mount. Reading the main build's pck instead would need a reader for every pck format and container, and can't read an encrypted one.
+
+### Fingerprints
+
+A module's fingerprint is the SHA-256 of `fingerprint_text(amaro_version, output)` (`src/v8/pack_export.h`), where `output` is amaro's `transform` mode output. That mode regenerates the code with SWC's printer, so it drops comments, whitespace and types. amaro's version is part of the text, since another amaro may print the same code differently. Measured with amaro 1.1.9:
+
+| Two versions of a module | Same fingerprint? |
+| --- | --- |
+| with and without comments | yes |
+| different whitespace and line breaks | yes |
+| a type edit (`x: number` to `x: Speed`) | yes |
+| `"a"` and `'a'`; `1000` and `1_000` | no: SWC prints them as written, so a pack is exported again needlessly, never wrongly paired |
+| `return\n1` and `return 1`; `x * 2` and `x * 3` | no, correctly |
+
+- **Why amaro's `transform` mode.** The stripped text changes with every comment and type edit, since strip-only mode keeps each line and column. The import scanner's text without comments tells a regular expression from a division by a rule of thumb, and a slip would let two different modules match. A JavaScript parser such as acorn would be one more dependency in the editor. `transform` mode is SWC's own parser and printer, already in the editor.
+- **The runtime keeps strip-only mode,** which keeps every line and column for stacks and the debugger. `TypeStripper::strip` takes a `StripMode`, with one options object per mode, so both share its call and its errors. A module that strips but fails `transform` fails the export, since no pack could be checked against a build without its fingerprint.
+- **A file of its own.** Every export adds `res://.godot/typescript/fingerprints/<path under res://>` beside each module it ships, holding the 64 hex digits. A fingerprint in `declarations.json` could vouch for a module the build doesn't ship, since that file lists the whole project's modules. A fingerprint file exists exactly when its module shipped, and a pack, which holds no main module, never replaces one at the mount.
+- **Two hashes per module.** A declarations entry's `sources` hash a file's bytes, so a loader thread can tell whether a script's declarations are stale with no V8. A fingerprint needs amaro, so V8, so the main thread, and only an export computes one. Neither can do the other's job, so don't merge them.
+- **Checked against the pinned amaro.** `test/native/compare_fingerprints.mjs` compares each fingerprint an export writes with the pinned amaro package's `transform` mode output, run in Node and hashed the same way, and checks the table above ([contributing.md](contributing.md#the-host-tests)). Fingerprints cost an export about 0.2 ms a module ([performance.md](performance.md#fingerprints-at-export)).
 
 ## Memory
 
@@ -223,10 +294,29 @@ Each engine object has at most one JavaScript wrapper. A `RefCounted` object tha
 
 - **The wrapper is the instance binding,** Godot's slot on an object for an extension's data. So it's found in O(1), and told when the object is freed. Using a freed object's wrapper throws a `TypeError`.
 - **A `RefCounted` wrapper holds one reference.** It's weak while JavaScript holds the only reference, so the collector may free it. It's strong as soon as the engine holds another. Godot reports count changes through the binding's reference callback.
-- **Two callbacks free a wrapper.** `weak_first_pass` empties the handle during the collection. `weak_second_pass` queues the object's release after it. If JavaScript wraps the object again in between, the new wrapper takes its own reference.
+- **Two callbacks free a wrapper.** `weak_first_pass` empties the handle during the collection. `weak_second_pass` queues the object's release after it, when the wrapper holds a reference. If JavaScript wraps the object again in between, the new wrapper takes its own reference.
 - **The release queue** (`src/shared/bindings.cpp`) is drained by `TypeScriptLanguage::_frame` until the budget runs out. A time budget costs every device the same each frame, where a count would cost a slower device more. Nothing caps the queue.
-- **Bookkeeping is a few pointer writes.** Each binding sits in an intrusive list of live bindings, with a `holds_reference` flag. That's because a scavenge can collect tens of thousands of wrappers at once, and shut-down must find them all.
+- **Bookkeeping is a few pointer writes.** Each binding sits in an intrusive list of live bindings, with a `holds_reference` flag. That's because a scavenge can collect tens of thousands of wrappers at once, and a release at exit must find them all.
 - **Nodes.** Collecting a node's wrapper frees nothing in the engine. So it's weak unless the object has a script, which keeps its wrapper and so its state.
+
+### Releasing references at exit
+
+A reference a wrapper holds lasts until V8 collects the wrapper. No frame runs once the tree is freed, so nothing is collected after that, and every reference still held must be released by the bindings themselves.
+
+- **One value says where the bindings are** (`BindingsPhase`, `src/shared/bindings.cpp`): `Stopped` before `start_bindings` and from `free_bindings` on, `Running`, `Detached` and `ShuttingDown`. `adopt_wrapper`, `update_strength` and the weak callbacks ask it.
+- **One function releases every held reference.** `release_held_references` first drains the release queue, since collected wrappers' releases there wait for a frame that won't come. Then it clears each binding's `holds_reference` and releases the reference. `shut_down_bindings`, at the extension's SCENE level, calls it and also forgets each wrapper.
+- **The editor releases them earlier.** `TypeScriptEditorPlugin`'s `NOTIFICATION_PREDELETE` calls `detach_bindings()`, which sets `Detached` and releases the references while keeping the wrappers. Godot's shutdown order makes that the place (`Main::cleanup` in `main/main.cpp`, `SceneTree::finalize`):
+  1. Every node's `_exit_tree` runs.
+  2. EditorNode's children are deleted, this plugin before `EditorExport`, which holds the export platforms.
+  3. `~EditorNode` destroys EditorSettings.
+  4. The script languages finish, then the extension's SCENE level runs `shut_down_bindings`.
+
+  A reference released at step 4 destroys its object after EditorSettings is gone. Android's export platform reads an editor setting as it's destroyed, so a TypeScript export plugin, which holds the platform through its preset, would make every editor exit print `EditorSettings not instantiated` and leave adb running.
+- **Why not sooner.** At the plugin's `_exit_tree`, the open scene's tool scripts haven't run their own `_exit_tree` yet, and would find what they kept freed. A garbage collection before the teardown frees nothing, since each wrapper is strong while `EditorExport` holds its object.
+- **Only the instance in the tree detaches.** Godot also makes and deletes a `TypeScriptEditorPlugin` it never adds to the tree, so `_enter_tree` sets `entered_tree`.
+- **A detached wrapper owns nothing.** It stays a handle, as a node's wrapper is, and works while the engine holds its object. An object only JavaScript held is destroyed at the detach, and using its wrapper throws "freed". `update_strength` makes such a wrapper weak unless its object has a script.
+- **After the detach, a new wrapper takes no reference.** A reference taken then would last until `shut_down_bindings`, after the editor has gone. A wrapper keeps a reference only when it's the object's only one: an object JavaScript constructs, or a new one a method returns. Otherwise `new RefCounted()` in a late callback would be destroyed as it's made.
+- **A game's quit is unchanged.** A game has no editor plugin to hook, so its references are released at `shut_down_bindings`.
 
 ## Frames
 
@@ -234,7 +324,7 @@ JavaScript runs only on the main thread. Its event loop turns once per Godot fra
 
 - **Each frame,** `TypeScriptLanguage::_frame` destroys V8 handles other threads handed over, runs V8's platform tasks, runs the microtask checkpoint, and releases from the release queue. Godot calls it after drawing, near the end of `Main::iteration`.
 - **The microtask policy is explicit,** so V8 runs promise callbacks only at that checkpoint. A browser runs them when its stack is empty, and Godot's whole web frame is one `requestAnimationFrame` callback. So this is the one timing every platform shares.
-- **At quit,** one more checkpoint runs the callbacks queued while the tree was freed.
+- **At quit,** one more checkpoint runs the callbacks queued while the tree was freed. In the editor, they run after the detach ([Releasing references at exit](#releasing-references-at-exit)). So a callback can use an object the engine still holds, and construct new ones, while one whose object only JavaScript held throws "freed".
 - **Unhandled rejections** are reported after the checkpoint, unless a handler arrived in the meantime.
 
 ## Threads
@@ -270,11 +360,16 @@ The web build is the extension compiled to a wasm32 side module. Godot's stock `
   - a `modulepreload` link per start module
   - the loader, and a hook that makes Godot's engine wait for the loader.
 - **Calls cross as numbers.** Strings cross as UTF-32 in a byte area of wasm memory. `Variant`s cross as `[tag, payload…]` doubles in a values area (`src/page/areas.cpp`, `values.cpp`). Objects cross as handles. The generator writes one wasm export per call shape, and vararg methods go through `callBind`.
-- **Binds are looked up on first call** (`methodBind`), since all 14,863 at start would take 130–134 ms.
+- **Binds are looked up on first call** (`methodBind`), since looking up every bind at start would take about 130 ms.
 - **Checks come first.** An export checks every handle and throws through `typescriptPage.throwError` before any C++ object with a destructor exists. That's because a JavaScript exception unwinds wasm frames without running destructors.
 - **Memory.** A handle is a slot of the page's table (`src/page/handles.cpp`). `page.js` keeps each wrapper in a `WeakRef`, and registers it with a `FinalizationRegistry` whose callback only queues the handle. `_frame` takes the queue, so the engine never frees an object from a browser task. A freed object's slot stays reserved until every wrapper of it is collected.
 - **Startup and modules.** The page imports `page.js`, the `godot` module and the start modules before the engine starts, so a module's top level must not touch the engine. `load_class` reads only the page's registry of evaluated modules. Godot loads a script synchronously and the browser imports asynchronously. So a script no one evaluated fails to load, naming the fix.
+- **A module has evaluated once it has registered itself,** not when its import resolves (`importUntilEvaluated`, `page.js`). `evaluate_ahead` and `add_pack_modules` try a rejected import again on the next frames, since Chrome aborts fetches begun in the engine's first frames. Safari 26.5 resolves a second import of a module that threw as it evaluated, with an empty namespace. So an import that resolves without the module's registration fails. Its error is the last rejected attempt's, or, with none, one saying the module never registered.
 - **The `godot` module** (`generator/emit-godot-module.ts`) builds the namespace from `page.js`'s natives, and runs the same layer text as V8.
+- **A pack's modules are files beside its `.pck`.** A web pack export plans them in one pure function (`web_pack_plan`, `src/v8/web_modules.h`) and writes them into `<pack>.scripts/`, with a `.gdignore`. It leaves `index.html` alone, and needs no `typescript.gdextension`. Each module's registration line imports `./<file name>`, and the registry key stays its `res://` path, so `load_class` finds it.
+- **The import rule** (`plan_pack_import_edits`, `src/shared/import_rewrites.h`). An import of a module of the pack, by any specifier, becomes `relative_specifier(module, target)`. A relative or `res://` import of any other module becomes its `res://` path, which the main build's map names. `godot`, and a bare name of a main module, stay as written. `rewrite_import_specifiers` changes only the literals.
+- **The page imports a pack's modules from `scripts_url`.** The page's `add_pack_modules` (`afterLayer` in `page.js`) merges the pack through the side module's `addPackModules` export, resolves `scripts_url` against `document.baseURI`, and remembers each module's URL under it. The page's `$evaluate_modules` imports a pack module from that URL whichever call asks, `evaluate_ahead` included. A pack module's relative import resolves to the same URL, so each module evaluates once.
+- **Why not a second import map.** An import map added at run time would let `res://` paths name a pack's modules, but Firefox 161 ignores it, and the documented Content Security Policy blocks it as an inline script. Relative paths and the main build's own map need no new map, and ran in Chrome 158, Firefox 161 and Safari 26.5 under that policy.
 
 ## The debugger
 

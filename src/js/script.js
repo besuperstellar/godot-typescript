@@ -235,6 +235,9 @@
 		for (let at = type; typeof at === 'function'; at = Object.getPrototypeOf(at)) if (Object.hasOwn(at, DECLARED)) return true;
 		return false;
 	};
+	// A tool script's editor_interface. In a game G.EditorInterface is a stand-in that throws when used, so the editor
+	// hint is asked first.
+	const editorInterface = () => (G.Engine.is_editor_hint() ? G.EditorInterface : null);
 	G.script = function script(Base, declarations, flags = {}) {
 		if (nativeClassOf(Base) === undefined) throw new TypeError(`script() extends a Godot class or a script class, got ${describe(Base)}`);
 		if (!isPlainObject(declarations)) throw new TypeError(`script(${Base.name}, declarations): the declarations are an object of inspect(), signal(), onready() and the others`);
@@ -257,6 +260,7 @@
 				};
 		Object.defineProperty(Declared, 'name', { value: `script(${Base.name})` });
 		Object.defineProperty(Declared, DECLARED, { value: Object.freeze({ declarations: { ...declarations }, flags: { ...flags } }) });
+		if (flags.tool === true) Object.defineProperty(Declared.prototype, 'editor_interface', { get: editorInterface, configurable: true });
 		return Declared;
 	};
 

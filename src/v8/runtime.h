@@ -112,7 +112,6 @@ public:
 	v8::Global<v8::UnboundScript> layer_script;
 	godot::String layer_code_cache_to_write;
 	int layer_code_cache_frames_left = 0;
-	godot::Dictionary imports;
 	std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<v8::Value>>> unhandled_rejections;
 	v8::Global<v8::Function> value_constructors[godot::Variant::VARIANT_MAX];
 	std::unordered_map<int, std::pair<v8::Global<v8::Object>, godot::Variant::Type>> value_prototypes;
@@ -156,14 +155,14 @@ public:
 	}
 	godot::String value_text(v8::Local<v8::Value> value) const;
 	void forget_rejection(v8::Local<v8::Promise> promise);
-	// resolve_import (src/shared/script_files.h) with typescript/imports.
+	// resolve_import (src/shared/script_files.h) with the current module settings.
 	ImportResolution resolve_specifier(const godot::String& specifier, const godot::String& referrer) const;
 	// typescript/prelude's path, resolved as an import from res://; empty with no prelude.
 	godot::String prelude_path() const;
 	godot::String path_of_module(v8::Local<v8::Module> module) const;
 	v8::Local<v8::Module> godot_module_local();
 	void write_layer_code_cache();
-	bool strip_types(const godot::String& source, const godot::String& path, godot::String& stripped, godot::String& error);
+	bool strip_types(const godot::String& source, const godot::String& path, StripMode mode, godot::String& stripped, godot::String& error);
 	// error is "<path>:<line>:<column>: SyntaxError: ..." for a file V8 cannot parse.
 	v8::MaybeLocal<v8::Module> compile_module(const godot::String& source, const godot::String& path, godot::String& error);
 	v8::MaybeLocal<v8::Module> module_at(const godot::String& path, godot::String& error);

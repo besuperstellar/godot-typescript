@@ -15,9 +15,11 @@ const HELD_CALLABLE = 125; // a Godot Callable the page holds as a function: [12
 const TYPED_ARRAYS = [[Uint8Array, PACKED_BYTE], [Int32Array, PACKED_INT32], [BigInt64Array, PACKED_INT64], [Float32Array, PACKED_FLOAT32], [Float64Array, PACKED_FLOAT64]];
 const TYPED_ARRAY_OF = { [PACKED_BYTE]: Uint8Array, [PACKED_INT32]: Int32Array, [PACKED_INT64]: BigInt64Array, [PACKED_FLOAT32]: Float32Array, [PACKED_FLOAT64]: Float64Array };
 // The side module's exports, in the order of src/page/exports.cpp's table.
-const EXPORTS = ['intern', 'construct', 'methodBind', 'callBind', 'callUtility', 'valueMethod', 'valueStatic', 'defaultResource', 'singleton', 'rewrap', 'freeObject', 'loadScript', 'callHeld', 'growValues', 'growBytes', 'setUpReachable'];
+const EXPORTS = ['intern', 'construct', 'methodBind', 'callBind', 'callUtility', 'valueMethod', 'valueStatic', 'defaultResource', 'singleton', 'rewrap', 'freeObject', 'loadScript', 'callHeld', 'growValues', 'growBytes', 'setUpReachable', 'addPackModules'];
 const THROWN = ['', 'the Godot object behind this value has been freed', 'an argument is a Godot object of the wrong class', 'an argument must be a Godot object or null'];
-// How many times evaluate_ahead imports a module that failed, a frame apart (see G.$import_module).
+// How many times evaluate_ahead and add_pack_modules import a module, a frame apart, while its import rejects (see
+// importUntilEvaluated). A module that threw counts as failed whether its import rejects or resolves, since it never
+// registered itself.
 const IMPORT_ATTEMPTS = 5;
 // The areas' table (src/page/areas.h AREA_*), int32s: the values area and its capacity in doubles, the byte area and
 // its capacity in bytes, then side results.
@@ -596,6 +598,33 @@ function objectOf(handle) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Modules: when an import has evaluated one.
+
+// Imports a module until it has evaluated, and returns the namespace it registered. load() imports it, evaluated()
+// gives the namespace the module registered or undefined, and nextFrame() waits a frame. A rejected import is tried
+// again on the next frame, up to attempts, since Chrome aborts a request begun in the engine's first frames. A resolved
+// one counts only if the module registered itself: Safari resolves a second import of a module whose evaluation threw,
+// with an empty namespace, even one begun before the first settles. Its error is then the last rejection's, not the
+// first's, which in Chrome can be the aborted fetch. test/web/check_import_until_evaluated.mjs checks each sequence.
+export async function importUntilEvaluated(load, evaluated, nextFrame, attempts) {
+	let rejection = null; // { error } of the last import that rejected: a rejection's reason can be undefined
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await load();
+		} catch (error) {
+			rejection = { error };
+			if (attempt >= attempts) throw error;
+			await nextFrame();
+			continue;
+		}
+		const namespace = evaluated();
+		if (namespace !== undefined) return namespace;
+		if (rejection !== null) throw rejection.error;
+		throw new Error('the import resolved, but the module never registered itself, so it did not finish evaluating');
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // What the layer is called with (generator/layer-natives.ts): the engine classes, singletons, utilities and the
 // layer's natives, over the side module's generic exports.
 
@@ -658,7 +687,14 @@ export function pageNatives(tables) {
 	G.GodotObject = classes.Object;
 	G.classes = classes;
 	const singletons = [];
+	// The page runs only exported games, which have no editor singletons: the layer's stand-in takes each one's place.
+	const editorSingletonNames = [];
 	for (const [name, classIndex] of tables.singletons) {
+		const [, , , , , editorOnly] = tables.classes[classIndex];
+		if (editorOnly === 1) {
+			editorSingletonNames.push(name);
+			continue;
+		}
 		const singleton = Object.create(prototypes[classIndex]);
 		Object.defineProperty(singleton, '$h', {
 			configurable: true,
@@ -743,6 +779,14 @@ export function pageNatives(tables) {
 		return decodeResult();
 	};
 	G.$module_manifest = () => ({ modules: manifest.modules, expected_to_fail: manifest.expected_to_fail });
+	// Merges the mounted pack as natively (src/v8/runtime.cpp add_pack_modules), and adds its modules to the manifest,
+	// which natively the merge does, so a later evaluate_ahead covers them.
+	G.$add_pack_modules = (pack) => {
+		X.addPackModules(argumentText(pack));
+		const modules = decodeResult();
+		manifest = { ...manifest, modules: [...new Set([...manifest.modules, ...modules])].sort() };
+		return modules;
+	};
 	G.$editable = EDITABLE;
 
 	natives = {
@@ -772,30 +816,40 @@ export function pageNatives(tables) {
 				configurable: true,
 			});
 			// Each module registers itself as its evaluation ends (the line the export appends to it). One that threw
-			// never does: evaluate_ahead's failures join the registry, so loading its script names the error.
-			const evaluateAhead = G.evaluate_ahead;
+			// never does: evaluate_ahead's and add_pack_modules' failures join the registry, so loading its script names
+			// the error.
+			const evaluateModules = G.$evaluate_modules;
 			// Chrome aborts a request begun in the engine's first frames (every one: a module's, a fetch, an XHR, Godot's
 			// own audio worklets), so a game's evaluate_ahead before its first scene would find its modules failed to
-			// fetch. A failed import is tried again on the next frames; a module whose evaluation threw fails again at
-			// once, since the browser keeps its error.
-			G.$import_module = async (path) => {
-				for (let attempt = 1; ; attempt++) {
-					try {
-						return await import(path);
-					} catch (error) {
-						if (attempt >= IMPORT_ATTEMPTS) throw error;
-						await new Promise((resolve) => requestAnimationFrame(resolve));
-					}
-				}
-			};
-			G.evaluate_ahead = async (prefixes) => {
-				const result = await evaluateAhead(prefixes);
+			// fetch. A rejected import is tried again on the next frames. The module has evaluated only once it has
+			// registered, whatever the import gave: Safari resolves a second import of a module that threw.
+			const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+			G.$import_module = (path, specifier) =>
+				importUntilEvaluated(() => import(specifier), () => registry.get(path)?.namespace, nextFrame, IMPORT_ATTEMPTS);
+			// A mounted pack's modules are files under scripts_url, the <pack>.scripts/ folder its web export wrote, which
+			// the main build's import map doesn't name. Each is imported by its URL there, whichever call asks, since the
+			// pack's relative imports of it resolve to that URL too, and a module imported by two URLs evaluates twice.
+			const packModuleUrls = new Map(); // res:// path -> URL
+			G.$evaluate_modules = async (paths, specifier_of) => {
+				const result = await evaluateModules(paths, (path) => packModuleUrls.get(path) ?? specifier_of(path));
 				for (const path of Object.keys(result.failed)) if (!registry.has(path)) registry.set(path, { error: new Error(result.failed[path]) });
 				return result;
+			};
+			G.add_pack_modules = async (pack, options) => {
+				const scriptsUrl = options?.scripts_url;
+				if (typeof scriptsUrl !== 'string' || scriptsUrl === '') {
+					throw new Error(`add_pack_modules(${pack}): on the web it needs { scripts_url }, the URL of the ${pack}.scripts/ folder the pack's web export wrote`);
+				}
+				// Relative to the page, not to this file.
+				const folder = new URL(scriptsUrl.endsWith('/') ? scriptsUrl : `${scriptsUrl}/`, document.baseURI);
+				const modules = G.$add_pack_modules(pack);
+				for (const path of modules) packModuleUrls.set(path, new URL(path.slice('res://'.length), folder).href);
+				return G.$evaluate_modules(modules, (path) => path);
 			};
 			valueTypes = new Map();
 			for (const [type, name] of tables.structs) valueTypes.set(G[name].prototype, type);
 			valueTypes.set(G.RID.prototype, RID);
+			for (const name of editorSingletonNames) G[name] = G.$singleton_stand_in(name, true);
 			for (const [singleton, classIndex] of singletons) {
 				for (let index = classIndex; index >= 0 && tables.classes[index][0] !== 'Object'; index = tables.classes[index][1]) {
 					for (const key of Object.keys(constructors[index])) {

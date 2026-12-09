@@ -1,5 +1,5 @@
 import ImportedStatically from '#test/imported-statically';
-import { DirAccess, evaluate_ahead, FileAccess, ResourceLoader, Script } from 'godot';
+import { DirAccess, evaluate_ahead, FileAccess, ProjectSettings, ResourceLoader, Script } from 'godot';
 import Bunny from './bunny.ts';
 import { check, equal, inExport, onTarget, onWeb, skip, withLog, withLoggedErrors } from './check.ts';
 
@@ -50,32 +50,38 @@ export async function moduleTests(): Promise<void> {
 	});
 	await importsNameTheirTsFile();
 	javaScriptIsNoScript();
+	await excludedFilesAreNoScripts();
+	tsconfigExcludesWhatTheProjectExcludes();
+	importsAreDependencies();
 	await modulesEvaluatedAhead();
 	await modulesEvaluatedOtherwise();
 	moduleListOutOfDate();
 }
 
-async function importError(specifier: string): Promise<string> {
+// The message of the import's rejection, or undefined when it resolved, so a rejection with no message still counts.
+async function importRejection(specifier: string): Promise<string | undefined> {
 	try {
 		await import(specifier);
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
-	return '';
+	return undefined;
 }
 
 // Nothing guesses an extension: an import without one, or naming a .js, is refused.
 async function importsNameTheirTsFile(): Promise<void> {
-	const extensionless = await importError('./bunny');
-	const javascript = await importError('./stray/not-a-script.js');
+	const extensionless = await importRejection('./bunny');
+	const javascript = await importRejection('./stray/not-a-script.js');
 	onTarget('an import without .ts is refused, naming the rule', {
 		native: () => {
-			check('an import without .ts is refused, naming the rule', extensionless.includes('an import names its .ts file'), extensionless);
-			check('so is an import of a .js', javascript.includes('an import names its .ts file'), javascript);
+			check('an import without .ts is refused, naming the rule', extensionless?.includes('an import names its .ts file') === true, String(extensionless));
+			check('so is an import of a .js', javascript?.includes('an import names its .ts file') === true, String(javascript));
 		},
+		// The export holds neither file, so the browser fails to fetch it. Each browser words that its own way, and
+		// Safari's names no file, so only the rejection is checked.
 		web: () => {
-			check('an import without .ts fails on the web, naming it', extensionless.includes('bunny'), extensionless);
-			check('so does an import of a .js', javascript.includes('not-a-script.js'), javascript);
+			check('an import without .ts fails on the web', extensionless !== undefined);
+			check('so does an import of a .js', javascript !== undefined);
 		},
 	});
 }
@@ -85,6 +91,62 @@ function javaScriptIsNoScript(): void {
 	const path = 'res://src/stray/not-a-script.js';
 	const [loaded, errors] = withLoggedErrors('loading a .js file, which is not a script', () => ResourceLoader.load(path));
 	check('a .js file is not a script', !ResourceLoader.exists(path) && !(loaded instanceof Script), errors.join(' | '));
+}
+
+// test/src/excluded/: files typescript/modules/exclude leaves out, each of which throws if evaluated. evaluate_at_start
+// lists res://src/, so one evaluated ahead fails the run.
+const EXCLUDED_TEST = 'res://src/excluded/node-only.test.ts';
+const EXCLUDED_FIXTURE = 'res://src/excluded/__fixtures__/reads-a-file.ts';
+const EXCLUDED_FIXTURE_RELATIVE = './excluded/__fixtures__/reads-a-file.ts';
+
+async function excludedFilesAreNoScripts(): Promise<void> {
+	check('ResourceLoader.exists refuses a file typescript/modules/exclude leaves out', !ResourceLoader.exists(EXCLUDED_TEST) && !ResourceLoader.exists(EXCLUDED_FIXTURE));
+	const byPath = await importRejection(EXCLUDED_TEST);
+	const relative = await importRejection(EXCLUDED_FIXTURE_RELATIVE);
+	onTarget('importing an excluded file fails, naming the setting and its pattern', {
+		native: () => {
+			equal('importing an excluded file fails, naming the setting and its pattern', byPath,
+				`import('${EXCLUDED_TEST}'): ${EXCLUDED_TEST} is not a script: typescript/modules/exclude leaves it out ("**/*.test.ts")`);
+			equal('so does a relative import, naming the resolved path', relative,
+				`import('${EXCLUDED_FIXTURE_RELATIVE}'): ${EXCLUDED_FIXTURE} is not a script: typescript/modules/exclude leaves it out ("**/__fixtures__/")`);
+		},
+		// The import map has no entry for an excluded file: the browser fails to fetch it, in words of its own that in
+		// Safari name no file, so only the rejection is checked.
+		web: () => {
+			check('importing an excluded file fails on the web', byPath !== undefined);
+			check('so does a relative import', relative !== undefined);
+		},
+	});
+}
+
+// test/src/dependencies/ and test/broken-imports/: a script's dependencies are the scripts it imports statically, read
+// from its file.
+function importsAreDependencies(): void {
+	const dependencies = (path: string): string[] => Array.from(ResourceLoader.get_dependencies(`res://src/dependencies/${path}`));
+	onTarget('a script lists the scripts it imports statically as its dependencies', {
+		native: () => {
+			equal('a script lists the scripts it imports statically as its dependencies', dependencies('lists-its-imports.ts'), [
+				'res://imported/imported-statically.ts',
+				'res://src/dependencies/by-path.ts',
+				'res://src/dependencies/cycle-a.ts',
+				'res://src/dependencies/helper.ts',
+				'res://src/dependencies/reexported.ts',
+			]);
+			equal('a module in a cycle lists the other', dependencies('cycle-a.ts'), ['res://src/dependencies/cycle-b.ts']);
+			equal('a missing file is listed, and a file typescript/modules/exclude leaves out is not',
+				Array.from(ResourceLoader.get_dependencies('res://broken-imports/imports-missing-and-excluded.ts')),
+				['res://src/dependencies/helper.ts', 'res://broken-imports/missing.ts']);
+		},
+		web: { skip: 'the pck\'s .ts files are empty, since the page runs each module from scripts/' },
+	});
+}
+
+// test/tsconfig.json's exclude keeps tsc from checking the excluded files, whose imports it can't resolve.
+function tsconfigExcludesWhatTheProjectExcludes(): void {
+	const name = 'typescript/modules/exclude equals tsconfig.json\'s exclude';
+	if (inExport()) return skip(name, 'an export holds no tsconfig.json');
+	const tsconfig = JSON.parse(FileAccess.get_file_as_string('res://tsconfig.json')) as { exclude?: string[] };
+	equal(name, Array.from(ProjectSettings.get_setting('typescript/modules/exclude') as string[]), tsconfig.exclude);
 }
 
 // A module under a folder typescript/modules/evaluate_at_start lists (res://src/), written after test/import.sh wrote

@@ -1,18 +1,22 @@
 #!/bin/sh
 # test/web/run.sh [--bench] [res://scene.tscn …]: the test project on the web, from the addon `make PLATFORMS=web`
 # installs into build/addon/ (the editor loads this computer's library from it to load the project's scripts and run
-# the export plugin; the export takes the web side). Writes test/export_presets.cfg (../export/export_presets.py:
-# every export's presets, the same file for every runner; this exports its Web preset, Extensions Support on, Thread
-# Support off), imports with ../import.sh, exports into build/intermediate/test-exports/web/ through the addon's
-# checks/godot_export.py and checks the page part (check_export.py). Then it exports five refused variants into
+# the export plugin; the export takes the web side). Imports with ../import.sh, exports the Web preset of
+# test/export_presets.cfg (Extensions Support on, Thread Support off) into build/intermediate/test-exports/web/
+# through the addon's checks/godot_export.py and checks the page part (check_export.py). It exports the Web pack
+# preset into the same folder, as pack.pck and pack.scripts/, and checks that too (check_export.py --pack); the suite
+# downloads and mounts it (../src/packs/mount-probe.ts checkPackOnWeb). Then it exports five refused variants into
 # temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no index.html:
-# Thread Support on, Extensions Support off, the addon's wasm library moved aside, its page files moved aside,
-# typescript.gdextension excluded. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in
-# headless Chrome (run_chrome.mjs) as index.html?scene=<scene>, each writing
-# build/test-results/web/console-<scene's base name>.log, and passes when every scene ends with a passing end line and
-# the suite skips exactly the checks expected-skips.txt lists. With no scene it runs the suite; --bench runs
-# res://bench/bench.tscn. GODOT=, CHROME= and TIMEOUT= (seconds per scene) as in run_chrome.mjs; SKIP_GUARDS=1 leaves
-# out the refused exports.
+# the presets "Web, Thread Support on", "Web, Extensions Support off" and "Web, extension excluded"
+# (../export/export_presets.py), and the Web preset with the addon's wasm library moved aside, then with its page
+# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in each headless
+# browser BROWSERS= names (run_browser.mjs) as index.html?scene=<scene>, each writing
+# build/test-results/web/console-<scene's base name>-<browser>.log, and passes when every run ends with a passing end
+# line and each suite run skips exactly the checks expected-skips.txt lists for its browser. With no scene it runs the
+# suite; --bench runs res://bench/bench.tscn. BROWSERS= is any of chromium, firefox and webkit: by default the suite
+# runs in all three, and every other scene in chromium only, since docs/performance.md's numbers are Chrome's.
+# GODOT=, CHROME= and TIMEOUT= (seconds per run) as in run_browser.mjs, which finds Firefox and WebKit in
+# PLAYWRIGHT_BROWSERS_PATH (the Makefile sets it); SKIP_GUARDS=1 leaves out the refused exports.
 set -e
 cd "$(dirname "$0")"
 web="$(pwd)"
@@ -40,13 +44,9 @@ cleanup() {
 	[ -z "$server" ] || kill "$server" 2>/dev/null || true
 	[ ! -f "$library.aside" ] || mv -f "$library.aside" "$library"
 	[ ! -f "$page_file.aside" ] || mv -f "$page_file.aside" "$page_file"
-	if [ -n "$preset" ] && [ "$(cat "$project/export_presets.cfg" 2>/dev/null)" != "$preset" ]; then printf '%s\n' "$preset" > "$project/export_presets.cfg"; fi
 }
 trap cleanup EXIT INT TERM
 
-# The presets, written only when they differ; the refused exports below change a copy of them and put them back.
-python3 "$project/export/export_presets.py" write
-preset="$(cat "$project/export_presets.cfg")"
 GODOT="$godot" "$project/import.sh"
 
 rm -rf "$out"
@@ -55,12 +55,15 @@ python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --
 	> "$results/export.log" 2>&1 || { cat "$results/export.log"; echo "run.sh: the web export failed" >&2; exit 1; }
 [ -f "$out/index.html" ] || { cat "$results/export.log"; echo "run.sh: the web export wrote no index.html" >&2; exit 1; }
 python3 "$web/check_export.py" "$out" "$project"
+cp "$out/index.html" "$results/index-before-pack.html"
+python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-pack "Web pack" "$out/pack.pck" \
+	> "$results/export-pack.log" 2>&1 || { cat "$results/export-pack.log"; echo "run.sh: the web pack's export failed" >&2; exit 1; }
+python3 "$web/check_export.py" "$out" "$project" --pack pack "$results/index-before-pack.html"
 
-# refused <what> <the error's words> <preset>: an export the guards must refuse, with nothing left at its path.
+# refused <what> <the error's words> <preset's name>: an export the guards must refuse, with nothing left at its path.
 refused() {
-	printf '%s\n' "$3" > "$project/export_presets.cfg"
 	folder="$(mktemp -d)"
-	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release Web "$folder/index.html" > "$folder/export.log" 2>&1; then
+	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release "$3" "$folder/index.html" > "$folder/export.log" 2>&1; then
 		cat "$folder/export.log"; echo "run.sh: an export with $1 succeeded" >&2; exit 1
 	fi
 	# Godot checks its export templates before any export plugin runs: a missing template refuses the export first.
@@ -73,16 +76,15 @@ refused() {
 	echo "ok web export: refused with $1"
 }
 if [ -z "$SKIP_GUARDS" ]; then
-	refused "Thread Support on" "turn Thread Support off" "$(printf '%s\n' "$preset" | sed 's#variant/thread_support=false#variant/thread_support=true#')"
-	refused "Extensions Support off" "turn Extensions Support on" "$(printf '%s\n' "$preset" | sed 's#variant/extensions_support=true#variant/extensions_support=false#')"
+	refused "Thread Support on" "turn Thread Support off" "Web, Thread Support on"
+	refused "Extensions Support off" "turn Extensions Support on" "Web, Extensions Support off"
 	mv "$library" "$library.aside"
-	refused "the wasm library missing" "is missing: install the extension's web files" "$preset"
+	refused "the wasm library missing" "is missing: install the extension's web files" Web
 	mv "$library.aside" "$library"
 	mv "$page_file" "$page_file.aside"
-	refused "the page files missing" "are missing beside .*: install the extension's web files" "$preset"
+	refused "the page files missing" "are missing beside .*: install the extension's web files" Web
 	mv "$page_file.aside" "$page_file"
-	refused "the extension excluded" "stop excluding it" "$(printf '%s\n' "$preset" | sed 's#^exclude_filter="\(.*\)"#exclude_filter="\1, addons/typescript/typescript.gdextension"#')"
-	printf '%s\n' "$preset" > "$project/export_presets.cfg"
+	refused "the extension excluded" "stop excluding it" "Web, extension excluded"
 fi
 
 python3 "$extension/tools/serve_web.py" "$out" 0 > "$out/serve.out" 2> "$out/serve.log" &
@@ -95,22 +97,44 @@ for _ in $(seq 1 50); do
 done
 [ -n "$port" ] || { echo "run.sh: serve_web.py did not start" >&2; exit 1; }
 
+# expected_skips <browser>: expected-skips.txt's checks for a run in <browser>. Only Chromium's runs give the page a
+# collector, so the [needs gc] checks are expected in every other browser, and in Chromium's runs the lines without it.
+expected_skips() {
+	if [ "$1" = chromium ]; then
+		grep -v -e '^#' -e '^\[needs gc\] ' "$web/expected-skips.txt"
+	else
+		grep -v '^#' "$web/expected-skips.txt" | sed 's/^\[needs gc\] //'
+	fi
+}
+
 failed=""
 for scene in $scenes; do
 	name="$(basename "$scene" .tscn)"
-	echo "run.sh: $scene in headless Chrome"
-	node "$web/run_chrome.mjs" "http://127.0.0.1:$port/index.html?scene=$scene" "$results/console-$name.log" > /dev/null \
-		|| failed="$failed $scene"
-	grep -E '^FAIL|^\[typescript-test\] end|^\[typescript loader\]' "$results/console-$name.log" || true
-	grep '^\[typescript-test\] skipped:' "$results/console-$name.log" || true
-	if [ "$scene" = "res://suite.tscn" ]; then
-		sed -n 's/^\[typescript-test\] skipped: //p' "$results/console-$name.log" | sort > "$results/skipped.txt"
-		grep -v '^#' "$web/expected-skips.txt" | sort > "$results/expected-skips.txt"
-		if ! diff "$results/expected-skips.txt" "$results/skipped.txt"; then
-			echo "run.sh: the suite's skipped checks differ from test/web/expected-skips.txt (< expected, > skipped)" >&2
-			failed="$failed $scene"
-		fi
+	if [ -n "$BROWSERS" ]; then
+		browsers="$BROWSERS"
+	elif [ "$scene" = "res://suite.tscn" ]; then
+		browsers="chromium firefox webkit"
+	else
+		browsers="chromium"
 	fi
+	for browser in $browsers; do
+		log="$results/console-$name-$browser.log"
+		echo "run.sh: $scene in headless $browser"
+		run_failed=""
+		node "$web/run_browser.mjs" "$browser" "http://127.0.0.1:$port/index.html?scene=$scene" "$log" > /dev/null \
+			|| run_failed=1
+		grep -E '^FAIL|^\[typescript-test\] end|^\[typescript loader\]' "$log" || true
+		grep '^\[typescript-test\] skipped:' "$log" || true
+		if [ "$scene" = "res://suite.tscn" ]; then
+			sed -n 's/^\[typescript-test\] skipped: //p' "$log" | sort > "$results/skipped-$browser.txt"
+			expected_skips "$browser" | sort > "$results/expected-skips-$browser.txt"
+			if ! diff "$results/expected-skips-$browser.txt" "$results/skipped-$browser.txt"; then
+				echo "run.sh: the suite's skipped checks in $browser differ from test/web/expected-skips.txt (< expected, > skipped)" >&2
+				run_failed=1
+			fi
+		fi
+		[ -z "$run_failed" ] || failed="$failed $scene($browser)"
+	done
 done
 [ -z "$failed" ] || { echo "run.sh: failed:$failed (logs in $results)" >&2; exit 1; }
 echo "run.sh: passed:$scenes"

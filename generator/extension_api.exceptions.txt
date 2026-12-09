@@ -1,4 +1,4 @@
-Godot Engine v4.7.2.stable.official: bound 14863 methods of 954 classes through 1391 signature marshallers; 114 utility functions; 1233 virtual methods left to scripts, 1176 of them declared; skipped 4
+Godot Engine v4.7.2.stable.official: bound 15381 methods of 1036 classes through 1461 signature marshallers; 114 utility functions; 1437 virtual methods left to scripts, 1380 of them declared; skipped 4
 skipped GDExtensionManager.load_extension_from_function: argument type const GDExtensionInitializationFunction*
 skipped OpenXRAPIExtension.transform_from_pose: argument type const void*
 skipped OpenXRAPIExtension.set_custom_play_space: argument type const void*

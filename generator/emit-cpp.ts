@@ -63,7 +63,7 @@ function methodTableName(binding: ClassBinding): string {
 
 function classRow(binding: ClassBinding): string {
   const table = binding.methods.length > 0 ? methodTableName(binding) : 'nullptr'
-  return `\t{"${binding.apiClass.name}", ${binding.parentIndex}, ${binding.apiClass.is_instantiable ?? false}, ${binding.isRefCounted}, ${table}, ${binding.methods.length}},`
+  return `\t{"${binding.apiClass.name}", ${binding.parentIndex}, ${binding.apiClass.is_instantiable ?? false}, ${binding.isRefCounted}, ${binding.isEditorOnly}, ${table}, ${binding.methods.length}},`
 }
 
 export function classesSource(plan: BindingPlan): string {

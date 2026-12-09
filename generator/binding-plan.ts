@@ -8,6 +8,7 @@ import {
   type ApiValue,
   type ExtensionApi,
   classChain,
+  isEditorOnly,
   isRefCounted,
   methodsInChain,
 } from './api.ts'
@@ -81,6 +82,8 @@ export interface ClassBinding {
   readonly apiClass: ApiClass
   readonly parentIndex: number
   readonly isRefCounted: boolean
+  // Every check of whether a class is editor-only reads this: the declarations, the native class table and the page's.
+  readonly isEditorOnly: boolean
   readonly methods: readonly BoundMethod[]
   readonly properties: readonly BoundProperty[]
   readonly signals: readonly ApiSignal[]
@@ -423,7 +426,7 @@ function instanceMemberNames(apiClass: ApiClass): string[] {
 
 function descendantMemberNames(index: ApiIndex): Map<string, Set<string>> {
   const names = new Map<string, Set<string>>()
-  for (const apiClass of index.coreClasses.values()) {
+  for (const apiClass of index.boundClasses.values()) {
     const members = instanceMemberNames(apiClass)
     for (const ancestor of classChain(apiClass.name, index)) {
       const set = names.get(ancestor.name) ?? new Set<string>()
@@ -462,11 +465,11 @@ export function bindingPlanFromApi(api: ExtensionApi, index: ApiIndex): BindingP
   let virtualMethodCount = 0
   const hiddenSignals: string[] = []
   const descendantNames = descendantMemberNames(index)
-  const names = [...index.coreClasses.keys()].sort()
+  const names = [...index.boundClasses.keys()].sort()
   const classPositions = new Map(names.map((name, position) => [name, position]))
   const classes: ClassBinding[] = []
   for (const name of names) {
-    const apiClass = index.coreClasses.get(name)
+    const apiClass = index.boundClasses.get(name)
     if (apiClass === undefined) continue
     const methods: BoundMethod[] = []
     const virtualMethods: ApiMethod[] = []
@@ -487,6 +490,7 @@ export function bindingPlanFromApi(api: ExtensionApi, index: ApiIndex): BindingP
       apiClass,
       parentIndex: classPositions.get(apiClass.inherits ?? '') ?? -1,
       isRefCounted: isRefCounted(name, index),
+      isEditorOnly: isEditorOnly(apiClass),
       methods,
       properties: boundProperties(apiClass, index),
       signals: boundSignals(apiClass, index, descendantNames, hiddenSignals),
@@ -503,7 +507,7 @@ export function bindingPlanFromApi(api: ExtensionApi, index: ApiIndex): BindingP
   }
   const singletons = new Map<string, string>()
   for (const singleton of api.singletons) {
-    if (index.coreClasses.has(singleton.type)) singletons.set(singleton.name, singleton.type)
+    if (index.boundClasses.has(singleton.type)) singletons.set(singleton.name, singleton.type)
   }
   return {
     api,

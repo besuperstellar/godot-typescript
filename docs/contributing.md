@@ -17,7 +17,7 @@ You'll need cmake 3.24 or later, ninja, Node 24 or later, Python 3, and Godot 4.
 | Command | What it does |
 | --- | --- |
 | `make` | builds this computer's library into `build/addon/` |
-| `make test` | the type checks, the tools' tests, the suite, the editor and export checks, the hello game |
+| `make test` | the type checks, the tools' tests, the host tests, the suite, the editor and export checks, the hello game |
 | `make test-debugger` | the debugger, through the adapter VS Code and Zed use |
 | `make test-export PLATFORMS="macos web android"` | exports the test project and the hello game, and runs them |
 | `make help` | lists every target |
@@ -46,7 +46,7 @@ The generator (`generator/`) is TypeScript that Node 24 runs as written. It read
 - **`marshallers.gen.cpp`** and **`classes.gen.cpp`** hold a C++ function per call signature, and the tables of classes, methods and singletons.
 - **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
 - **`page/`** holds the web build's tables, typed exports and `godot` module.
-- **`godot.d.ts`** holds the declarations, installed as the addon's `types/godot.d.ts`.
+- **`godot.d.ts`** and **`godot-editor.d.ts`** hold the declarations, installed in the addon's `types/`. The second adds the editor's classes and singletons as values, for an editor plugin's own `tsconfig.json`.
 
 The generated files are build output. Change the generator, never its output.
 
@@ -93,22 +93,40 @@ stalls it. Queue each release and release within typescript/release_budget_ms a 
 
 ### What CI runs
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It builds the Linux library and runs `make test` and `make test-debugger` on it. It also runs the exports for Linux, macOS and the web, the hello game's APK, and the comparison of the hello game's screenshots. A cold build takes 8 to 18 minutes. With its caches warm, the job takes under 2 minutes.
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It builds the Linux library and runs `make test` and `make test-debugger` on it. It also runs the exports for Linux, macOS and the web, the hello game's APK, and the comparison of the hello game's screenshots. The web's suite runs in headless Chrome, Firefox and WebKit, as on a Mac. A cold build takes 8 to 18 minutes. With its caches warm, the job takes under 2 minutes.
 
 ## The tests
 
 `make test` runs these, in order:
 
-1. `tsc` over the generator, the test project and the hello game.
+1. `tsc` over the generator, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
 2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
-3. The test project (`test/run.sh`), and the hello game headless.
+3. The host tests ([below](#the-host-tests)).
+4. `test/web/check_import_until_evaluated.mjs`, which checks with Node when the web page counts a module as evaluated. It plays each browser's sequence of import results, Safari's included, which no headless browser shows. It ends with `[import-until-evaluated] end passed=… failed=0`.
+5. The test project (`test/run.sh`), and the hello game headless.
+
+### The host tests
+
+The module rules that need neither Godot nor V8 are plain C++, so they're tested on their own, against the tools they copy. They're the patterns of `typescript/modules/include` and `exclude`, the import scanner, the file-system pass, the export's import closure and the rewrites of a move. They're also the decisions about packs: the export's kind, the main modules a pack relies on, whether a mounted pack fits, and a web pack's files and imports.
+
+- **`typescript-native-tests`** is built from `test/native/native_tests.cpp` beside this computer's library, in `build/intermediate/cmake/macos/` or `linux/`. It isn't built when cross-compiling. Run with no arguments, it runs its own cases and ends with `[native-test] end passed=… failed=0`.
+- **`test/native/compare_patterns.mjs`** compares the patterns with TypeScript's reading of `tsconfig.json`'s `exclude`, each as an include and as an exclude, over a package-shaped tree of files.
+- **`test/native/compare_imports.mjs`** compares the import scanner with V8's module requests for Node's type-stripped text, and its type-only imports with TypeScript's parser. It reads every `.ts` in `test/`, `examples/` and `generator/`, and the hard cases in `test/native/scanner/`. `test/native/.gdignore` keeps the test project from taking those as scripts.
+
+Both scripts take the executable's path, run its subcommands, and exit 1 on a difference. The scanner's known gap, which `test/native/scanner/known-gap.ts` shows, is the one difference allowed.
+
+A module's fingerprint needs amaro, which the extension runs in V8. So its comparison runs Godot. `test/native/compare_fingerprints.mjs` exports a scratch project holding a copy of every `.ts` in `test/`, `examples/` and `generator/`. Each fingerprint the export wrote must equal the pinned amaro package's `transform` mode output, run in Node and hashed the same way. It also checks that comments, whitespace and types leave a fingerprint alone, and that a changed expression changes it.
 
 ### The test project
 
 - **The suite** (`test/suite.tscn`, with its checks in `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after an `[expected error]` line comes from a check that causes an error, to show that the extension reports it.
 - **`test/run.sh`** deletes `test/.godot` and imports again on each run. Then it runs the suite, the code cache's check (`test/code_cache/check.py`), the threads runner (`test/threads/run.sh`), the editor check (`[editor-check] end passed=… failed=0`) and the export check (`test/export/check.py`).
+- **The editor check** ends by opening `test/addons/ts_plugin/exit-late-user.tscn` and quitting. The `[ts-plugin]` lines the plugin and that scene's tool script print must all be there (`test/export/run_logs.py check-ts-plugin`).
+- **Every editor process** that `test/import.sh`, the editor check and the export check start must exit without `EditorSettings not instantiated`. The test project's Android preset is runnable, which makes that error appear whenever JavaScript still holds an editor object at exit.
 - **The scripts run as written.** Scenes attach the `.ts` files, and `make test` only type-checks them.
-- **A check that differs by design on the web** asserts each platform's own behaviour (`onTarget` in `test/src/check.ts`). A check the web lacks prints `[typescript-test] skipped: <name>: on the web: <reason>`, and `test/web/expected-skips.txt` lists them.
+- **A check that differs by design on the web** asserts each platform's own behaviour (`onTarget` in `test/src/check.ts`). On the web, a check tests what every browser guarantees, not one browser's error message or stack column.
+- **A check the web can't run is skipped.** It prints `[typescript-test] skipped: <name>: <reason>`, and `test/web/expected-skips.txt` lists it. `test/web/run.sh` fails when a run skips a different set.
+- **A check that needs a forced garbage collection** is tagged `[needs gc] ` in that list. Only Chrome's runs give the page a collector, through V8's `--expose-gc`, so Chrome runs those checks, and Firefox and WebKit skip them.
 
 ### The hello game
 
@@ -120,16 +138,20 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 | --- | --- |
 | `godot --path examples/hello` | plays it with the arrow keys |
 | `godot --path examples/hello -- --scripted` | the scripted play, in a window |
-| `make test-export PLATFORMS=web` | exports it and the suite for the web, and runs both in headless Chrome |
+| `make test-export PLATFORMS=web` | exports it and the suite for the web, runs the suite in headless Chrome, Firefox and WebKit, and runs the hello game in Chrome |
 | `python3 tools/serve_web.py build/hello/web 8060` | serves the web export; then open `http://127.0.0.1:8060/` |
 
 ### Exports
 
 `make test-export` exports the test project and the hello game for each platform (`test/export/run_export.py`), and runs them. It runs the suite, and the hello game, whose screenshots it compares across platforms, no channel more than 2 of 255 apart.
 
+On the web, `test/web/run_browser.mjs` opens each page in a headless browser through Playwright. The suite runs in Chrome, Firefox and WebKit, which is Safari's engine. The hello game runs in Chrome only, so its screenshots are Chrome's. To run the suite in fewer browsers, name them in `BROWSERS=`, as in `BROWSERS=chromium`.
+
 Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports and checks the hello game's APK, with no device.
 
-An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web. Every runner writes the same presets file, `test/export_presets.cfg`, from `test/export/export_presets.py`.
+An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web.
+
+The test project's presets are in `test/export_presets.cfg`, which is committed and generated from `test/export/export_presets.py`. After you change a preset there, run `python3 test/export/export_presets.py write`. `make test` fails while the two differ.
 
 ### On an Android device
 
@@ -158,7 +180,7 @@ To try the debugger:
 Most changes need only this computer's build. Building for Android or the web needs a toolchain of its own.
 
 - **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17). Godot's Android export templates must be installed.
-- **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its test needs Google Chrome and three of Godot's export templates: `web_dlink_nothreads_release`, which the web export uses, and `web_dlink_release` and `web_nothreads_release`, for the exports the extension must refuse (Thread Support on, Extensions Support off).
+- **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its tests need Google Chrome, Playwright's Firefox and WebKit, and three of Godot's export templates. `make test-export` installs Firefox and WebKit into the shared downloads ([below](#where-builds-go)). The templates are `web_dlink_nothreads_release`, which the web export uses, and `web_dlink_release` and `web_nothreads_release`, for the exports the extension must refuse (Thread Support on, Extensions Support off).
 - **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
 
 Here's what each platform's build does:
@@ -180,7 +202,7 @@ Everything a build writes goes in `build/`, which git ignores and `make clean` d
 | `build/test-results/` | what the test runs saw, as logs and screenshots per platform, and BunnyMark's reports |
 | `build/intermediate/` | CMake's builds (`cmake/<preset>/`), the generated files (`generated/`), the test exports, Godot's settings for Android exports |
 
-Downloads (V8, amaro, Emscripten, the debugger test's adapter) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
+Downloads (V8, amaro, Emscripten, the debugger test's adapter, Playwright's Firefox and WebKit) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
 
 ## Upgrading a pin
 
@@ -194,6 +216,7 @@ Every version this repository depends on is pinned:
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
 | Emscripten 4.0.20 | `tools/install-emscripten.sh` |
 | `tsc` and `@types/node` | `package.json` and `package-lock.json` |
+| Playwright 1.65.2, whose version also fixes its Firefox and WebKit builds | `package.json` and `package-lock.json` |
 | vscode-js-debug 1.140.1 | the top of `test/debugger/editor-adapter-test.mjs` |
 
 ### Godot
@@ -213,7 +236,9 @@ Every version this repository depends on is pinned:
 
 ### amaro
 
-amaro moves with the Node you develop with, so scripts strip in Godot as they do in Node. Change `AMARO_VERSION` and `AMARO_SHA512` (npm's `integrity` for the version, as hex), then run `make test`. Its export check compares each exported script with the pinned package's output. Its last line says whether the Node running it bundles the same amaro.
+amaro is pinned on its own, and you upgrade it on purpose. It doesn't move with Node, so the Node you or CI run can bundle another amaro. The tests compare the extension's output with the pinned package's, which they run in Node.
+
+To upgrade it, change `AMARO_VERSION` and `AMARO_SHA512` (npm's `integrity` for the version, as hex), then run `make test`. Every module's fingerprint includes amaro's version, so an upgrade changes them all.
 
 ## Releases
 

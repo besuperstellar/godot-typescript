@@ -22,11 +22,61 @@ def preset_section(name: str) -> str:
 
 
 class ExportPresetsTest(unittest.TestCase):
-    def test_the_file_holds_the_four_presets_in_order(self):
+    def test_the_committed_file_is_export_presets(self):
+        presets_file = export_presets.PROJECT / export_presets.PRESETS_FILE
+        rewrite = "python3 test/export/export_presets.py write"
+        self.assertTrue(presets_file.exists(), f"test/export_presets.cfg is missing: {rewrite} writes it")
+        self.assertEqual(presets_file.read_text(), export_presets.export_presets(),
+                         f"test/export_presets.cfg differs from export_presets(): {rewrite} rewrites it")
+
+    def test_the_file_holds_every_preset_in_order(self):
         names = re.findall(r'^name="([^"]+)"$', export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(names, ["Android", "macOS", "Linux", "Web"])
+        self.assertEqual(names, ["Android", "macOS", "Linux", "Web", "Selected scene", "Missing import", "Pack",
+                                 "Pack missing import", "Pack excluding a module", "Pack naming its main build twice",
+                                 "Web pack", "Web, Thread Support on", "Web, Extensions Support off",
+                                 "Web, extension excluded"])
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
-        self.assertEqual(indexes, ["0", "1", "2", "3"])
+        self.assertEqual(indexes, [str(index) for index in range(14)])
+
+    def test_every_target_leaves_the_pack_out_and_each_pack_names_the_android_main_build(self):
+        for name in export_presets.PRESET_NAMES.values():
+            self.assertIn("pack/*", re.search(r'^exclude_filter="([^"]*)"$', preset_section(name), re.MULTILINE).group(1))
+        for name in export_presets.PACKS:
+            self.assertIn('typescript/pack/main_preset="Android"', preset_section(name))
+        self.assertIn('export_files=PackedStringArray("res://pack/thing.tscn")', preset_section("Pack"))
+        self.assertNotIn("typescript/pack/", preset_section("Android"))
+        self.assertIn("typescript/pack/main_fingerprints=", preset_section("Pack naming its main build twice"))
+
+    def test_each_refused_web_preset_is_the_web_preset_with_one_change(self):
+        web_filter = export_presets.EXCLUDE_FILTERS["web"]
+        changes = {
+            "Web, Thread Support on": ("variant/thread_support=false", "variant/thread_support=true"),
+            "Web, Extensions Support off": ("variant/extensions_support=true", "variant/extensions_support=false"),
+            "Web, extension excluded": (f'exclude_filter="{web_filter}"',
+                                        f'exclude_filter="{web_filter}, addons/typescript/typescript.gdextension"'),
+        }
+        # Their indexes and names differ too, and only the Web preset itself is runnable.
+        identity = re.compile(r"^(\[preset\.\d+(\.options)?\]|name=.*|runnable=.*)$")
+        web = [line for line in preset_section("Web").rstrip("\n").splitlines() if not identity.match(line)]
+        for name, change in changes.items():
+            self.assertIn("runnable=false", preset_section(name))
+            refused = [line for line in preset_section(name).rstrip("\n").splitlines() if not identity.match(line)]
+            self.assertEqual(len(refused), len(web), name)
+            self.assertEqual([(a, b) for a, b in zip(web, refused) if a != b], [change], name)
+
+    def test_the_web_pack_is_a_web_preset_of_the_pack_naming_the_web_main_build(self):
+        preset = preset_section("Web pack")
+        self.assertIn('platform="Web"', preset)
+        self.assertIn('export_files=PackedStringArray("res://pack/thing.tscn")', preset)
+        self.assertIn('typescript/pack/main_preset="Web"', preset)
+        self.assertIn("variant/extensions_support=true", preset)
+
+    def test_a_scene_pack_exports_its_scene_and_what_it_needs(self):
+        preset = preset_section("Selected scene")
+        self.assertIn('export_filter="resources"', preset)
+        self.assertIn('export_files=PackedStringArray("res://src/dependencies/lists-its-imports.tscn")', preset)
+        self.assertIn('exclude_filter="src/dependencies/by-path.ts"', preset)
+        self.assertIn("runnable=false", preset)
 
     def test_android_is_arm64_only_without_gradle(self):
         preset = preset_section("Android")

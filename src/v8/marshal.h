@@ -68,6 +68,8 @@ struct ClassEntry {
 	int parent;
 	bool instantiable;
 	bool ref_counted;
+	// api_type "editor": an export template lacks the class, and Godot refuses its singleton outside the editor.
+	bool editor_only;
 	const MethodEntry* methods;
 	int method_count;
 };

@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/marshalls.hpp>
 
 #include "script_files.h"
+#include "web_modules.h"
 
 namespace godot {
 
@@ -41,18 +42,23 @@ try {
 }
 )";
 
-String script_url(const String& res_path) {
-	return String("./scripts/") + res_path.trim_prefix("res://");
+constexpr const char* SCRIPTS_FOLDER = "scripts";
+
+String script_file(const String& res_path) {
+	return jsb::string_from_utf8(web_module_file(SCRIPTS_FOLDER, jsb::utf8_std_string(res_path)));
 }
 
-// A module as the page runs it: the line at its end registers its namespace with the page as its evaluation ends, so
-// page.js's registry holds exactly the modules the browser evaluated, at start, through evaluate_ahead, as another's
-// static import or through import(). Appended, so no line or column of the module moves.
-PackedByteArray registering_module(const String& path, const PackedByteArray& javascript) {
-	String quoted = JSON::stringify(path);
-	String line = String("\nimport * as $typescriptModule from ") + quoted + "; globalThis.typescriptPage.registerModule(" + quoted + ", $typescriptModule);\n";
-	PackedByteArray bytes = javascript;
-	bytes.append_array(line.to_utf8_buffer());
+String script_url(const String& res_path) {
+	return String("./") + script_file(res_path);
+}
+
+// A main build's module registers itself by its res:// path, which the import map names.
+PackedByteArray registering_main_module(const String& path, const PackedByteArray& javascript) {
+	std::string module = jsb::utf8_std_string(path);
+	std::string registering = registering_module(module, module, std::string(reinterpret_cast<const char*>(javascript.ptr()), static_cast<size_t>(javascript.size())));
+	PackedByteArray bytes;
+	bytes.resize(static_cast<int64_t>(registering.size()));
+	std::copy(registering.begin(), registering.end(), bytes.ptrw());
 	return bytes;
 }
 
@@ -119,8 +125,8 @@ const char* const WEB_START_HOOK = R"((() => {
 	Godot = (moduleArg) => ready.promise.then(() => createGodot(moduleArg));
 })();)";
 
-bool web_export_applies(const PackedStringArray& features, bool packed_module, bool packed_extension) {
-	return features.has("web") && (packed_module || packed_extension);
+bool web_export_applies(const ExportKind& kind, const PackedStringArray& features, bool packed_module, bool packed_extension) {
+	return std::holds_alternative<MainBuildExport>(kind) && features.has("web") && (packed_module || packed_extension);
 }
 
 String web_import_map(const WebExportGathered& gathered) {
@@ -128,11 +134,10 @@ String web_import_map(const WebExportGathered& gathered) {
 	imports["godot"] = "./typescript/godot.js";
 	PackedStringArray paths = sorted_module_paths(gathered);
 	for (const String& path : paths) imports[path] = script_url(path);
-	Array names = gathered.project_imports.keys();
-	names.sort();
-	for (const Variant& name : names) {
-		String resolved = jsb::resolve_import(name, "res://", gathered.project_imports).path;
-		if (!resolved.is_empty() && has_module(gathered, resolved)) imports[name] = script_url(resolved);
+	for (const std::pair<const std::string, std::string>& mapped : gathered.module_settings.imports) {
+		String name = jsb::string_from_utf8(mapped.first);
+		jsb::ImportResolution resolution = jsb::resolve_import(name, "res://", gathered.module_settings);
+		if (resolution.outcome == jsb::ImportOutcome::Script && has_module(gathered, resolution.path)) imports[name] = script_url(resolution.path);
 	}
 	Dictionary map;
 	map["imports"] = imports;
@@ -144,12 +149,7 @@ PackedStringArray web_start_manifest(const WebExportGathered& gathered) {
 	if (!gathered.prelude.is_empty() && has_module(gathered, gathered.prelude)) start.push_back(gathered.prelude);
 	for (const String& path : sorted_module_paths(gathered)) {
 		if (path == gathered.prelude) continue;
-		for (const String& prefix : gathered.evaluate_at_start) {
-			if (prefix.ends_with("/") ? path.begins_with(prefix) : path == prefix) {
-				start.push_back(path);
-				break;
-			}
-		}
+		if (jsb::folders_and_files_name(gathered.module_settings.evaluate_at_start, jsb::utf8_std_string(path))) start.push_back(path);
 	}
 	return start;
 }
@@ -201,12 +201,14 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 		return plan;
 	}
 	for (const std::pair<String, PackedByteArray>& module : gathered.modules)
-		plan.files.emplace_back(String("scripts/") + module.first.trim_prefix("res://"), registering_module(module.first, module.second));
+		plan.files.emplace_back(script_file(module.first), registering_main_module(module.first, module.second));
 	// The modules are .ts files: in an export folder inside the project, Godot would take them for the project's scripts.
 	plan.files.emplace_back("scripts/.gdignore", PackedByteArray());
 	Dictionary manifest;
 	manifest["modules"] = array_of(sorted_module_paths(gathered));
-	manifest["expected_to_fail"] = array_of(gathered.expected_to_fail);
+	Array expected_to_fail;
+	for (const std::string& path : gathered.module_settings.expected_to_fail) expected_to_fail.push_back(jsb::string_from_utf8(path));
+	manifest["expected_to_fail"] = expected_to_fail;
 	manifest["start"] = array_of(web_start_manifest(gathered));
 	String loader = String(LOADER).replace("MANIFEST", JSON::stringify(manifest, "", false));
 	plan.files.emplace_back("typescript/loader.js", loader.to_utf8_buffer());

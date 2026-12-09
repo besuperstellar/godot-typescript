@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -15,6 +16,8 @@
 #include <godot_cpp/variant/typed_array.hpp>
 
 #include "declarations.h"
+#include "import_rewrites.h"
+#include "module_settings.h"
 #include "placeholders.h"
 #include "script_engine.h"
 
@@ -233,7 +236,21 @@ public:
 	bool _handles_type(const StringName& type) const override;
 	String _get_resource_type(const String& path) const override;
 	Variant _load(const String& path, const String& original_path, bool use_sub_threads, int32_t cache_mode) const override;
+	// Any thread: the editor's scan asks on its own, so this reads the file and never touches V8.
+	PackedStringArray _get_dependencies(const String& path, bool add_types) const override;
+	// Main thread: rewrites the file's imports of the renamed files (plan_import_rewrites), unless they are the dock's
+	// latest move (set_dock_move_renames).
+	Error _rename_dependencies(const String& path, const Dictionary& renames) const override;
 };
+
+// The .ts at `path`, which was at `old_path` before a move: its text, read now, and its imports resolved from there.
+jsb::ModuleBeforeMove read_module_before_move(const String& path, const String& old_path, const jsb::ModuleSettings& settings);
+// Writes a module plan_import_rewrites rewrote; false, with an error naming it, when it can't.
+bool write_rewritten_module(const jsb::RewrittenModule& module);
+// TypeScriptEditorPlugin's, at each files_moved: the dock's latest move so far, old path to new. TypeScriptEditorPlugin
+// plans that move whole, so _rename_dependencies leaves every file alone when its renames are these, whether the dock
+// calls it before the plan (the headless editor) or after it (a windowed editor).
+void set_dock_move_renames(const std::map<std::string, std::string>& renames);
 
 class TypeScriptSaver : public ResourceFormatSaver {
 	GDCLASS(TypeScriptSaver, ResourceFormatSaver)

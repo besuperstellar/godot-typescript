@@ -50,13 +50,16 @@ function virtualMethodDeclaration(method: ApiMethod, className: string, plan: Bi
 function signalDeclaration(signal: ApiSignal, plan: BindingPlan): string {
   const place = { methodName: signal.name }
   const parameters = (signal.arguments ?? []).map(argument => {
-    const type = plan.index.coreClasses.has(argument.type)
+    const type = plan.index.boundClasses.has(argument.type)
       ? tsClassName(argument.type, plan.index)
       : tsTypeFromValue({ type: argument.type }, place, plan.index)
     return `${jsName(argument.name)}: ${type}`
   })
   return `\tget ${signal.name}(): Signal<[${parameters.join(', ')}]>;`
 }
+
+const EDITOR_ONLY_COMMENT =
+  '/** Only in the editor: a game has no such class, so `new` throws and `instanceof` is false. */'
 
 function classDeclaration(binding: ClassBinding, plan: BindingPlan): string {
   const apiClass = binding.apiClass
@@ -88,7 +91,8 @@ function classDeclaration(binding: ClassBinding, plan: BindingPlan): string {
   if (apiClass.name === 'Object') methods.push('\tfree(): void;')
   methods.push(...binding.virtualMethods.map(method => virtualMethodDeclaration(method, apiClass.name, plan)))
   const parent = apiClass.inherits ? ` extends ${tsClassName(apiClass.inherits, plan.index)}` : ''
-  const declaration = `export class ${className}${parent} {\n${[...constants, ...properties, ...signals, ...methods].join('\n')}\n}`
+  const comment = binding.isEditorOnly ? `${EDITOR_ONLY_COMMENT}\n` : ''
+  const declaration = `${comment}export class ${className}${parent} {\n${[...constants, ...properties, ...signals, ...methods].join('\n')}\n}`
   if (enums.length === 0) return declaration
   return `${declaration}\nexport namespace ${className} {\n${enums.map(apiEnum => `\t${enumDeclaration(apiEnum)}`).join('\n')}\n}`
 }
@@ -216,19 +220,76 @@ const EDIT_DECLARATION = [
 const VARIANT_DECLARATION =
   'export type Variant = null | boolean | number | bigint | string | GodotObject | Vector2 | Vector2i | Vector3 | Vector3i | Vector4 | Vector4i | Color | Rect2 | Rect2i | Transform2D | Transform3D | Basis | Quaternion | Plane | AABB | Projection | RID | Callable | Variant[] | { [key: string]: Variant } | Map<Variant, Variant> | Uint8Array | Int32Array | BigInt64Array | Float32Array | Float64Array;'
 
+// A singleton's value, and a namespace of its class's enum types under the singleton's name. declared names the class
+// where the declaration stands: its own name, or $editor's for an editor singleton.
+function singletonDeclarations(name: string, className: string, declared: string, plan: BindingPlan): string[] {
+  const singleton = `export const ${name}: ${declared} & Omit<typeof ${declared}, 'prototype'>;`
+  const enums = plan.index.boundClasses.get(className)?.enums ?? []
+  if (name === tsClassName(className, plan.index) || enums.length === 0) return [singleton]
+  const aliases = enums.map(apiEnum => `\ttype ${apiEnum.name} = ${declared}.${apiEnum.name};`)
+  return [singleton, `export namespace ${name} {\n${aliases.join('\n')}\n}`]
+}
+
+function isEditorSingleton(className: string, plan: BindingPlan): boolean {
+  const position = plan.classPositions.get(className)
+  return position !== undefined && plan.classes[position]?.isEditorOnly === true
+}
+
+// The editor classes in godot.d.ts, which a game's program includes: the classes in $editor, and each public name a
+// type alias, so a game file can name an editor type and can't use an editor class as a value. godot-editor.d.ts adds
+// the values. An export and its type alias can't be split across two files (TypeScript reports a duplicate
+// identifier), so the public names are aliases and the classes live under $editor.
+function editorClassDeclarations(plan: BindingPlan): string[] {
+  const editorClasses = plan.classes.filter(binding => binding.isEditorOnly)
+  const aliases = editorClasses.flatMap(binding => {
+    const className = tsClassName(binding.apiClass.name, plan.index)
+    const alias = `export type ${className} = $editor.${className};`
+    const enums = binding.apiClass.enums ?? []
+    if (enums.length === 0) return [alias]
+    const enumAliases = enums.map(apiEnum => `\texport type ${apiEnum.name} = $editor.${className}.${apiEnum.name};`)
+    return [alias, `export namespace ${className} {\n${enumAliases.join('\n')}\n}`]
+  })
+  return [
+    'export namespace $editor {',
+    ...editorClasses.map(binding => classDeclaration(binding, plan)),
+    '}',
+    ...aliases,
+  ]
+}
+
+// godot-editor.d.ts: the editor classes and singletons as values, for the tsconfig.json of an editor plugin's folder.
+export function editorDeclarationsSource(plan: BindingPlan): string {
+  const singletonClassNames = new Set(plan.singletons.map(([, className]) => className))
+  const classes = plan.classes
+    .filter(binding => binding.isEditorOnly && !singletonClassNames.has(binding.apiClass.name))
+    .map(binding => {
+      const className = tsClassName(binding.apiClass.name, plan.index)
+      return `export const ${className}: typeof $editor.${className};`
+    })
+  const singletons = plan.singletons
+    .filter(([, className]) => isEditorSingleton(className, plan))
+    .flatMap(([name, className]) =>
+      singletonDeclarations(name, className, `$editor.${tsClassName(className, plan.index)}`, plan),
+    )
+  const lines = [
+    "// The editor's classes and singletons as values. Only an editor plugin's tsconfig.json includes this file, beside",
+    "// godot.d.ts: a game's leaves it out, so game code can't use them.",
+    "declare module 'godot' {",
+    ...classes,
+    ...singletons,
+    '}',
+  ]
+  return `${lines.join('\n')}\n`
+}
+
 export function declarationsSource(
   plan: BindingPlan,
   valueTypesDeclarations: string,
   scriptDeclarations: string,
 ): string {
-  const singletons = plan.singletons.flatMap(([name, className]) => {
-    const declared = tsClassName(className, plan.index)
-    const singleton = `export const ${name}: ${declared} & Omit<typeof ${declared}, 'prototype'>;`
-    const enums = plan.index.coreClasses.get(className)?.enums ?? []
-    if (name === declared || enums.length === 0) return [singleton]
-    const aliases = enums.map(apiEnum => `\ttype ${apiEnum.name} = ${declared}.${apiEnum.name};`)
-    return [singleton, `export namespace ${name} {\n${aliases.join('\n')}\n}`]
-  })
+  const singletons = plan.singletons
+    .filter(([, className]) => !isEditorSingleton(className, plan))
+    .flatMap(([name, className]) => singletonDeclarations(name, className, tsClassName(className, plan.index), plan))
   const lines = [
     ...CONSOLE_DECLARATION,
     "declare module 'godot' {",
@@ -240,7 +301,8 @@ export function declarationsSource(
     ...RUNTIME_DECLARATION,
     scriptDeclarations,
     valueTypesDeclarations,
-    ...plan.classes.map(binding => classDeclaration(binding, plan)),
+    ...plan.classes.filter(binding => !binding.isEditorOnly).map(binding => classDeclaration(binding, plan)),
+    ...editorClassDeclarations(plan),
     ...plan.utilities.map(bound => utilityDeclaration(bound, plan)),
     ...globalDeclarations(plan),
     ...singletons,
@@ -261,6 +323,16 @@ export function declarationsSource(
     ' * promise never rejects. A listed module the build doesn\'t have is skipped.',
     ' */',
     'export function evaluate_ahead(prefixes: readonly string[]): Promise<EvaluatedModules>;',
+    '/**',
+    ' * Adds a pack mounted with ProjectSettings.load_resource_pack: merges its scripts\' declarations, adds its modules to',
+    ' * the manifest evaluate_ahead reads, and evaluates them as evaluate_ahead does. pack is the name of the .pck or .zip',
+    ' * it was exported as, without the extension. Rejects, merging nothing, when no pack of that name is mounted, naming',
+    ' * those that are, or when the pack doesn\'t fit this build: exported by another build of the extension, or against',
+    ' * main modules that differ from this game\'s, naming each.',
+    ' * scripts_url is the URL of the <pack>.scripts/ folder its web export wrote, absolute or relative to the page. The',
+    ' * web needs it, and rejects without it; natively it goes unused.',
+    ' */',
+    'export function add_pack_modules(pack: string, options?: { readonly scripts_url?: string }): Promise<EvaluatedModules>;',
     '}',
   ]
   return `${lines.join('\n')}\n`

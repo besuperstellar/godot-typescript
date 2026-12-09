@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <memory>
+#include <string>
 
 #include <godot_cpp/classes/class_db_singleton.hpp>
 #include <godot_cpp/classes/engine.hpp>
@@ -991,7 +993,7 @@ Ref<Script> TypeScriptLanguage::_make_template(const String& p_template, const S
 	String base = base_class_name;
 	String unquoted = base.trim_prefix("\"").trim_suffix("\"");
 	String base_import;
-	if (unquoted.begins_with("res://") && jsb::script_file_kind(unquoted) == jsb::ScriptFileKind::TypeScript) {
+	if (unquoted.begins_with("res://") && jsb::is_script_path(unquoted, *jsb::current_module_settings())) {
 		base = class_name_of_file(unquoted.get_file().get_basename());
 		base_import = String("import ") + base + " from '" + unquoted + "';";
 	} else {
@@ -1038,7 +1040,7 @@ Dictionary TypeScriptLanguage::_validate(const String&, const String&, bool, boo
 }
 
 String TypeScriptLanguage::_validate_path(const String& path) const {
-	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeDeclaration ? String("A .d.ts file declares types; a script needs another name.") : String();
+	return jsb::why_not_a_script(path, *jsb::current_module_settings());
 }
 bool TypeScriptLanguage::_has_named_classes() const { return false; }
 bool TypeScriptLanguage::_supports_builtin_mode() const { return false; }
@@ -1095,10 +1097,6 @@ PackedStringArray script_extensions() {
 	return extensions;
 }
 
-bool is_script_file(const String& path) {
-	return jsb::script_file_kind(path) == jsb::ScriptFileKind::TypeScript;
-}
-
 }
 
 PackedStringArray TypeScriptLanguage::_get_recognized_extensions() const { return script_extensions(); }
@@ -1123,7 +1121,7 @@ PackedStringArray TypeScriptLoader::_get_recognized_extensions() const { return 
 
 // Godot's own rule reads the extension, and a .d.ts's is ts. The type hint is kept as the base class keeps it.
 bool TypeScriptLoader::_recognize_path(const String& path, const StringName& type) const {
-	return is_script_file(path) && (type == StringName() || _handles_type(type));
+	return jsb::is_script_path(path, *jsb::current_module_settings()) && (type == StringName() || _handles_type(type));
 }
 
 bool TypeScriptLoader::_handles_type(const StringName& type) const {
@@ -1131,7 +1129,7 @@ bool TypeScriptLoader::_handles_type(const StringName& type) const {
 }
 
 String TypeScriptLoader::_get_resource_type(const String& path) const {
-	return is_script_file(path) ? String("TypeScript") : String();
+	return jsb::is_script_path(path, *jsb::current_module_settings()) ? String("TypeScript") : String();
 }
 
 Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t) const {
@@ -1145,6 +1143,68 @@ Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t
 	script.instantiate();
 	script->_set_source_code(file->get_as_text());
 	return script;
+}
+
+// The scripts the file imports statically (jsb::imported_scripts), so an export of the file's scene holds them and
+// the editor's views of dependencies see them. Godot keeps a file's dependencies cached while its time is unchanged:
+// TypeScriptEditorPlugin has it ask again for every .ts when dependency_sources_hash changes.
+PackedStringArray TypeScriptLoader::_get_dependencies(const String& path, bool add_types) const {
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	std::string_view text(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size()));
+	PackedStringArray dependencies;
+	for (const String& imported : jsb::imported_scripts(text, path, *jsb::current_module_settings()))
+		dependencies.push_back(add_types ? imported + String("::TypeScript") : imported);
+	return dependencies;
+}
+
+namespace {
+
+std::map<std::string, std::string> dock_move_renames;
+
+}
+
+void set_dock_move_renames(const std::map<std::string, std::string>& renames) { dock_move_renames = renames; }
+
+jsb::ModuleBeforeMove read_module_before_move(const String& path, const String& old_path, const jsb::ModuleSettings& settings) {
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	return jsb::module_before_move(path, old_path, std::string(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), settings);
+}
+
+bool write_rewritten_module(const jsb::RewrittenModule& module) {
+	String path = jsb::string_from_utf8(module.path);
+	PackedByteArray bytes;
+	bytes.resize(static_cast<int64_t>(module.text.size()));
+	std::copy(module.text.begin(), module.text.end(), bytes.ptrw());
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+	if (file.is_valid() && file->store_buffer(bytes)) return true;
+	UtilityFunctions::push_error("TypeScript: could not write ", path, " to rewrite its imports of moved files");
+	return false;
+}
+
+// Godot calls this after renaming files: in a FileSystem dock move, for each file whose cached dependencies name a
+// moved file, and when it duplicates a folder or the Dependency Editor fixes a dependency. A dock move is planned
+// whole by TypeScriptEditorPlugin, which also reaches the files Godot's cache doesn't list and the moved files' own
+// imports, so the dock's calls, whose renames are its files_moved pairs, leave the file alone. A windowed editor makes
+// them after that plan has rewritten the file, whose text read from a moved file's old path would resolve to the
+// wrong files (docs/design.md, "The language"). Otherwise the plan is this file's alone, and typescript/imports stays
+// as it is: a duplicated folder's map names the copies, and the originals' names keep their values. Any result but OK
+// has Godot report "Unable to update dependencies", so a file that can't be written reports its own error and still
+// gives OK.
+Error TypeScriptLoader::_rename_dependencies(const String& path, const Dictionary& renames) const {
+	std::map<std::string, std::string> renamed;
+	String old_path = path;
+	Array moved = renames.keys();
+	for (int64_t at = 0; at < moved.size(); ++at) {
+		String from = moved[at];
+		String to = renames[from];
+		renamed[jsb::utf8_std_string(from)] = jsb::utf8_std_string(to);
+		if (to == path) old_path = from;
+	}
+	if (jsb::renames_of_dock_move(renamed, dock_move_renames)) return OK;
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+	for (const jsb::RewrittenModule& module : jsb::plan_import_rewrites(renamed, {read_module_before_move(path, old_path, *settings)}, *settings).modules)
+		write_rewritten_module(module);
+	return OK;
 }
 
 Error TypeScriptSaver::_save(const Ref<Resource>& resource, const String& path, uint32_t) {

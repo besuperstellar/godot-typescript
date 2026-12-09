@@ -126,7 +126,7 @@ The extension adds about 0.82 MB gzipped to a page. That's the side module at 0.
 
 A game measured both ways (2026-12-01) downloaded 12.24 MB gzipped against 10.17 MB. It took about 160 ms longer from page load to its first line.
 
-At start, the page fetches the start modules at once through `modulepreload` links, while Godot's own wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. A method's binding is looked up on its first call, since looking up all 14,863 at start would take 130–134 ms.
+At start, the page fetches the start modules at once through `modulepreload` links, while Godot's own wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. A method's binding is looked up on its first call, since looking up every bind at start would take about 130 ms.
 
 ### Threads
 
@@ -146,6 +146,19 @@ On the Apple Silicon Mac (amaro 1.1.9, 2026-11-26):
 - **Once a run,** loading amaro takes 2.9 ms, and the first strip 5.2 ms.
 - **Each file after that** takes about 0.1 ms. The test project's 56.7 KB `suite.ts` takes 1.45 ms.
 - **Memory** is 10 MiB to load amaro, and about 26 MiB once a session's files are stripped.
+
+### Fingerprints at export
+
+Every export runs amaro a second time on each module, in its `transform` mode, to fingerprint it, and adds one small file per module. A game pays this even with no packs, since a pack may come later.
+
+On the M5 Max (amaro 1.1.9, 2026-12-07), from `godot --headless --verbose --export-pack` (the line `TypeScript: stripped … and fingerprinted them in …`), the median of three exports:
+
+| Export | Modules | Stripping | Fingerprinting |
+| --- | --- | --- | --- |
+| the test project's Android preset | 76 | 9.6 ms | 25.8 ms |
+| a project of copies of every `.ts` in `test/`, `examples/` and `generator/` | 600 | 108.9 ms | 120.4 ms |
+
+So fingerprints add about 0.2 ms a module to a large export.
 
 ### Properties added to some objects
 

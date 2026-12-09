@@ -13,11 +13,13 @@ export type Fields<D> = { -readonly [K in keyof D as IsReadonly<D[K]> extends tr
 	readonly [K in keyof D as IsReadonly<D[K]> extends true ? K : never]: TypeOf<D[K]>;
 };
 export interface Flags { tool?: boolean; icon?: string; abstract?: boolean }
+/** What `tool: true` adds to an instance: editor_interface, the EditorInterface singleton in the editor and null in a game. */
+export type ToolScriptMembers<F> = F extends { readonly tool: true } ? { readonly editor_interface: EditorInterfaceClass | null } : {};
 /** The class script() returns. Its base's static rpc and buttons are left out, so a subclass declares its own. */
-export type ScriptClass<B extends Ctor<GodotObject>, D> =
-	(abstract new (...args: ConstructorParameters<B>) => InstanceType<B> & Fields<D>) & Omit<B, 'prototype' | 'rpc' | 'buttons'>;
+export type ScriptClass<B extends Ctor<GodotObject>, D, F = {}> =
+	(abstract new (...args: ConstructorParameters<B>) => InstanceType<B> & Fields<D> & ToolScriptMembers<F>) & Omit<B, 'prototype' | 'rpc' | 'buttons'>;
 /** `class Player extends script(Node2D, { speed: inspect(120) }) {}`: the class to extend, with its declarations. */
-export function script<B extends Ctor<GodotObject>, const D extends Declarations>(base: B, declarations: D, flags?: Flags): ScriptClass<B, D>;
+export function script<B extends Ctor<GodotObject>, const D extends Declarations, const F extends Flags = {}>(base: B, declarations: D, flags?: F): ScriptClass<B, D, F>;
 
 /** What a default may be: Variant without GodotObject and Callable, through arrays and records. */
 export type DefaultValue =

@@ -136,10 +136,12 @@ std::vector<godot::TypeScriptStackLevel> stack_levels_from_message(v8::Isolate* 
 
 void weak_second_pass(const v8::WeakCallbackInfo<V8Binding>& info) {
 	Runtime* runtime = Runtime::existing();
-	if (runtime == nullptr || bindings_shutting_down()) return;
+	V8Binding* binding = info.GetParameter();
+	// No reference to release: detach_bindings released it, or the wrapper was made after that and took none.
+	if (runtime == nullptr || bindings_shutting_down() || !binding->holds_reference) return;
 	// JS may have wrapped the object again between the passes: the new wrapper holds a reference of its own.
-	if (info.GetParameter()->wrapper.IsEmpty()) info.GetParameter()->holds_reference = false;
-	queue_release(info.GetParameter()->owner);
+	if (binding->wrapper.IsEmpty()) binding->holds_reference = false;
+	queue_release(binding->owner);
 }
 
 }
@@ -239,6 +241,7 @@ void promise_rejected(v8::PromiseRejectMessage message) {
 void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info);
 void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info);
+void add_pack_modules(const v8::FunctionCallbackInfo<v8::Value>& info);
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info);
 void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info);
@@ -392,10 +395,7 @@ void Runtime::report_unhandled_rejections() {
 }
 
 void Runtime::run_prelude() {
-	godot::ProjectSettings* settings = godot::ProjectSettings::get_singleton();
-	Variant configured_imports = settings->get_setting("typescript/imports", godot::Dictionary());
-	if (configured_imports.get_type() == Variant::DICTIONARY) imports = configured_imports;
-	String prelude = settings->get_setting("typescript/prelude", String());
+	String prelude = godot::ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
 	if (prelude.is_empty()) return;
 	v8::HandleScope scope(isolate);
 	String path = prelude_path();
@@ -552,7 +552,8 @@ Runtime::Runtime() {
 // when JavaScript is first used, which can be a start-up module's own compile. Each module evaluates during its
 // import() call; only the promise settles at the frame's checkpoint.
 void Runtime::evaluate_at_start() {
-	godot::PackedStringArray prefixes = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/evaluate_at_start", godot::PackedStringArray());
+	godot::PackedStringArray prefixes;
+	for (const std::string& entry : current_module_settings()->evaluate_at_start) prefixes.push_back(string_from_utf8(entry));
 	if (prefixes.is_empty()) return;
 	v8::HandleScope scope(isolate);
 	v8::Local<v8::Context> local = local_context();
@@ -653,7 +654,10 @@ void Runtime::build_classes() {
 	for (int index = 0; index < class_count; ++index) {
 		const ClassEntry& entry = jsb::classes[index];
 		if (entry.parent >= 0) templates[index]->Inherit(templates[entry.parent]);
-		for (int at = 0; at < entry.method_count; ++at) {
+		// A class this run of Godot lacks has a null tag: an editor class in an export template, or a class a build
+		// leaves out. Asking for its binds would print an error per method.
+		int method_count = classes[index].tag == nullptr ? 0 : entry.method_count;
+		for (int at = 0; at < method_count; ++at) {
 			const MethodEntry& method = entry.methods[at];
 			StringName method_name(method.name);
 			GDExtensionMethodBindPtr bind = godot::gdextension_interface::classdb_get_method_bind(classes[index].name._native_ptr(), method_name._native_ptr(), method.hash);
@@ -723,6 +727,7 @@ void Runtime::install_layer() {
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$value_static"), v8::Function::New(local, value_static).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$module_manifest"), v8::Function::New(local, module_manifest).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$add_pack_modules"), v8::Function::New(local, add_pack_modules).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$editable"), editable_key.Get(isolate)).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
@@ -845,7 +850,7 @@ int Runtime::class_index_of(GDExtensionObjectPtr owner) const {
 void Runtime::attach(V8Binding* binding, v8::Local<v8::Object> object, bool owns_reference) {
 	bool releases_old = false;
 	if (!binding->wrapper.IsEmpty() && !(binding->wrapper == object)) {
-		releases_old = binding->ref_counted;
+		releases_old = binding->ref_counted && binding->holds_reference;
 		binding->wrapper.ClearWeak();
 		binding->replaced.emplace_back(isolate, binding->wrapper.Get(isolate));
 		binding->replaced.back().SetWeak();
@@ -907,12 +912,14 @@ String Runtime::value_text(v8::Local<v8::Value> value) const {
 }
 
 ImportResolution Runtime::resolve_specifier(const String& specifier, const String& referrer) const {
-	return jsb::resolve_import(specifier, referrer, imports);
+	return jsb::resolve_import(specifier, referrer, *current_module_settings());
 }
 
 String Runtime::prelude_path() const {
 	String prelude = godot::ProjectSettings::get_singleton()->get_setting("typescript/prelude", String());
-	return prelude.is_empty() ? String() : resolve_specifier(prelude, "res://").path;
+	if (prelude.is_empty()) return String();
+	ImportResolution resolution = resolve_specifier(prelude, "res://");
+	return resolution.outcome == ImportOutcome::Script ? resolution.path : String();
 }
 
 String Runtime::path_of_module(v8::Local<v8::Module> module) const {
@@ -957,12 +964,12 @@ v8::MaybeLocal<v8::Module> Runtime::compile_module(const String& source, const S
 	return scope.Escape(module);
 }
 
-bool Runtime::strip_types(const String& source, const String& path, String& stripped, String& error) {
+bool Runtime::strip_types(const String& source, const String& path, StripMode mode, String& stripped, String& error) {
 	if (type_stripper == nullptr) {
 		error = path + String(": the JavaScript runtime has shut down");
 		return false;
 	}
-	return type_stripper->strip(source, path, stripped, error);
+	return type_stripper->strip(source, path, mode, stripped, error);
 }
 
 v8::MaybeLocal<v8::Module> Runtime::module_at(const String& path, String& error) {
@@ -1080,6 +1087,12 @@ void construct_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 			return throw_type_error(isolate, message.c_str());
 		}
 		owner = godot::gdextension_interface::classdb_construct_object2(runtime->classes[index].name._native_ptr());
+		// Null, after Godot's own error, when the running build lacks a class the API lists (no export template has
+		// LightmapperRD): every call below would crash on it.
+		if (owner == nullptr) {
+			std::string message = std::string(entry.name) + " could not be constructed";
+			return throw_type_error(isolate, message.c_str());
+		}
 		created = true;
 		int64_t postinitialize = godot::Object::NOTIFICATION_POSTINITIALIZE;
 		GDExtensionBool reversed = 0;
@@ -1136,8 +1149,23 @@ void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
 		if (loader->exists(path)) modules.push_back(path);
 	godot::Dictionary manifest;
 	manifest["modules"] = modules;
-	manifest["expected_to_fail"] = godot::ProjectSettings::get_singleton()->get_setting("typescript/modules/expected_to_fail", godot::PackedStringArray());
+	godot::PackedStringArray expected_to_fail;
+	for (const std::string& path : current_module_settings()->expected_to_fail) expected_to_fail.push_back(string_from_utf8(path));
+	manifest["expected_to_fail"] = expected_to_fail;
 	info.GetReturnValue().Set(to_js(manifest));
+}
+
+// G.$add_pack_modules(pack): merges a mounted pack's declarations and modules (merge_pack_declarations), and returns
+// its modules for add_pack_modules (src/js/modules.js) to evaluate; throws, merging nothing, when the pack doesn't fit.
+void add_pack_modules(const v8::FunctionCallbackInfo<v8::Value>& info) {
+	v8::Isolate* isolate = info.GetIsolate();
+	String error;
+	godot::PackedStringArray modules = godot::merge_pack_declarations(string_from_js(isolate, info[0]), error);
+	if (!error.is_empty()) {
+		isolate->ThrowException(v8::Exception::Error(string_to_js(isolate, error)));
+		return;
+	}
+	info.GetReturnValue().Set(to_js(modules));
 }
 
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -1153,9 +1181,23 @@ void lazy_class(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& 
 
 void lazy_singleton(v8::Local<v8::Name>, const v8::PropertyCallbackInfo<v8::Value>& info) {
 	int index = info.Data().As<v8::Integer>()->Value();
-	StringName name(singletons[index].name);
-	GDExtensionObjectPtr owner = godot::gdextension_interface::global_get_singleton(name._native_ptr());
+	const SingletonEntry& entry = singletons[index];
+	StringName name(entry.name);
 	Runtime* runtime = Runtime::existing();
+	// The godot module's evaluation reads every singleton, and Godot prints an error for one it refuses: an editor
+	// singleton outside the editor, or one this build lacks.
+	godot::Engine* engine = godot::Engine::get_singleton();
+	bool editor_only_in_game = entry.class_index >= 0 && jsb::classes[entry.class_index].editor_only && !engine->is_editor_hint();
+	if (editor_only_in_game || !engine->has_singleton(name)) {
+		v8::Isolate* isolate = info.GetIsolate();
+		v8::Local<v8::Context> local = runtime->local_context();
+		v8::Local<v8::Value> make_stand_in = runtime->namespace_object.Get(isolate)->Get(local, v8::String::NewFromUtf8Literal(isolate, "$singleton_stand_in")).ToLocalChecked();
+		v8::Local<v8::Value> arguments[2] = {v8::String::NewFromUtf8(isolate, entry.name).ToLocalChecked(), v8::Boolean::New(isolate, editor_only_in_game)};
+		v8::Local<v8::Value> stand_in;
+		if (make_stand_in->IsFunction() && make_stand_in.As<v8::Function>()->Call(local, v8::Undefined(isolate), 2, arguments).ToLocal(&stand_in)) info.GetReturnValue().Set(stand_in);
+		return;
+	}
+	GDExtensionObjectPtr owner = godot::gdextension_interface::global_get_singleton(name._native_ptr());
 	v8::Local<v8::Value> wrapped = runtime->wrap(owner, false);
 	if (wrapped->IsObject()) {
 		v8::Isolate* isolate = info.GetIsolate();
@@ -1186,9 +1228,9 @@ v8::MaybeLocal<v8::Module> resolve_import(v8::Local<v8::Context>, v8::Local<v8::
 	String name = string_from_js(isolate, specifier);
 	if (name == "godot") return runtime->godot_module_local();
 	ImportResolution resolved = runtime->resolve_specifier(name, runtime->path_of_module(referrer));
-	String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script") : resolved.error;
+	String error = import_error_text(resolved);
 	v8::Local<v8::Module> module;
-	if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+	if (resolved.outcome != ImportOutcome::Script || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
 		isolate->ThrowException(v8::Exception::TypeError(string_to_js(isolate, String("import '") + name + String("': ") + error)));
 		return {};
 	}
@@ -1221,8 +1263,8 @@ v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v
 	} else {
 		String referrer = resource_name->IsString() ? string_from_js(isolate, resource_name) : String("res://");
 		ImportResolution resolved = runtime->resolve_specifier(name, referrer);
-		String error = resolved.error.is_empty() ? String("only 'godot', names in the import map, relative paths and res:// scripts can be imported") : resolved.error;
-		if (resolved.path.is_empty() || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
+		String error = import_error_text(resolved);
+		if (resolved.outcome != ImportOutcome::Script || !runtime->module_at(resolved.path, error).ToLocal(&module)) {
 			resolver->Reject(context, v8::Exception::TypeError(string_to_js(isolate, String("import('") + name + String("'): ") + error))).Check();
 			return scope.Escape(resolver->GetPromise());
 		}

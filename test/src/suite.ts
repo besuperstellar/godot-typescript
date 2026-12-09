@@ -112,6 +112,7 @@ import { constructions as unconstructedConstructions } from './unconstructed.ts'
 import { seamTests } from './seam-tests.ts';
 import { announceExpectedError, check, inExport, onTarget, onWeb, equal, near, NO_FORCED_COLLECTION, skip, summary, throws, withLog, withLoggedErrors } from './check.ts';
 import { moduleTests } from './module-tests.ts';
+import { checkPackOnWeb } from './packs/mount-probe.ts';
 import { typeStrippingTests } from './type-stripping-tests.ts';
 import { unicodeTests } from './unicode-tests.ts';
 import { sameValue, valueTypeMethodTests } from './value-type-tests.ts';
@@ -330,6 +331,9 @@ export default class Suite extends Node {
 			await typeStrippingTests();
 			unicodeTests();
 			await seamTests(tree);
+			// Last, since the pack stays mounted. Natively the export check's exported run mounts a pack
+			// (test/export/check.py, check_mounted_pack).
+			if (onWeb()) await checkPackOnWeb(tree, this);
 		} catch (error) {
 			check('the suite ran without an uncaught exception', false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));
 		}
@@ -589,18 +593,32 @@ export default class Suite extends Node {
 		equal("edit() of a script's declared property, plain field and accessor property", [holder.declared.y, holder.vector3.z, holder.countedValue.y], [9, 9, 9]);
 
 		const editableOf = edit(holder) as unknown as Record<string, (block: unknown) => void>;
+		const pinned = new EditHolder();
+		Object.defineProperty(pinned, 'pinned', { value: new Vector2(1, 1), writable: false });
+		const pinnedEditable = edit(pinned) as unknown as Record<string, (block: unknown) => void>;
+		let refusedBlockRan = false;
 		const refusals: [string, () => void, RegExp][] = [
 			['a property that holds no value', () => editableOf.name?.(() => undefined), /EditHolder\.name holds a string, not a value with fields/],
 			["a property the object doesn't have", () => editableOf.missing?.(() => undefined), /EditHolder\.missing holds undefined/],
 			['a block that returns a value', () => editableOf.vector2?.(() => new Vector2(0, 0)), /the block returned a value or a promise/],
 			['an async block', () => editableOf.vector2?.(async (v: { x: number }) => void (v.x = 99)), /the block returned a value or a promise/],
-			['a read-only property whose block changes a field', () => edit(holder).fixed((f) => void (f.x = 2)), /fixed/],
+			// edit() words these two itself, so the text is the same in every engine: the assignment's own TypeError
+			// is worded by each engine, and Safari's doesn't name the property.
+			['a getter with no setter', () => edit(holder).fixed((f) => {
+				refusedBlockRan = true;
+				f.x = 2;
+			}), /^edit\(\): EditHolder\.fixed has no setter, so edit\(\) can't write it back$/],
+			['a property that is not writable', () => pinnedEditable.pinned?.(() => {
+				refusedBlockRan = true;
+			}), /^edit\(\): EditHolder\.pinned is read-only, so edit\(\) can't write it back$/],
 		];
 		for (const [what, action, message] of refusals) {
 			const error = thrownBy(action);
 			check(`edit() of ${what} throws a TypeError saying so`, error instanceof TypeError && message.test(error.message), String(error));
 		}
 		check('a refused block assigned nothing', holder.vector2.x !== 99);
+		check('edit() refuses a property it can\'t assign before running the block', !refusedBlockRan);
+		pinned.free();
 
 		const saved = holder.vector2;
 		const savedEditable = edit(holder);
@@ -1039,7 +1057,15 @@ export default class Suite extends Node {
 		equal('runtime_statistics names the engine', statistics.engine, onWeb() ? 'browser' : 'v8');
 		check('runtime_statistics reports the release queue', typeof statistics.release.released === 'number' && typeof statistics.release.release_usec === 'number' && typeof statistics.release.queue === 'number' && typeof statistics.release.queue_max === 'number');
 		check('runtime_statistics counts the Callables held', typeof statistics.function_callables === 'number' && statistics.function_callables >= 0);
-		check('runtime_statistics reports V8\'s heap', statistics.heap !== undefined && statistics.heap.used > 0 && statistics.heap.total >= statistics.heap.used && statistics.heap.limit > 0);
+		const heapReported = statistics.heap !== undefined && statistics.heap.used > 0 && statistics.heap.total >= statistics.heap.used && statistics.heap.limit > 0;
+		onTarget('runtime_statistics reports V8\'s heap', {
+			native: () => check('runtime_statistics reports V8\'s heap', heapReported),
+			// Only Chromium's browsers give a page performance.memory; Firefox and Safari give it no size of their heap.
+			web: () => {
+				const pageHasHeap = (globalThis as { performance?: { memory?: unknown } }).performance?.memory !== undefined;
+				check('runtime_statistics reports the heap exactly where the page has performance.memory', pageHasHeap ? heapReported : statistics.heap === undefined, JSON.stringify(statistics.heap));
+			},
+		});
 		onTarget('runtime_statistics reports V8\'s collections by type', {
 			native: () => equal('runtime_statistics reports V8\'s collections by type', Object.keys(statistics.collections?.by_type ?? {}).sort(), ['incremental_marking', 'mark_sweep_compact', 'minor_mark_sweep', 'process_weak_callbacks', 'scavenge']),
 			web: () => check('runtime_statistics reports no collections in the browser, which reports none to a page', statistics.collections === undefined),
@@ -1167,6 +1193,7 @@ export default class Suite extends Node {
 		else check('the engine constructs the declared class around a node', false, String(engineMade));
 		attached.free();
 		check('{ tool: true } makes a tool script', (declared.get_script() as Script).is_tool());
+		check('a tool script\'s editor_interface is null in a game', declared.editor_interface === null);
 		const gdscript = gdscriptObject(GDSCRIPT_DECLARED, new Node2D());
 		const rpcConfig = (declared.get_script() as Script).get_rpc_config();
 		equal('static rpc gives the rpc config GDScript\'s @rpc gives', rpcConfig, (gdscript.get_script() as Script).get_rpc_config());
@@ -1183,9 +1210,12 @@ export default class Suite extends Node {
 		declared.hit.emit(3, 'spike', 'sharp');
 		equal('a signal field emits its signal', hits, [3, 'spike', 'sharp']);
 		check('a signal field is a Signal of the object', declared.hit instanceof Signal && declared.hit.name === 'hit' && declared.hit.object === declared);
-		throws('a signal field can\'t be assigned', () => {
+		// Every engine throws a TypeError for an assignment to a read-only property in strict mode, each worded its own
+		// way, so the check reads only the class.
+		const assignedSignal = thrownBy(() => {
 			(declared as { hit: unknown }).hit = null;
-		}, /read only/);
+		});
+		check('a signal field can\'t be assigned', assignedSignal instanceof TypeError, String(assignedSignal));
 		const reader = gdscriptObject(['extends RefCounted', 'func kind(node: Object, name: String) -> int:', '\treturn typeof(node.get(name))', 'func press(node: Object) -> void:', '\tnode.get("shout").call()'], new RefCounted());
 		const TYPE_SIGNAL = 26;
 		const TYPE_CALLABLE = 25;
@@ -1201,6 +1231,7 @@ export default class Suite extends Node {
 		equal('a subclass\'s signals add to its base class\'s', scriptSignals(child), ['hit: damage source note', 'healed: ']);
 		equal('a subclass\'s static rpc adds to its base class\'s', Object.keys((child.get_script() as Script).get_rpc_config() as object), ['ping', 'move', 'heal']);
 		check('a subclass inherits { tool: true }', (child.get_script() as Script).is_tool());
+		check('a subclass of a tool script declared without flags has editor_interface, null in a game', child.editor_interface === null);
 		let healed = 0;
 		child.healed.connect(() => (healed += 1));
 		child.healed.emit();
@@ -1211,6 +1242,7 @@ export default class Suite extends Node {
 		const initialized = new FieldInitializers();
 		equal('a field initialiser reads a declared default in an object made with new', initialized.doubled, 6);
 		equal('a field initialiser reads a declared signal', initialized.hitName, 'hit');
+		check('a script without { tool: true } has no editor_interface', !('editor_interface' in initialized));
 		const constructed = new Node();
 		constructed.set_script(initialized.get_script());
 		const engineInitialized = instance_from_id(constructed.get_instance_id());

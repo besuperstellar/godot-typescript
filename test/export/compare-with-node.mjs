@@ -14,9 +14,10 @@ if (!packageFolder || !sourceFolder || !exportedFolder) {
 const amaro = createRequire(import.meta.url)(join(packageFolder, 'dist/index.js'))
 const version = JSON.parse(readFileSync(join(packageFolder, 'package.json'), 'utf8')).version
 
+// test/src/excluded/ holds only files typescript/modules/exclude leaves out, which no export holds.
 const sources = readdirSync(sourceFolder, { recursive: true })
   .map(String)
-  .filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts'))
+  .filter(name => name.endsWith('.ts') && !name.endsWith('.d.ts') && !name.startsWith('excluded/'))
   .sort()
 const different = []
 for (const name of sources) {

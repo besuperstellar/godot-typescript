@@ -15,6 +15,8 @@
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "script_files.h"
+
 using godot::String;
 
 namespace jsb {
@@ -44,11 +46,6 @@ std::string utf8_from_view(const v8_inspector::StringView& view) {
 		}
 	}
 	return text;
-}
-
-std::string utf8_std_string(const String& text) {
-	godot::CharString utf8 = text.utf8();
-	return std::string(utf8.get_data(), static_cast<size_t>(utf8.length()));
 }
 
 std::string percent_encoded_path(const std::string& path) {
