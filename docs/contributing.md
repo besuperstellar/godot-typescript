@@ -93,7 +93,7 @@ stalls it. Queue each release and release within typescript/release_budget_ms a 
 
 ### What CI runs
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It builds the Linux library and runs `make test` and `make test-debugger` on it. It also runs the exports for Linux, macOS and the web, the hello game's APK, and the comparison of the hello game's screenshots. The web's suite runs in headless Chrome, Firefox and WebKit, as on a Mac. A cold build takes 8 to 18 minutes. With its caches warm, the job takes under 2 minutes.
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. It builds the Linux library and runs `make test` and `make test-debugger` on it. It also runs the Linux, macOS and web exports, and compares the hello game's screenshots. It exports the hello game's and the test project's APKs and checks them, with no device. The web's suite runs in headless Chrome, Firefox and WebKit, as on a Mac. A cold build takes 8 to 18 minutes. With its caches warm, the job takes under 2 minutes.
 
 ## The tests
 
@@ -147,7 +147,7 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 
 On the web, `test/web/run_browser.mjs` opens each page in a headless browser through Playwright. The suite runs in Chrome, Firefox and WebKit, which is Safari's engine. The hello game runs in Chrome only, so its screenshots are Chrome's. To run the suite in fewer browsers, name them in `BROWSERS=`, as in `BROWSERS=chromium`.
 
-Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports and checks the hello game's APK, with no device.
+Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports the hello game's APK and the test project's, and checks each with `addon/checks/apk_typescript.py`, with no device. The test project's APK leaves out `.ts` files with `typescript/modules/exclude` and an editor plugin with `exclude_filter`, as a game does.
 
 An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web.
 
@@ -165,6 +165,14 @@ You can run on an Android device attached by USB with USB debugging on, or on an
 | `make debug-device` | the debugger demo, waiting for a debugger on port 9229 |
 
 `DEVICE=emulator` or `DEVICE=<serial>` picks another device. An Android app has no command line. So the runner (`test/android/run_on_android.py --help`) exports the test project once, and gives each run a copy of the APK with its own arguments.
+
+To export the test project's APK and check it without a device, run:
+
+```sh
+python3 test/android/run_on_android.py --export-only
+```
+
+It exports again only when the project or a library changed since the last export. `make test-export PLATFORMS=android` runs it for the test project.
 
 ### The debugger
 

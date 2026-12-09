@@ -137,7 +137,7 @@ You'll need Godot 4.7.2 on your `PATH` as `godot`, and Node 24 for `tsc`.
 
    It prints `TypeScript: declarations of 1 scripts (1 modules) written`. After the `mkdir` line, you can open the project in the editor instead of running the second command. The editor writes the list too.
 
-   Write the list again after you add or rename a script, with the second command or by opening the editor. Until then, a run warns that the new script `was evaluated when Godot first needed it` and that the module list is out of date. Exports write the list themselves.
+   Step 1's `modules/evaluate_at_start` evaluates the modules this list names. Write the list again after you add or rename a script, with the second command or by opening the editor. Until then, a run warns that the new script `was evaluated when Godot first needed it` and that the module list is out of date. An export doesn't use the list. It keeps its own record of the modules it ships.
 
 6. Run the scene with `godot --path .`, or press Run (F5) in the editor. A white circle drifts right, and the console prints `ball ready at 100, speed 60`.
 

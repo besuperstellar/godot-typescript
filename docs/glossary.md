@@ -19,12 +19,13 @@ Here are some of the definitions of the concepts we use in godot-typescript. Mos
 - **Module.** Any script, or a `.ts` a script imports.
 - **Tool script.** A script whose `script()` flags say `tool: true`. It runs in the editor and in the game, and reaches the editor through `this.editor_interface`.
 - **Stand-in.** The object the `godot` module holds for a singleton the run can't have, such as `EditorInterface` in a game. Using it throws, naming why.
-- **Module list.** The declarations file's `modules`, every script in the project, with the modules of each pack `add_pack_modules` added. `evaluate_ahead` picks the modules it evaluates from it.
-- **Declarations file.** `res://.godot/typescript/declarations.json`, which holds each script's declarations and the project's module list.
+- **Module list.** The modules a game can evaluate before Godot asks for their scripts. The function `evaluate_ahead` picks from it, and so does the project setting `typescript/modules/evaluate_at_start`. Outside an export, the list is every script in the project, the declarations file's `modules`. In an export, it's every module the export shipped, a script's imports included. A native export finds them by listing its fingerprint files, and a web export writes them into its `typescript/loader.js`. Each pack the game adds with `add_pack_modules` puts its modules on the list too.
+- **Declarations file.** `res://.godot/typescript/declarations.json`. It holds each script's declarations, such as its properties, signals and methods, so Godot can ask about a script off the main thread. Outside an export, it also holds the module list.
 - **Main build.** An export a game ships whole, which packs are mounted into.
 - **Pack.** An export of part of the project, made to be mounted into one main build, holding only the modules that build lacks. Its preset names the main build with `typescript/pack/main_preset` or `typescript/pack/main_fingerprints`.
-- **Fingerprint.** A hash of a module's code that ignores comments, whitespace and types. It's the SHA-256 of amaro's version and its `transform` mode output. Every export ships each module's fingerprint beside it.
-- **Fingerprints file.** The list of a main build's modules and their fingerprints, which its export writes into the project and beside the export. A pack export reads it.
+- **Fingerprint.** A hash of a module's code that ignores comments, whitespace and types. It's the SHA-256 of the version of amaro, the editor's type stripper, and of the module as amaro's `transform` mode prints it. A main build's export ships each module's fingerprint in a fingerprint file.
+- **Fingerprint file.** The file a main build's export adds for each module it ships, at `res://.godot/typescript/fingerprints/<path under res://>`, holding the module's fingerprint. The fingerprint files are the export's record of the modules it shipped. Unlike the fingerprints file, there's one per module, and it's inside the export.
+- **Fingerprints file.** The list of a main build's modules and their fingerprints, which its export writes into the project, at `res://.godot/typescript/main-builds/<preset>.json`, and beside the export. A pack export reads it.
 - **Side module.** A wasm library that Emscripten's dynamic linker loads into a main module, as the extension loads into Godot's web build.
 - **dlink.** Godot's web export templates built to load side modules, which a preset with Extensions Support uses.
 - **libnode.** A build of Node as a static library. The extension links only V8 and ICU from it.

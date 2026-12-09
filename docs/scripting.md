@@ -551,13 +551,19 @@ export default class LevelLoader extends script(Node, {}) {
 
 ### Keep the module list up to date
 
-The module list comes from `res://.godot/typescript/declarations.json`. The editor, every export and `godot --headless --editor --path . -- --write-declarations` write it.
+`evaluate_ahead` and `typescript/modules/evaluate_at_start` pick modules from the module list, in `res://.godot/typescript/declarations.json`. After you add or rename a script, open the project in the editor, or write the list from the project's folder:
 
-After you add or rename a script, open the editor or run that command. Until then, the list lacks the new script, and a run warns that it `was evaluated when Godot first needed it`. When the script's folder is in `typescript/modules/evaluate_at_start`, the warning also says why:
+```sh
+godot --headless --editor --path . -- --write-declarations
+```
+
+Until then, the list lacks the new script, and a run warns that it `was evaluated when Godot first needed it`. When the script's folder is in `typescript/modules/evaluate_at_start`, the warning also says why:
 
 ```text
 The module list in res://.godot/typescript/declarations.json is out of date: open the project in the editor, or run godot --headless --editor --path <project> -- --write-declarations
 ```
+
+An export doesn't use this list. It keeps its own record of the modules it ships, so its list can't go out of date.
 
 ### Set up a prelude and an import map
 

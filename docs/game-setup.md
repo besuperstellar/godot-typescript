@@ -43,7 +43,16 @@ make install ADDON_DIR=../my-game/addons/typescript PLATFORMS="macos web android
 
 ### Import the project the first time
 
-List the extension and write the project's module list as in the README's [Try it](../README.md#try-it), step 5. Listing the extension first avoids a crash in Godot 4.7.2's first import ([contributing.md](contributing.md#godot-472s-first-import-crash)). Write the list again after you add or rename a script. Exports write it themselves.
+From your game's folder, list the extension in Godot's extension list, then import the project and write its module list:
+
+```sh
+mkdir -p .godot && echo res://addons/typescript/typescript.gdextension > .godot/extension_list.cfg
+godot --headless --editor --path . -- --write-declarations
+```
+
+Listing the extension first avoids a crash in Godot 4.7.2's first import ([contributing.md](contributing.md#godot-472s-first-import-crash)). The module list, in `.godot/typescript/declarations.json`, names the modules that `typescript/modules/evaluate_at_start` and `evaluate_ahead` can evaluate before a scene needs them ([scripting.md](scripting.md#keep-the-module-list-up-to-date)).
+
+Write the list again after you add or rename a script, with the second command or by opening the editor. An export doesn't use the list. It keeps its own record of the modules it ships.
 
 Note that `godot --headless --path . --import` imports too, but doesn't write a new script into the list.
 
@@ -397,20 +406,27 @@ It exits 2 when given no command, and otherwise with Godot's own exit code. It a
 
 ### Check an Android export
 
-After an Android export, check the APK with `checks/apk_typescript.py`. Run it in the project's folder:
+After an Android export, check the APK with `checks/apk_typescript.py`. Give it the APK's path and nothing else:
 
 ```sh
-python3 addons/typescript/checks/apk_typescript.py build/android/game.apk --preset Android
+python3 addons/typescript/checks/apk_typescript.py build/android/game.apk
 ```
+
+It prints `TypeScript: library present, extension listed, 5/5 modules, declarations present` and exits 0. Otherwise it prints a `FAIL:` line per problem and exits 1. It exits 2 when it can't read the APK, or when given an argument it doesn't take, such as `--preset`.
+
+The export adds one small file for each module it ships, under `assets/.godot/typescript/fingerprints/` in the APK, holding that module's fingerprint. The check reads these fingerprint files to learn which modules the APK should hold. So it needs no preset, and it doesn't count a module your preset's `exclude_filter` or `typescript/modules/exclude` leaves out as missing. These per-module files aren't the fingerprints file a pack export reads ([Keep each release's fingerprints file](#keep-each-releases-fingerprints-file)), which lists every module and stays outside the APK.
 
 It checks that:
 
 - the library is in `lib/arm64-v8a/`, with 16 KB aligned segments
 - the extension is in the APK's extension list
-- every script the preset exports is there under its own path
-- the declarations file says the scripts are stripped.
+- the declarations file is there, and says the scripts are stripped
+- each module with a fingerprint file is there under its own path
+- the APK holds no other `.ts`, and no `.ts.remap` or `amaro/` file
 
-It prints `TypeScript: library present, extension listed, 5/5 scripts, declarations present`. Otherwise it prints a `FAIL:` line per problem and exits 1. It exits 2 when it can't read the preset.
+A missing declarations file means the exporting editor didn't load the extension, and left every module out.
+
+Note that the check can't see a module the export never received. A preset that exports selected scenes leaves out a module only `import()` loads ([Export selected scenes and packs](#export-selected-scenes-and-packs)), and its APK passes the check without that module.
 
 Both checks use only Python 3's standard library, so they run wherever Godot exports.
 
