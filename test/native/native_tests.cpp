@@ -300,6 +300,13 @@ void check_export_kind() {
 			jsb::fingerprint_path("res://src/a.ts") == "res://.godot/typescript/fingerprints/src/a.ts" &&
 					jsb::pack_entry_path("levels", "res://pack/b.ts") == "res://.godot/typescript/packs/levels/pack/b.ts.json" &&
 					jsb::pack_header_path("levels") == "res://.godot/typescript/packs/levels.json");
+	check("a fingerprint file's path gives its module back", jsb::fingerprint_module(jsb::fingerprint_path("res://src/a.ts")) == "res://src/a.ts" &&
+			!jsb::fingerprint_module("res://.godot/typescript/fingerprints/") && !jsb::fingerprint_module("res://src/a.ts") &&
+			!jsb::fingerprint_module(jsb::pack_entry_path("levels", "res://pack/b.ts")));
+	std::vector<std::string> main_build = jsb::main_build_modules({jsb::fingerprint_path("res://src/b.ts"), jsb::pack_header_path("levels"),
+			jsb::fingerprint_path("res://a.ts"), jsb::pack_entry_path("levels", "res://pack/b.ts"), jsb::fingerprint_path("res://src/a/c.ts")});
+	check("the main build's modules are its fingerprint files' modules, sorted, and no other file's",
+			main_build == std::vector<std::string>{"res://a.ts", "res://src/a/c.ts", "res://src/b.ts"}, joined(main_build));
 	check("the fingerprinted text starts with amaro's version", godot::fingerprint_text("1.1.9", "x;\n") == "amaro 1.1.9\nx;\n");
 }
 

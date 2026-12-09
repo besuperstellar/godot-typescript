@@ -32,7 +32,25 @@ std::string staleness_text(Staleness staleness) {
 }
 
 std::string fingerprint_path(const std::string& module) {
-	return std::string(FOLDER) + "fingerprints/" + under_res(module);
+	return fingerprints_folder() + under_res(module);
+}
+
+std::string fingerprints_folder() {
+	return std::string(FOLDER) + "fingerprints/";
+}
+
+std::optional<std::string> fingerprint_module(const std::string& file) {
+	std::string folder = fingerprints_folder();
+	if (!file.starts_with(folder) || file.size() == folder.size()) return std::nullopt;
+	return "res://" + file.substr(folder.size());
+}
+
+std::vector<std::string> main_build_modules(const std::vector<std::string>& fingerprint_files) {
+	std::vector<std::string> modules;
+	for (const std::string& file : fingerprint_files)
+		if (std::optional<std::string> module = fingerprint_module(file)) modules.push_back(*module);
+	std::sort(modules.begin(), modules.end());
+	return modules;
 }
 
 std::string pack_header_path(const std::string& pack) {

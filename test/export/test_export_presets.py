@@ -38,9 +38,11 @@ class ExportPresetsTest(unittest.TestCase):
         indexes = re.findall(r"^\[preset\.(\d+)\]$", export_presets.export_presets(), re.MULTILINE)
         self.assertEqual(indexes, [str(index) for index in range(14)])
 
-    def test_every_target_leaves_the_pack_out_and_each_pack_names_the_android_main_build(self):
+    def test_every_target_leaves_the_pack_and_the_editor_plugin_out_and_each_pack_names_the_android_main_build(self):
         for name in export_presets.PRESET_NAMES.values():
-            self.assertIn("pack/*", re.search(r'^exclude_filter="([^"]*)"$', preset_section(name), re.MULTILINE).group(1))
+            exclude_filter = re.search(r'^exclude_filter="([^"]*)"$', preset_section(name), re.MULTILINE).group(1)
+            self.assertIn("pack/*", exclude_filter)
+            self.assertIn("addons/ts_plugin/*", exclude_filter)
         for name in export_presets.PACKS:
             self.assertIn('typescript/pack/main_preset="Android"', preset_section(name))
         self.assertIn('export_files=PackedStringArray("res://pack/thing.tscn")', preset_section("Pack"))

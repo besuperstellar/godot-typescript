@@ -54,6 +54,7 @@ export async function moduleTests(): Promise<void> {
 	tsconfigExcludesWhatTheProjectExcludes();
 	importsAreDependencies();
 	await modulesEvaluatedAhead();
+	await leftOutModulesAreNotEvaluatedAhead();
 	await modulesEvaluatedOtherwise();
 	moduleListOutOfDate();
 }
@@ -166,6 +167,15 @@ function moduleListOutOfDate(): void {
 	} finally {
 		DirAccess.remove_absolute(path);
 	}
+}
+
+// Each target's preset excludes the test project's TypeScript editor plugin, res://addons/ts_plugin/ (EXCLUDE_FILTERS
+// in test/export/export_presets.py). evaluate_ahead picks from the module list, which in an export holds only the
+// modules the export shipped, so it must find none of the plugin's modules.
+async function leftOutModulesAreNotEvaluatedAhead(): Promise<void> {
+	const name = 'evaluate_ahead finds no module the export left out';
+	if (!inExport()) return skip(name, 'only an export leaves res://addons/ts_plugin/ out');
+	equal(name, await evaluate_ahead(['res://addons/ts_plugin/']), { evaluated: [], failed: {} });
 }
 
 // A module the engine evaluated other than ahead (as another's static import, or through import()) counts as

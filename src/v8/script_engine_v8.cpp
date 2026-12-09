@@ -28,9 +28,9 @@ ScriptClass& slot_of(Runtime* rt, script_engine::ClassRef script_class) {
 	return *rt->script_classes[static_cast<size_t>(script_class)];
 }
 
-// The warning for a module evaluated on demand. One that typescript/modules/evaluate_at_start names but the
-// declarations file's module list lacks was added since the list was written, and listing its folder again would not
-// help.
+// The warning for a module evaluated on demand. Outside an export, a module that typescript/modules/evaluate_at_start
+// names but listed_modules (godot::module_manifest's) lacks was added after the editor wrote the declarations file, so
+// the warning asks for a new declarations file instead of for the module's folder in evaluate_at_start.
 String evaluated_on_demand_warning(const String& path, const std::vector<std::string>& evaluate_at_start, const PackedStringArray& listed_modules) {
 	String warning = path + String(" was evaluated when Godot first needed it");
 	if (folders_and_files_name(evaluate_at_start, utf8_std_string(path)) && !listed_modules.has(path))

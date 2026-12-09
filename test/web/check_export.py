@@ -1,10 +1,13 @@
-"""The page part of a web export of the test project (test/web/run.sh runs it after the export): the layout beside
-index.html, the import map before every other <script, one entry per packed module (equal to the files on disk, every
-.ts of the project but res://pack/, which the main presets leave out, and no .js) and each typescript/imports bare
-name, and no other; each module ending with the line that registers it with the page; the loader's manifest equal to
-the packed modules and its start manifest to the prelude and the modules under typescript/modules/evaluate_at_start,
-each preloaded by a link before the loader; the start hook directly after index.js; scripts/.gdignore; and
-typescript/csp-hashes.txt equal to the SHA-256 of each inline <script> and <style>, computed here over the page.
+"""Checks the page part of a web export of the test project. test/web/run.sh runs it after the export.
+
+It checks the layout beside index.html, and that the import map comes before every other <script. The import map holds
+one entry per packed module, each typescript/imports bare name, and godot, and nothing else. The packed modules equal
+the files under scripts/, hold no .js, and include every .ts of the project outside the folders the check skips. Among
+those folders are res://pack/ and res://addons/ts_plugin/, which the main presets leave out. Each module ends with the
+line that registers it with the page. The loader's manifest equals the packed modules. Its start manifest is the prelude
+and the modules under typescript/modules/evaluate_at_start, each preloaded by a link before the loader. The start hook
+comes directly after index.js. It also checks scripts/.gdignore, and that typescript/csp-hashes.txt equals the SHA-256
+of each inline <script> and <style>, computed here over the page.
 
 With --pack, it checks instead a web pack of res://pack/ exported into the same folder after the main export: index.html
 is as the main export wrote it (a copy of it taken before the pack's export), and <pack>.scripts/ holds every module of
@@ -24,6 +27,8 @@ import sys
 from pathlib import Path
 
 INDEX_SCRIPT = '<script src="index.js"></script>'
+# The test project's TypeScript editor plugin, under res://.
+TS_PLUGIN = "addons/ts_plugin/"
 # The static imports of each module the "Web pack" preset exports (res://pack/thing.tscn and what its scripts import),
 # in source order, as the page imports them: a module of the pack relatively, a main module by its res:// path or its
 # typescript/imports name, and godot as written.
@@ -88,9 +93,11 @@ def main(folder: Path, project: Path) -> None:
     sources = sorted("res://" + path.relative_to(project).as_posix() for path in project.rglob("*")
                      if path.suffix == ".ts" and not path.name.endswith(".d.ts") and path.is_file()
                      and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native", "types", "pack")
-                     and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith("src/excluded/"))
+                     and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith(("src/excluded/", TS_PLUGIN)))
     missing = [path for path in sources if path not in modules]
     expect("every module of the project is packed", not missing, f"missing {missing}")
+    plugin = [path for path in modules if path.startswith("res://" + TS_PLUGIN)]
+    expect(f"no module of {TS_PLUGIN}, which the Web preset's exclude filter leaves out, is packed", not plugin, f"{plugin}")
     # test/src/excluded/ holds only files typescript/modules/exclude leaves out.
     excluded = [path for path in modules if path.startswith("res://src/excluded/")]
     expect("no .ts typescript/modules/exclude leaves out is packed", not excluded, f"{excluded}")

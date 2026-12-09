@@ -99,8 +99,10 @@ void put_failed_declarations(const String& path, const String& failure);
 void put_evaluated_module(const String& path);
 // complete_declarations' list of every project module.
 void set_project_modules(const PackedStringArray& modules);
-// The file's `modules` and the mounted packs' merged ones, sorted, also from a file whose entries are stale; with
-// `problem` saying why the file's are missing when there is no file or it can't be read.
+// Returns the module list, sorted, with the mounted packs' merged modules. In an export (a declarations file marked
+// stripped_at_export), the list is the modules the main build's fingerprint files name, listed on the first call.
+// Outside an export, it is the declarations file's `modules`, even when the file's entries are stale. Sets `problem`
+// when there is no declarations file, or it can't be read, or it has another format.
 PackedStringArray module_manifest(String& problem);
 // Main thread: a mounted pack's entries (under res://.godot/typescript/packs/<pack>/) join the table, and its modules
 // the module list, all at once under the table's lock, when the pack fits the running build (jsb::plan_pack_merge).
@@ -109,9 +111,11 @@ PackedStringArray module_manifest(String& problem);
 PackedStringArray merge_pack_declarations(const String& pack, String& error);
 // Whether typescript/modules/expected_to_fail lists the module: it fails on purpose.
 bool is_expected_to_fail(const String& path);
-// The table as the file's text: compact JSON, object keys sorted, with this build's `layer` and `settings`, merged
-// over the file as it is on disk. An export's copy passes true, and is written before it strips any script. With
-// admits_module, the lists hold only the modules it admits: a pack's header admits none.
+// Returns the table as the declarations file's text: compact JSON, object keys sorted, with this build's `layer` and
+// `settings` stamps, merged over the file as it is on disk. An export passes stripped_at_export true. Its copy has no
+// `modules`, because the export writes it before it strips any script, and so before it knows which modules it ships.
+// With admits_module, the file holds only the modules admits_module admits. A pack's header passes one that admits
+// none.
 String declarations_file_text(bool stripped_at_export, const std::function<bool(const String&)>& admits_module = nullptr);
 // The `format`, `layer` and `settings` that mark a file of the extension's (src/shared/extension_files.h) as this
 // build's, and why a file holding `data` isn't ("was written by another build of the extension"; empty when it is).

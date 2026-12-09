@@ -544,9 +544,11 @@ func bench_case() -> void:
 	scene = null
 
 
-# Run in an export (test/export/check.py), whose every .ts holds stripped JavaScript: the shipped declarations file,
-# marked stripped_at_export, answers every script a background load meets, the one whose class extends another
-# script's included, and its module list feeds typescript/modules/evaluate_at_start.
+# Runs in the export test/export/check.py makes. Every .ts in that export holds the JavaScript the export stripped its
+# types to. The shipped declarations file, marked stripped_at_export, answers every script a background load meets,
+# including DERIVED's script, which extends another script's class. The fingerprint files
+# (res://.godot/typescript/fingerprints/) list each module under typescript/modules/evaluate_at_start's folders, so no
+# module the probe loads is evaluated on demand.
 func exported_case() -> void:
 	await nested_case(ResourceLoader.CACHE_MODE_REUSE)
 	var derived: Resource = await load_in_background(DERIVED)

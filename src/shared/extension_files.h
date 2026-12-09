@@ -27,9 +27,17 @@ std::optional<Staleness> declarations_staleness(const ExtensionFileStamp& found,
 // typescript/imports or another prelude", to follow the file's path.
 std::string staleness_text(Staleness staleness);
 
-// res://.godot/typescript/fingerprints/<path under res://>: the fingerprint of an exported module, beside it in the
-// export's pck.
+// res://.godot/typescript/fingerprints/<path under res://>: the fingerprint of a module a main build's export shipped,
+// in the same pck as the module. A main build is the export that packs are mounted into. Only a main build writes
+// fingerprint files, so the folder records exactly the modules that build shipped.
 std::string fingerprint_path(const std::string& module);
+// res://.godot/typescript/fingerprints/: the folder of the fingerprint files.
+std::string fingerprints_folder();
+// The module whose fingerprint is at `file`, or nothing when `file` is no fingerprint file: the inverse of
+// fingerprint_path.
+std::optional<std::string> fingerprint_module(const std::string& file);
+// The module of each fingerprint file among fingerprint_files, sorted; any other file is left out.
+std::vector<std::string> main_build_modules(const std::vector<std::string>& fingerprint_files);
 // res://.godot/typescript/packs/<pack>.json: a pack's header, the declarations file's stamp with no module.
 std::string pack_header_path(const std::string& pack);
 // res://.godot/typescript/packs/<pack>/<path under res://>.json: one module of the pack, its script's declarations
