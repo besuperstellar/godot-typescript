@@ -7,8 +7,8 @@
 # - export-macos: the same exports and runs on macOS arm64, the hello game in the runner's desktop session.
 # - export-web: the web exports (single-threaded, the extension's side module): the suite in headless Chrome, which
 #   draws WebGL 2 with SwiftShader, and in Playwright's Firefox and WebKit; the hello game in Chrome.
-# - apk: the hello game's APK exported and checked by its addon's checks/apk_typescript.py with no device
-#   (make test-export PLATFORMS=android).
+# - apk: the hello game's and the test project's APKs exported and checked by addon/checks/apk_typescript.py, with
+#   no device (make test-export PLATFORMS=android).
 #   No GitHub-hosted runner runs an arm64 Android, so the suite on Android stays a device run.
 # - compare-exports: the hello game's screenshots from Linux, macOS and the web, equal within 2 of 255
 #   (test/export/compare_exports.py on each job's build/test-results/<platform>/). Each target's run already checks
@@ -343,8 +343,8 @@ jobs:
           path: build/test-results/web/
           retention-days: 7
 
-  # The hello game's APK, exported by the Linux editor and checked (make test-export PLATFORMS=android), with no
-  # device. Uploaded for anyone to install by hand.
+  # The hello game's and the test project's APKs, exported by the Linux editor and checked (make test-export
+  # PLATFORMS=android), with no device. The hello game's is uploaded for anyone to install by hand.
   apk:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -426,8 +426,8 @@ jobs:
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
           } >> "$GITHUB_ENV"
 
-      # The exporting editor's library (and the files every platform shares), the Android one, then the APK.
-      - name: The APK, built, exported and checked
+      # The exporting editor's library (and the files every platform shares), the Android one, then the APKs.
+      - name: The APKs, built, exported and checked
         run: |
           ccache -z
           make test-export PLATFORMS=android GODOT="$GODOT"

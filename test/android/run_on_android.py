@@ -15,8 +15,10 @@ from what the APK was exported from. Each run gets a copy of that APK with its o
 --scene becomes the user argument --scene=res://…, which test/launch.tscn, every export's main scene, changes to. The
 exit status is 0 only for a run that printed its end line and, for the suite, failed nothing.
 
---export-only stops after the export: no device, no adb. It checks the APK with the addon's checks/apk_typescript.py
-(the extension's library and its 16 KB alignment, every script and the declarations file) and prints its path.
+--export-only stops after the export, with no device and no adb. It checks the APK with addon/checks/apk_typescript.py,
+the check a game's addon ships, and prints the APK's path. That check covers the extension's library and its 16 KB
+alignment, the APK's extension list, the declarations file, and each module the export's fingerprint files name, one
+file per shipped module.
 
 --inspect and --inspect-brk ask for port 0; the runner reads the port from the app's "Debugger listening" line,
 forwards a port of this computer to it with `adb forward` (a free one, or --local-port: 9229 for
@@ -113,10 +115,11 @@ def export_when_stale() -> None:
 
 
 def check_apk() -> int:
-    """checks/apk_typescript.py on the exported APK, for the test project's Android preset: the library and its
-    alignment, the extension listed, every script and the declarations file."""
+    """Checks the exported APK with the addon's checks/apk_typescript.py: the library and its alignment,
+    typescript.gdextension in the APK's extension list, the declarations file, and each module the export's fingerprint
+    files name. Returns the check's exit status."""
     status = subprocess.run([sys.executable, str(export_presets.ADDON / "checks" / "apk_typescript.py"),
-                             str(EXPORTED_APK), "--preset", PRESET_NAME, "--project", str(PROJECT)]).returncode
+                             str(EXPORTED_APK)]).returncode
     print(f"run_on_android: {'checked' if status == 0 else 'FAILED the check of'} {EXPORTED_APK}", flush=True)
     return status
 

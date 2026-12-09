@@ -1,7 +1,7 @@
 """The export of the test project's scripts: a pack-only Android export (no SDK, no template) holds each .ts under its
 own path, and no .ts.remap, .js, .d.ts, tsconfig.json, amaro or .ts typescript/modules/exclude leaves out; its
 declarations file is marked stripped_at_export and lists no excluded .ts, and each .ts in it equals the pinned amaro package's own strip-only output of the source, run by Node
-(compare-with-node.mjs). The pack then runs the threads probe's exported case on this computer with this Godot and
+(compare-with-node.mjs). addon/checks/apk_typescript.py's module rules pass on it. The pack then runs the threads probe's exported case on this computer with this Godot and
 the built addon, whose type stripper is present: the mark keeps it from stripping the scripts again, and the shipped
 declarations file answers a background load and lists the modules evaluate_at_start evaluates, with the project's .ts
 prelude. An export with a .ts that cannot be stripped exits non-zero, names the file, and leaves nothing at its path.
@@ -35,6 +35,8 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 EXTENSION = PROJECT.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(EXTENSION / "addon" / "checks"))
+import apk_typescript  # noqa: E402
 import export_presets  # noqa: E402
 import run_logs  # noqa: E402
 
@@ -137,6 +139,17 @@ def check_contents(pack: Path) -> None:
             expect(f"each .ts equals amaro {version}'s strip-only output of its source", compared.returncode == 0, compared.stderr)
         finally:
             shutil.rmtree(extracted, ignore_errors=True)
+
+
+def check_module_problems(pack: Path) -> None:
+    """Runs the APK check's module rules on the pack, which holds its res:// files at its root, not under assets/."""
+    with zipfile.ZipFile(pack) as archive:
+        names = set(archive.namelist())
+        declarations = archive.read(DECLARATIONS).decode(errors="replace") if DECLARATIONS in names else ""
+    problems = apk_typescript.module_problems(names, declarations, root="")
+    modules = len(apk_typescript.fingerprinted_modules(names, root=""))
+    expect(f"addon/checks/apk_typescript.py finds each of its {modules} fingerprinted modules, and no other .ts",
+           modules > 0 and not problems, "\n".join(problems))
 
 
 def run_exported(main: Path, scene: str, *user_arguments: str) -> subprocess.CompletedProcess:
@@ -373,6 +386,7 @@ def main() -> None:
     expect("the TypeScript export plugin reads the preset as the export begins", TS_PLUGIN_EXPORT_BEGIN in exported.stdout.splitlines(),
            "\n".join(line for line in exported.stdout.splitlines() if line.startswith("[ts-plugin]")))
     check_contents(pack)
+    check_module_problems(pack)
     main_fingerprints = check_fingerprints(pack)
     check_exported_run(pack)
     check_refused()
