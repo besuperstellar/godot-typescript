@@ -60,7 +60,7 @@ help:
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
-	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's APK, checked)"
+	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
 	@echo "make bench                   BunnyMark and the single operations, GDScript against TypeScript"
 	@echo "make test-device [RUN=suite|bench|debugger] [DEVICE=usb|emulator|<serial>]  on an Android device"

@@ -373,6 +373,11 @@ struct Table {
 	Dictionary file_failed;
 	Array file_modules;
 	bool file_stripped_at_export = false;
+	// An export's module list: the modules of the main build's fingerprint files (jsb::fingerprints_folder()), which
+	// module_manifest lists once. An export's file lists no modules, since the export writes it before it knows which
+	// modules it ships.
+	bool main_build_modules_listed = false;
+	PackedStringArray main_build_modules;
 	HashMap<String, std::shared_ptr<const ScriptDeclarations>> file_decoded;
 	HashMap<String, String> file_hashes; // FileAccess::get_sha256 of each source, once per process
 	// The mounted packs' entries and modules (merge_pack_declarations), kept apart from the file's: a re-read of the
@@ -463,8 +468,9 @@ void read_file_locked() {
 	} else if (staleness)
 		table().file_problem = String("has a stale entry: ") + path + " " + why;
 	table().statistics_read_usec = static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - started);
-	// The list of the project's modules, and whether an export stripped the scripts, depend on neither the layer nor
-	// the settings.
+	// The editor's module list and the stripped_at_export mark don't depend on the file's `layer` or `settings` stamp,
+	// so a file stale by either still gives them. An export's file has no `modules`: module_manifest lists the
+	// fingerprint files instead.
 	if (table().manifest_problem.is_empty()) {
 		table().file_modules = data.get("modules", Array());
 		table().file_stripped_at_export = bool(data.get("stripped_at_export", false));
@@ -607,19 +613,6 @@ bool scripts_stripped_at_export() {
 	return table().file_stripped_at_export;
 }
 
-PackedStringArray module_manifest(String& problem) {
-	std::lock_guard<std::mutex> lock(table_mutex);
-	read_file_locked();
-	problem = table().manifest_problem;
-	HashSet<String> listed;
-	for (int64_t at = 0; at < table().file_modules.size(); ++at) listed.insert(table().file_modules[at]);
-	for (const String& module : table().pack_modules) listed.insert(module);
-	PackedStringArray modules;
-	for (const String& module : listed) modules.push_back(module);
-	modules.sort();
-	return modules;
-}
-
 namespace {
 
 // Each file under `folder`, through any number of folders.
@@ -637,6 +630,45 @@ Variant parsed_json_file(const String& path) {
 	return json->get_data();
 }
 
+}
+
+PackedStringArray module_manifest(String& problem) {
+	bool list_main_build = false;
+	{
+		std::lock_guard<std::mutex> lock(table_mutex);
+		read_file_locked();
+		list_main_build = table().file_stripped_at_export && !table().main_build_modules_listed;
+	}
+	// Loader threads take table_mutex in look_up_declarations, and on Android a folder's listing goes through the
+	// AssetManager, so module_manifest lists the fingerprint files without holding table_mutex.
+	PackedStringArray main_build;
+	if (list_main_build) {
+		uint64_t started = Time::get_singleton()->get_ticks_usec();
+		String folder = jsb::string_from_utf8(jsb::fingerprints_folder());
+		PackedStringArray files;
+		files_under(folder, files);
+		std::vector<std::string> fingerprint_files;
+		for (const String& file : files) fingerprint_files.push_back(jsb::utf8_std_string(file));
+		for (const std::string& module : jsb::main_build_modules(fingerprint_files)) main_build.push_back(jsb::string_from_utf8(module));
+		double milliseconds = static_cast<double>(Time::get_singleton()->get_ticks_usec() - started) / 1000.0;
+		UtilityFunctions::print_verbose("TypeScript: listed ", main_build.size(), " modules from ", folder, " in ", String::num(milliseconds, 2), " ms");
+	}
+	std::lock_guard<std::mutex> lock(table_mutex);
+	if (list_main_build && !table().main_build_modules_listed) {
+		table().main_build_modules = main_build;
+		table().main_build_modules_listed = true;
+	}
+	problem = table().manifest_problem;
+	HashSet<String> listed;
+	if (table().file_stripped_at_export)
+		for (const String& module : table().main_build_modules) listed.insert(module);
+	else
+		for (int64_t at = 0; at < table().file_modules.size(); ++at) listed.insert(table().file_modules[at]);
+	for (const String& module : table().pack_modules) listed.insert(module);
+	PackedStringArray modules;
+	for (const String& module : listed) modules.push_back(module);
+	modules.sort();
+	return modules;
 }
 
 PackedStringArray merge_pack_declarations(const String& pack, String& error) {
@@ -759,7 +791,7 @@ String declarations_file_text(bool stripped_at_export, const std::function<bool(
 	data["format"] = DECLARATIONS_FORMAT;
 	data["layer"] = String(jsb::layer_source_hash);
 	data["settings"] = settings_hash();
-	data["modules"] = sorted;
+	if (!stripped_at_export) data["modules"] = sorted;
 	data["scripts"] = scripts;
 	data["failed"] = failed;
 	if (stripped_at_export) data["stripped_at_export"] = true;

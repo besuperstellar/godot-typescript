@@ -1,25 +1,32 @@
-"""The export of the test project's scripts: a pack-only Android export (no SDK, no template) holds each .ts under its
-own path, and no .ts.remap, .js, .d.ts, tsconfig.json, amaro or .ts typescript/modules/exclude leaves out; its
-declarations file is marked stripped_at_export and lists no excluded .ts, and each .ts in it equals the pinned amaro package's own strip-only output of the source, run by Node
-(compare-with-node.mjs). The pack then runs the threads probe's exported case on this computer with this Godot and
-the built addon, whose type stripper is present: the mark keeps it from stripping the scripts again, and the shipped
-declarations file answers a background load and lists the modules evaluate_at_start evaluates, with the project's .ts
-prelude. An export with a .ts that cannot be stripped exits non-zero, names the file, and leaves nothing at its path.
-A pack of one scene (export_presets.SCENE_PACKS) holds its script and every module the script imports, also when
-Godot's cached dependencies are empty, but no module the preset's exclude filter names, and no .ts that doesn't exist.
-A cache with every .ts's dependencies emptied and no dependency-scan.json is filled again by the next two editor
-starts. The main export holds each module's fingerprint, and writes the same fingerprints file into the project and
-beside the pack. The "Pack" preset (export_presets.PACKS) then exports res://pack/ against it: the pack holds its
-modules, its header and an entry per module, which lists the main modules it relies on with their fingerprints, and no
-module of the main build and no declarations file. Every other pack export fails, naming the fix: before the main
+"""Exports the test project, and checks what each export holds and how it runs. It exports the main build, its scene
+packs (export_presets.SCENE_PACKS) and its packs (export_presets.PACKS) with this Godot.
+
+The main build is a pack-only Android export, which needs no SDK and no template. It holds each .ts under its own path.
+It holds no .ts.remap, .js, .d.ts or tsconfig.json, and nothing of amaro, the type stripper. It holds no .ts that the
+typescript/modules/exclude setting leaves out, and no file of test/addons/ts_plugin/, which the preset's exclude filter
+leaves out. Its declarations file is marked stripped_at_export, and lists no module and no excluded .ts. Each .ts in it
+equals the pinned amaro package's strip-only output of the source, run by Node (compare-with-node.mjs), and
+addon/checks/apk_typescript.py's module rules pass on it. The main build then runs the threads probe's exported case on
+this computer with this Godot and the built addon, whose type stripper is present: the stripped_at_export mark keeps it
+from stripping the scripts again, the shipped declarations file answers a background load, and the fingerprint files
+list the modules the typescript/modules/evaluate_at_start setting evaluates, with the project's .ts prelude. An export
+with a .ts that cannot be stripped exits non-zero, names the file, and leaves nothing at its path. A pack of one scene
+(export_presets.SCENE_PACKS) holds its script and every module the script imports, also when Godot's cached dependencies
+are empty, but no module the preset's exclude filter names, and no .ts that doesn't exist. A cache with every .ts's
+dependencies emptied and no dependency-scan.json is filled again by the next two editor starts. The main export holds
+each module's fingerprint and no other, and writes the same fingerprints file into the project and beside the pack. The
+"Pack" preset (export_presets.PACKS) then exports res://pack/ against it: the pack holds its modules, its header and an
+entry per module, which lists the main modules it relies on with their fingerprints, and no module of the main build, no
+fingerprint file and no declarations file. The check's other pack exports each fail and name the fix: before the main
 build's fingerprints file exists, with that file from another build, with both pack options set, with an import of a
 missing file or of a module the pack's preset excludes, and after a main module the pack relies on changed in the
 checkout, but not after a change only to its comments and whitespace. Mounted into the main build it was exported
-against, the pack's modules evaluate through add_pack_modules, and a background load of its scene is answered by the
-pack's declarations, not the main build's; mounted into a main build whose res://src/packs/shared.ts changed after,
-add_pack_modules refuses it, naming that module, and merges nothing (test/src/packs/mount-probe.ts). The test
-project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android preset as the pack begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after test/import.sh
-(test/run.sh does), so Godot's first-import crash cannot end an export."""
+against, the pack's modules stay out of the godot module's evaluate_ahead until add_pack_modules, then evaluate through
+it, and a background load of its scene is answered by the pack's declarations, not the main build's; mounted into a main
+build whose res://src/packs/shared.ts changed after, add_pack_modules refuses it, naming that module, and merges nothing
+(test/src/packs/mount-probe.ts). The test project's TypeScript export plugin (test/addons/ts_plugin/) reads the Android
+preset as the pack begins, and every editor process here exits cleanly (run_logs.editor_exit_problems). Run after
+test/import.sh (test/run.sh does), so Godot's first-import crash cannot end an export."""
 
 import json
 import os
@@ -35,6 +42,8 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 EXTENSION = PROJECT.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(EXTENSION / "addon" / "checks"))
+import apk_typescript  # noqa: E402
 import export_presets  # noqa: E402
 import run_logs  # noqa: E402
 
@@ -58,6 +67,7 @@ DEPENDENCIES = "src/dependencies/"
 # names it.
 SELECTED_SCENE_MODULES = ["imported/imported-statically.ts", *(DEPENDENCIES + name for name in
                           ["cycle-a.ts", "cycle-b.ts", "helper.ts", "lists-its-imports.ts", "reexported.ts"])]
+TS_PLUGIN = "addons/ts_plugin/"
 TS_PLUGIN_EXPORT_BEGIN = '[ts-plugin] _export_begin preset "Android" custom features ""'
 TYPESCRIPT_FILES = ".godot/typescript/"
 MAIN_BUILD_FINGERPRINTS = PROJECT / ".godot" / "typescript" / "main-builds" / "Android.json"
@@ -119,11 +129,14 @@ def check_contents(pack: Path) -> None:
         expect("no .d.ts", not [n for n in names if n.endswith(".d.ts")])
         expect("no tsconfig.json", not [n for n in names if n.rsplit("/", 1)[-1] == "tsconfig.json"])
         expect("no amaro", not [n for n in names if "amaro" in n.split("/")[:-1]])
+        plugin = [n for n in names if n.startswith(TS_PLUGIN)]
+        expect(f"nothing under {TS_PLUGIN}, which the preset's exclude filter leaves out", not plugin, "\n".join(plugin))
         expect(f"no .ts typescript/modules/exclude leaves out ({excluded})", not [n for n in names if n.startswith(excluded)], "\n".join(n for n in names if n.startswith(excluded)))
         expect("the declarations file", DECLARATIONS in names)
         declarations = json.loads(archive.read(DECLARATIONS))
         expect("the declarations file is marked stripped_at_export", declarations.get("stripped_at_export") is True)
-        listed = [path for path in [*declarations["modules"], *declarations["scripts"], *declarations["failed"]] if path.startswith("res://" + excluded)]
+        expect("it lists no modules: the fingerprint files record what the export shipped", "modules" not in declarations, str(declarations.get("modules"))[:400])
+        listed = [path for path in [*declarations["scripts"], *declarations["failed"]] if path.startswith("res://" + excluded)]
         expect("the declarations file lists no excluded .ts", not listed, "\n".join(listed))
         extracted = Path(tempfile.mkdtemp(prefix="export-check-"))
         try:
@@ -137,6 +150,17 @@ def check_contents(pack: Path) -> None:
             expect(f"each .ts equals amaro {version}'s strip-only output of its source", compared.returncode == 0, compared.stderr)
         finally:
             shutil.rmtree(extracted, ignore_errors=True)
+
+
+def check_module_problems(pack: Path) -> None:
+    """Runs the APK check's module rules on the pack, which holds its res:// files at its root, not under assets/."""
+    with zipfile.ZipFile(pack) as archive:
+        names = set(archive.namelist())
+        declarations = archive.read(DECLARATIONS).decode(errors="replace") if DECLARATIONS in names else ""
+    problems = apk_typescript.module_problems(names, declarations, root="")
+    modules = len(apk_typescript.fingerprinted_modules(names, root=""))
+    expect(f"addon/checks/apk_typescript.py finds each of its {modules} fingerprinted modules, and no other .ts",
+           modules > 0 and not problems, "\n".join(problems))
 
 
 def run_exported(main: Path, scene: str, *user_arguments: str) -> subprocess.CompletedProcess:
@@ -179,8 +203,9 @@ def scripts_in(pack: Path) -> list[str]:
 
 
 def check_fingerprints(pack: Path) -> dict[str, str]:
-    """The main export's fingerprints: one per module beside it in the pack, and the fingerprints file, the same in the
-    project and beside the pack. Returns the file's modules."""
+    """Checks the main export's fingerprints. The export holds one fingerprint file for each module it holds, and no
+    other. Its fingerprints file is the same in the project and beside the export. Returns the fingerprints file's
+    modules."""
     beside = pack.with_name(pack.stem + ".typescript-fingerprints.json")
     expect("the main export writes its fingerprints file beside it and into the project", beside.is_file() and MAIN_BUILD_FINGERPRINTS.is_file())
     expect("the two copies are the same", beside.read_bytes() == MAIN_BUILD_FINGERPRINTS.read_bytes())
@@ -197,6 +222,8 @@ def check_fingerprints(pack: Path) -> dict[str, str]:
         unequal = [name for name in exported
                    if f"{TYPESCRIPT_FILES}fingerprints/{name}" not in names or archive.read(f"{TYPESCRIPT_FILES}fingerprints/{name}").decode() != modules["res://" + name]]
     expect("the pack holds each module's fingerprint beside it, the one the file lists", not unequal, "\n".join(unequal))
+    unshipped = [name for name in names if name.startswith(f"{TYPESCRIPT_FILES}fingerprints/") and name.removeprefix(f"{TYPESCRIPT_FILES}fingerprints/") not in exported]
+    expect("it holds no fingerprint file without its module", not unshipped, "\n".join(unshipped))
     expect("each fingerprint is a SHA-256", all(re.fullmatch(r"[0-9a-f]{64}", fingerprint) for fingerprint in modules.values()))
     return modules
 
@@ -220,9 +247,9 @@ def check_packs(main: Path, main_fingerprints: dict[str, str]) -> None:
         header = json.loads(archive.read(f"{TYPESCRIPT_FILES}packs/pack.json"))
         with zipfile.ZipFile(main) as main_archive:
             declarations_stamp = {key: json.loads(main_archive.read(DECLARATIONS)).get(key) for key in ("format", "layer", "settings")}
-        expect("its header is a declarations file's stamp with no module, marked stripped_at_export",
+        expect("its header is a declarations file's stamp with no module list and no entry, marked stripped_at_export",
                {key: header.get(key) for key in declarations_stamp} == declarations_stamp and header.get("stripped_at_export") is True
-               and header["modules"] == [] and header["scripts"] == {} and header["failed"] == {}, str(header))
+               and "modules" not in header and header["scripts"] == {} and header["failed"] == {}, str(header))
         entries = sorted(name for name in names if name.startswith(f"{TYPESCRIPT_FILES}packs/pack/"))
         expect("it holds one entry per module", entries == [f"{TYPESCRIPT_FILES}packs/pack/{module}.json" for module in PACK_MODULES], "\n".join(entries))
         thing = json.loads(archive.read(f"{TYPESCRIPT_FILES}packs/pack/pack/thing.ts.json"))
@@ -230,7 +257,7 @@ def check_packs(main: Path, main_fingerprints: dict[str, str]) -> None:
         expect("and the main modules it relies on, through any number of imports, with the main build's fingerprints",
                thing["relies_on"] == {module: main_fingerprints[module] for module in PACK_RELIES_ON}, str(thing["relies_on"]))
         fingerprints = sorted(name for name in names if name.startswith(f"{TYPESCRIPT_FILES}fingerprints/"))
-        expect("it holds its own modules' fingerprints only", fingerprints == [f"{TYPESCRIPT_FILES}fingerprints/{module}" for module in PACK_MODULES], "\n".join(fingerprints))
+        expect("it holds no fingerprint file: only a main build's modules have one", not fingerprints, "\n".join(fingerprints))
     expect("a pack writes no fingerprints file", not pack.with_name("pack.typescript-fingerprints.json").exists())
 
     expect_pack_refused("both pack options set", "Pack naming its main build twice",
@@ -373,6 +400,7 @@ def main() -> None:
     expect("the TypeScript export plugin reads the preset as the export begins", TS_PLUGIN_EXPORT_BEGIN in exported.stdout.splitlines(),
            "\n".join(line for line in exported.stdout.splitlines() if line.startswith("[ts-plugin]")))
     check_contents(pack)
+    check_module_problems(pack)
     main_fingerprints = check_fingerprints(pack)
     check_exported_run(pack)
     check_refused()

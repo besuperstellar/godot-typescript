@@ -53,6 +53,7 @@ interface MountedPack {
 
 export async function checkMountedPack(tree: SceneTree, pack: MountedPack): Promise<void> {
 	check('the pack mounts', ProjectSettings.load_resource_pack(pack.file));
+	equal('before add_pack_modules, evaluate_ahead finds none of the mounted pack\'s modules', await evaluate_ahead(['res://pack/']), { evaluated: [], failed: {} });
 	const options = pack.scripts_url === undefined ? undefined : { scripts_url: pack.scripts_url };
 	equal('add_pack_modules evaluates the pack\'s modules', await add_pack_modules(PACK, options), { evaluated: PACK_MODULES, failed: {} });
 	equal('evaluate_ahead covers the pack\'s modules', (await evaluate_ahead(['res://pack/'])).evaluated, PACK_MODULES);

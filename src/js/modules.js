@@ -1,7 +1,11 @@
-// evaluate_ahead: a game's modules evaluated before its scenes need them, from the module manifest (the declarations
-// file's `modules` and the mounted packs'; G.$module_manifest gives it with typescript/modules/expected_to_fail). The
-// web can't evaluate a module at the moment Godot asks for a script, so every target evaluates them first.
-// add_pack_modules: a mounted pack's modules joined to the manifest and evaluated the same way.
+// evaluate_ahead(prefixes) evaluates, before a game's scenes need them, the modules of the module list under the
+// folders and files `prefixes` names. The web can't evaluate a module at the moment Godot asks for a script, so every
+// target evaluates them first.
+// G.$module_manifest (src/v8/runtime.cpp, or src/page/js/page.js on the web) gives the module list. Outside an export
+// the list is the `modules` of the declarations file the editor writes, res://.godot/typescript/declarations.json; in
+// an export it holds the modules the export shipped.
+// add_pack_modules(pack): G.$add_pack_modules adds a mounted pack's modules to the module list, and add_pack_modules
+// evaluates them as evaluate_ahead does.
 {
 	const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 	// import(), or the web page's own (G.$import_module), which tries a fetch the browser aborted again, and counts the

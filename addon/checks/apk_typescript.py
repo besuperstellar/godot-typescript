@@ -1,94 +1,63 @@
 #!/usr/bin/env python3
-"""A game's APK check for the TypeScript script language: its library is in lib/arm64-v8a/ with every LOAD segment
-16 KB aligned, the pack's extension list names typescript.gdextension, every script the preset exports is in the APK
-under its own path, with the declarations file marked stripped_at_export when there is a script, and no .ts.remap or
-amaro/ file reached it. An editor that cannot load the extension exits 0 and still copies the library, but leaves the
-scripts out; without the declarations file, which the export plugin adds, every answer Godot asks of a script off the
-main thread is missing, and without its mark the runtime tries to strip each script again; a library aligned to 4 KB
-fails to load on a device with 16 KB pages, which Google Play requires apps to support.
+"""Checks that a Godot Android APK contains the TypeScript extension and its scripts.
 
-Which scripts the preset exports is worked out as Godot 4.7.2 does it (editor/export/editor_export_platform.cpp,
-_edit_filter_list and _edit_files_with_filter; EditorFileSystem::_should_skip_directory): the project walked as
-its scan walks, and the preset's exclude_filter matched as String::matchn matches.
+During export, the TypeScript plugin writes a fingerprint file at .godot/typescript/fingerprints/<path> for each
+module it includes. Because the APK itself records which modules should be present, this script needs no project
+directory or export preset.
 
-    python3 addons/typescript/checks/apk_typescript.py <apk> --preset <name> [--project <dir>]
+The check passes when:
+- the extension's library is in lib/arm64-v8a/, with every LOAD segment 16 KB aligned;
+- the APK's extension list names typescript.gdextension;
+- declarations.json is present and marked "stripped_at_export": true;
+- each fingerprinted module is present under assets/<path>;
+- no other .ts file exists under assets/ outside assets/.godot/;
+- no .ts.remap or amaro/ file reached the APK.
 
-reads <project>/export_presets.cfg, prints a summary or the problems, and exits 1 on a problem (2 when the preset
-can't be read). A release ships this file in checks/; its arguments and exit codes are part of what a game relies on.
-Standard library only.
+Why these checks matter:
+- An editor that fails to load the TypeScript extension still exits 0 and copies the .so library, while silently
+  dropping declarations.json (added by src/v8/export_plugin.cpp) and every TypeScript module.
+- Without "stripped_at_export": true, the runtime tries to strip types at load time, which fails because exports do
+  not include the type stripper (amaro/).
+- A library aligned to 4 KB fails to load on devices with 16 KB pages, which Google Play requires.
+
+Limitation: the check only sees modules the export plugin received. For example, a module loaded only via dynamic
+import() in a "selected scenes" preset will not be checked if Godot did not include it in the export.
+
+    python3 addons/typescript/checks/apk_typescript.py <apk>
+
+Prints a summary line on success, or one FAIL line per problem. Exits 0 on pass, 1 on a problem, and 2 if the APK
+cannot be read or arguments are invalid (argparse's exit status). Releases ship this file in checks/, so its
+arguments and exit codes are part of what games rely on. Standard library only.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import re
 import struct
 import sys
 import zipfile
 from pathlib import Path
 
-SCRIPT_EXTENSION = ".ts"   # the files the language loads; a .d.ts is not one
+# An APK stores res:// files under assets/, while a .pck or .zip export stores them at the archive root.
+# test/export/check.py runs module_problems() on a .zip export, so the module checks take `root` as a parameter.
+APK_ROOT = "assets/"
 LIBRARY = "lib/arm64-v8a/libtypescript.android.arm64.so"
-EXTENSION_LIST = "assets/.godot/extension_list.cfg"
-DECLARATIONS = "assets/.godot/typescript/declarations.json"
+EXTENSION_LIST = APK_ROOT + ".godot/extension_list.cfg"
+# DECLARATIONS, FINGERPRINTS and PROJECT_DATA are paths under the root, which is APK_ROOT in an APK.
+DECLARATIONS = ".godot/typescript/declarations.json"
+FINGERPRINTS = ".godot/typescript/fingerprints/"
+PROJECT_DATA = ".godot/"
 PAGE_SIZE = 16384
 
 
-def exclude_patterns(presets_text: str, preset: str) -> list[str]:
-    """The named preset's exclude_filter from export_presets.cfg, split on ',' and trimmed, as Godot does."""
-    name = None
-    exclude = None
-    for line in presets_text.splitlines() + ["[end]"]:
-        if line.startswith("["):
-            if name == preset:
-                return [p.strip() for p in (exclude or "").split(",") if p.strip()]
-            name = exclude = None
-            continue
-        found = re.match(r'(name|exclude_filter)="(.*)"$', line)
-        if found:
-            if found.group(1) == "name":
-                name = found.group(2)
-            else:
-                exclude = found.group(2)
-    raise KeyError(f"export_presets.cfg has no preset named {preset!r}")
-
-
-def project_scripts(project: Path) -> list[str]:
-    """Every file under `project` with the SCRIPT_EXTENSION suffix but no .d.ts, res-relative and sorted, walked as
-    Godot's scan walks: skipping folders whose name starts with '.', the project's .godot, and folders (other than
-    the root) holding a project.godot or a .gdignore."""
-    scripts = []
-    for folder, dirs, files in os.walk(project):
-        here = Path(folder)
-        dirs[:] = [d for d in dirs if not d.startswith(".")
-                   and not (here / d / "project.godot").exists() and not (here / d / ".gdignore").exists()]
-        for name in files:
-            if name.endswith(SCRIPT_EXTENSION) and not name.endswith(".d.ts") and not name.startswith("."):
-                scripts.append((here / name).relative_to(project).as_posix())
-    return sorted(scripts)
-
-
-def _matchn(text: str, pattern: str) -> bool:
-    """Godot's String::matchn: case-insensitive; '*' any run of characters, '/' included; '?' one character."""
-    expression = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in re.sub(r"\*+", "*", pattern))
-    return re.fullmatch(expression, text, re.IGNORECASE | re.DOTALL) is not None
-
-
-def exported_scripts(scripts: list[str], patterns: list[str]) -> list[str]:
-    """The scripts no pattern excludes, matched as Godot's String::matchn does: case-insensitive, '*' any
-    run of characters including '/', '?' one character, against 'res://<path>' and against '<path>'."""
-    return [s for s in scripts if not any(_matchn(f"res://{s}", p) or _matchn(s, p) for p in patterns)]
-
-
-def expected_apk_files(scripts: list[str]) -> list[str]:
-    """What the APK must hold for these scripts: each as assets/<path>, holding the JavaScript the export stripped it
-    to."""
-    return [f"assets/{s}" for s in scripts]
+def fingerprinted_modules(names: set[str], root: str) -> list[str]:
+    """Returns sorted res://-relative paths for every module with a fingerprint file under `root` in `names`."""
+    prefix = root + FINGERPRINTS
+    return sorted(name[len(prefix):] for name in names if name.startswith(prefix) and not name.endswith("/"))
 
 
 def stripped_at_export(declarations: str) -> bool:
-    """Whether the declarations file's text is an export's, marked "stripped_at_export": true."""
+    """Returns True if `declarations` is valid JSON with "stripped_at_export": true."""
     try:
         data = json.loads(declarations)
     except ValueError:
@@ -96,15 +65,46 @@ def stripped_at_export(declarations: str) -> bool:
     return isinstance(data, dict) and data.get("stripped_at_export") is True
 
 
+def module_problems(names: set[str], declarations: str, root: str) -> list[str]:
+    """Checks the TypeScript files in an export and returns a list of problem messages.
+
+    `names` is the set of archive entry paths, `root` is the prefix for res:// files ("assets/" in an APK, "" in a
+    .zip), and `declarations` is the contents of declarations.json (empty if missing). Flags a missing or unmarked
+    declarations file, missing fingerprinted modules, stray .ts files outside `root`.godot/, and any .ts.remap or
+    amaro/ files."""
+    problems = []
+    if root + DECLARATIONS not in names:
+        problems.append(f"no declarations file ({root}{DECLARATIONS}): the exporting editor did not load the "
+                        "TypeScript extension, so it left every module out")
+    elif not stripped_at_export(declarations):
+        problems.append(f"{root}{DECLARATIONS} is not marked stripped_at_export: the exporting editor did not strip "
+                        "the modules")
+    modules = fingerprinted_modules(names, root)
+    for module in modules:
+        if root + module not in names:
+            problems.append(f"no {root}{module}: the export fingerprinted it, but doesn't hold it")
+    shipped = {root + module for module in modules}
+    for name in sorted(names):
+        if (name.startswith(root) and name.endswith(".ts") and not name.startswith(root + PROJECT_DATA)
+                and name not in shipped):
+            problems.append(f"{name} has no fingerprint file ({root}{FINGERPRINTS}{name[len(root):]}): the export "
+                            "holds TypeScript it didn't ship as a module")
+        elif name.endswith(".ts.remap"):
+            problems.append(f"{name}: a .ts remap reached the export, which ships each .ts stripped under its own path")
+        elif "amaro" in name.split("/")[:-1]:
+            problems.append(f"{name}: the type stripper reached the export (addons/typescript/amaro/.gdignore keeps it out)")
+    return problems
+
+
 def load_alignments(elf: bytes) -> list[int]:
-    """The p_align of each PT_LOAD segment of a 64-bit little-endian ELF."""
+    """Returns the p_align of each PT_LOAD segment of a 64-bit little-endian ELF."""
     program_headers, entry_size, count = struct.unpack_from("<Q", elf, 32)[0], *struct.unpack_from("<HH", elf, 54)
     headers = (struct.unpack_from("<IIQQQQQQ", elf, program_headers + i * entry_size) for i in range(count))
     return [header[7] for header in headers if header[0] == 1]
 
 
 def alignment_problems(library: bytes) -> list[str]:
-    """One problem when a LOAD segment of the library is aligned to less than 16 KB."""
+    """Returns one problem when a LOAD segment of the library is aligned to less than 16 KB."""
     small = sorted({alignment for alignment in load_alignments(library) if alignment < PAGE_SIZE})
     if not small:
         return []
@@ -112,64 +112,47 @@ def alignment_problems(library: bytes) -> list[str]:
             "to load on a device with 16 KB pages (an extension release built without 16 KB pages)"]
 
 
-def apk_typescript_problems(apk_names: set[str], extension_list: str, expected: list[str], declarations: str) -> list[str]:
-    """The library missing from lib/arm64-v8a/, no line of extension_list naming a typescript.gdextension, each
-    expected file missing (naming the cause: 'the exporting editor did not load the TypeScript extension'), the
-    declarations file (its text in `declarations`) missing or not marked stripped_at_export when a script is expected,
-    and each entry that is a .ts.remap or under an amaro/ folder (the export strips every .ts in place, and ships no
-    stripper)."""
+def library_problems(names: set[str], extension_list: str, library: bytes) -> list[str]:
+    """Checks `names`, `extension_list`, and the .so bytes in `library`, returning a list of problem messages.
+
+    Flags a missing lib/arm64-v8a/ library, LOAD segments aligned to less than 16 KB, and an extension_list.cfg that
+    does not list typescript.gdextension."""
     problems = []
-    if LIBRARY not in apk_names:
+    if LIBRARY not in names:
         problems.append(f"no {LIBRARY}: the TypeScript script language's library is not in the APK "
                         "(addons/typescript/bin, from the extension's release; the preset's exclude_filter)")
+    elif library:
+        problems += alignment_problems(library)
     if not any(line.strip().rsplit("/", 1)[-1] == "typescript.gdextension" for line in extension_list.splitlines()):
         problems.append(f"{EXTENSION_LIST} names no typescript.gdextension: the TypeScript script language "
                         "will not load")
-    for name in expected:
-        if name not in apk_names:
-            problems.append(f"no {name}: the exporting editor did not load the TypeScript extension")
-    if expected and DECLARATIONS not in apk_names:
-        problems.append(f"no declarations file ({DECLARATIONS})")
-    elif expected and not stripped_at_export(declarations):
-        problems.append(f"{DECLARATIONS} is not marked stripped_at_export: the exporting editor did not strip the scripts")
-    for name in sorted(apk_names):
-        if name.endswith(".ts.remap"):
-            problems.append(f"{name}: a .ts remap reached the export, which ships each .ts stripped under its own path")
-        elif "amaro" in name.split("/")[:-1]:
-            problems.append(f"{name}: the type stripper reached the export (addons/typescript/amaro/.gdignore keeps it out)")
     return problems
 
 
-def summary(scripts: int, problems: list[str]) -> str:
-    """'TypeScript: library present, extension listed, <n>/<n> scripts, declarations present' when there are no
-    problems (no declarations claimed with no script)."""
+def summary(modules: int, problems: list[str]) -> str:
+    """Returns 'TypeScript: library present, extension listed, <n>/<n> modules, declarations present' when there are
+    no problems, else one FAIL line per problem."""
     if not problems:
-        declarations = ", declarations present" if scripts else ""
-        return f"TypeScript: library present, extension listed, {scripts}/{scripts} scripts{declarations}"
+        return f"TypeScript: library present, extension listed, {modules}/{modules} modules, declarations present"
     return "\n".join(f"FAIL: TypeScript: {p}" for p in problems)
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("apk", type=Path)
-    ap.add_argument("--preset", required=True, help="the export preset the APK was built with")
-    ap.add_argument("--project", type=Path, default=Path("."), help="the Godot project (default: this folder)")
     args = ap.parse_args(argv)
     try:
-        patterns = exclude_patterns((args.project / "export_presets.cfg").read_text(), args.preset)
-    except (OSError, KeyError) as err:
-        print(f"apk_typescript.py: {err}", file=sys.stderr)
+        with zipfile.ZipFile(args.apk) as apk:
+            names = set(apk.namelist())
+            extension_list = apk.read(EXTENSION_LIST).decode(errors="replace") if EXTENSION_LIST in names else ""
+            library = apk.read(LIBRARY) if LIBRARY in names else b""
+            declarations_path = APK_ROOT + DECLARATIONS
+            declarations = apk.read(declarations_path).decode(errors="replace") if declarations_path in names else ""
+    except (OSError, zipfile.BadZipFile) as err:
+        print(f"apk_typescript.py: can't read {args.apk}: {err}", file=sys.stderr)
         return 2
-    scripts = exported_scripts(project_scripts(args.project), patterns)
-    with zipfile.ZipFile(args.apk) as apk:
-        names = set(apk.namelist())
-        extension_list = apk.read(EXTENSION_LIST).decode(errors="replace") if EXTENSION_LIST in names else ""
-        library = apk.read(LIBRARY) if LIBRARY in names else b""
-        declarations = apk.read(DECLARATIONS).decode(errors="replace") if DECLARATIONS in names else ""
-    problems = apk_typescript_problems(names, extension_list, expected_apk_files(scripts), declarations)
-    if library:
-        problems += alignment_problems(library)
-    print(summary(len(scripts), problems))
+    problems = library_problems(names, extension_list, library) + module_problems(names, declarations, APK_ROOT)
+    print(summary(len(fingerprinted_modules(names, APK_ROOT)), problems))
     return 1 if problems else 0
 
 

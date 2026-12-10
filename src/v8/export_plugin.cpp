@@ -264,7 +264,9 @@ void TypeScriptExportPlugin::_export_begin(const PackedStringArray& features, bo
 	// The declarations, completed as the headless writer completes them, ship in every export: a main build's as the
 	// declarations file, a pack's as its header and its modules' entries. Files added in _export_end come too late, and
 	// .godot/ is not exported otherwise. The stripped_at_export mark says every .ts in the pck holds the JavaScript
-	// this export strips it to.
+	// this export strips it to. The shipped file has no module list, since _export_begin runs before the export knows
+	// which modules it ships. In the exported main build, module_manifest (src/shared/declarations.cpp) reads the module
+	// list from the fingerprint files strip_and_add adds.
 	DeclarationsCompletion completion = complete_declarations();
 	for (const String& failure : completion.failures) {
 		failures.push_back(failure);
@@ -369,9 +371,13 @@ bool TypeScriptExportPlugin::strip_and_add(const String& path) {
 		failure = path + String(": the JavaScript runtime has shut down");
 	else if (runtime->strip_types(source, path, jsb::StripMode::StripOnly, stripped, failure)) {
 		uint64_t stripped_at = Time::get_singleton()->get_ticks_usec();
+		// Only a main build's modules get fingerprint files. At run time, module_manifest (src/shared/declarations.cpp)
+		// reads an export's module list from the fingerprint folder, so fingerprint files in a mounted pack would let
+		// evaluate_ahead evaluate the pack's modules before add_pack_modules merges their declarations.
+		bool main_build = std::holds_alternative<MainBuildExport>(*kind);
 		String fingerprint;
 		// No pack could be checked against this build without the module's fingerprint.
-		if (!module_fingerprint(source, path, fingerprint, failure)) {
+		if (main_build && !module_fingerprint(source, path, fingerprint, failure)) {
 			fail(failure);
 			return false;
 		}
@@ -379,8 +385,10 @@ bool TypeScriptExportPlugin::strip_and_add(const String& path) {
 		// On the web the page runs the module from scripts/, and the pck keeps an empty one for Godot's loader.
 		if (web) web_gathered.modules.emplace_back(path, javascript);
 		add_file(path, web ? PackedByteArray() : javascript, false);
-		add_file(jsb::string_from_utf8(jsb::fingerprint_path(jsb::utf8_std_string(path))), fingerprint.to_utf8_buffer(), false);
-		module_fingerprints[jsb::utf8_std_string(path)] = jsb::utf8_std_string(fingerprint);
+		if (main_build) {
+			add_file(jsb::string_from_utf8(jsb::fingerprint_path(jsb::utf8_std_string(path))), fingerprint.to_utf8_buffer(), false);
+			module_fingerprints[jsb::utf8_std_string(path)] = jsb::utf8_std_string(fingerprint);
+		}
 		stripped_count += 1;
 		stripped_usec += static_cast<int64_t>(stripped_at - started);
 		fingerprinted_usec += static_cast<int64_t>(Time::get_singleton()->get_ticks_usec() - stripped_at);

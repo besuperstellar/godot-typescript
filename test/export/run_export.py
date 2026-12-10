@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Runs the test project's suite and the hello game (examples/hello) where a game runs: exported for macOS, Linux or
-the web, headless in the hello game's own project, or as the hello game's APK, exported and checked.
+"""Runs the test project's suite and the hello game (examples/hello) where a game runs: exported for macOS, Linux or the
+web, and headless in the hello game's own project. For Android, it exports the APKs and checks them without running
+them.
 
     GODOT=<editor> python3 test/export/run_export.py --target macos|linux|web|headless|android [--target …]
 
@@ -23,8 +24,9 @@ are checked by that addon's checks/, as a game's are. Its runs here ask for its 
   guards, the skip list); the hello game's Web preset is exported, served and run the same way, in Chromium only, so
   its screenshots are Chrome's.
 - headless: the hello game in its project, in the editor's runtime, headless: no export, no screenshots.
-- android: the hello game's APK exported (debug) and checked with its addon's checks/apk_typescript.py; no device.
-  Needs ANDROID_HOME and JAVA_HOME (tools/godot_android_settings.py) and Godot's Android export template.
+- android: the hello game's APK exported (debug) and checked with its addon's checks/apk_typescript.py, and the test
+  project's APK exported and checked by test/android/run_on_android.py --export-only; no device. Needs ANDROID_HOME
+  and JAVA_HOME (tools/godot_android_settings.py) and Godot's Android export template.
 
 Standard library only.
 """
@@ -228,14 +230,20 @@ def run_headless() -> ExportedRun:
 
 
 def check_hello_apk(apk: Path) -> int:
-    """The hello game's APK, exported for its Android preset and checked by its addon's checks/apk_typescript.py, as a
-    game's APK check runs it."""
+    """Exports the hello game's APK for its Android preset, and checks it with its addon's checks/apk_typescript.py,
+    as a game does. Returns the check's exit status."""
     require_hello_addon("bin/libtypescript.android.arm64.so")
     environment = godot_android_settings.godot_export_environment(godot())
     import_hello(environment)
     export_hello(export_presets.PRESET_NAMES["android"], apk, release=False, environment=environment)
-    return subprocess.run([sys.executable, str(HELLO_ADDON / "checks" / "apk_typescript.py"), str(apk),
-                           "--preset", export_presets.PRESET_NAMES["android"], "--project", str(HELLO)]).returncode
+    return subprocess.run([sys.executable, str(HELLO_ADDON / "checks" / "apk_typescript.py"), str(apk)]).returncode
+
+
+def check_test_project_apk() -> int:
+    """Exports the test project's APK for its Android preset when run_on_android.py's export_when_stale finds it stale,
+    and checks it, with test/android/run_on_android.py --export-only. Returns that run's exit status."""
+    return subprocess.run([sys.executable, str(PROJECT / "android" / "run_on_android.py"), "--export-only"],
+                          env={**os.environ, "GODOT": godot()}).returncode
 
 
 def run_web(out: Path) -> tuple[dict[str, ExportedRun], ExportedRun, int]:
@@ -297,9 +305,11 @@ def run_target(target: Target, out: Path) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if target == "android":
         apk = HELLO_EXPORTS / "android" / "hello.apk"
-        status = check_hello_apk(apk)
-        print(f"run_export: android: {'passed' if status == 0 else 'FAILED'}: the hello game's APK, {apk}", flush=True)
-        return 0 if status == 0 else 1
+        statuses = [check_hello_apk(apk), check_test_project_apk()]
+        passed = not any(statuses)
+        print(f"run_export: android: {'passed' if passed else 'FAILED'}: the hello game's APK, {apk}, and the test "
+              f"project's, {TEST_EXPORTS / 'android' / 'typescript-test.apk'}", flush=True)
+        return 0 if passed else 1
     suites: dict[str, ExportedRun] = {}
     web_status = 0
     if target == "web":

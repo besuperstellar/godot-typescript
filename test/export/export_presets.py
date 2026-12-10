@@ -29,13 +29,14 @@ HOST_LIBRARIES: dict[str, str] = {
     "Darwin": "libtypescript.macos.arm64.dylib",
     "Linux": "libtypescript.linux.x64.so",
 }
-# Each target's export leaves the other targets' libraries in the addon's bin/ out, as a game's presets do, and the
-# test project's pack (PACKS), as a main build leaves out what its packs add.
+# Each target's export leaves out what a game's export would: the other targets' libraries in the addon's bin/,
+# res://pack/, and the test project's TypeScript editor plugin, res://addons/ts_plugin/. The PACKS presets export
+# res://pack/ separately, to be mounted into the main build.
 EXCLUDE_FILTERS: dict[Target, str] = {
-    "android": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.linux.*, addons/typescript/bin/*.wasm, pack/*",
-    "macos": "addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, pack/*",
-    "linux": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.android.*, addons/typescript/bin/*.wasm, pack/*",
-    "web": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.so, pack/*",
+    "android": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.linux.*, addons/typescript/bin/*.wasm, pack/*, addons/ts_plugin/*",
+    "macos": "addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, pack/*, addons/ts_plugin/*",
+    "linux": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.android.*, addons/typescript/bin/*.wasm, pack/*, addons/ts_plugin/*",
+    "web": "addons/typescript/bin/*.dylib, addons/typescript/bin/*.so, pack/*, addons/ts_plugin/*",
 }
 
 # arm64 only, no Gradle build (the plain export needs no Android project), its own package, and the internet

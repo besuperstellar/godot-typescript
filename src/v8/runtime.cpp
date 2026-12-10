@@ -1132,8 +1132,9 @@ void default_resource(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	info.GetReturnValue().Set(to_js(script->default_of(StringName(string_from_js(info.GetIsolate(), info[1])))));
 }
 
-// G.$module_manifest(): { modules, expected_to_fail }, the declarations file's modules this build has, for
-// evaluate_ahead (src/js/modules.js).
+// G.$module_manifest(): { modules, expected_to_fail }, the module list (godot::module_manifest) less each path
+// ResourceLoader::exists doesn't find. Outside an export, the declarations file may still list a module deleted since
+// the editor wrote it.
 void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	static bool warned = false;
 	String problem;
