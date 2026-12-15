@@ -39,7 +39,7 @@ You don't need to install Godot. The first target that runs Godot downloads the 
 | `addon/` | the addon's hand-written files, `typescript.gdextension` and the export checks in `checks/` |
 | `test/` | the test project, a Godot project of its own ([below](#the-tests)) |
 | `examples/hello/` | the hello game, set up as a game is |
-| `tools/` | the release's assembler, Emscripten's install, Android settings, `adb`, the web server, with their tests in `tools/tests/` |
+| `tools/` | build, export, and release tools |
 
 ### The bindings
 
@@ -274,7 +274,7 @@ git push origin v2
 
 Running the workflow by hand builds the same files as an artifact, and publishes nothing.
 
-`tools/release.py` merges the jobs' folders and puts every file into the zip once. It refuses a file whose bytes differ between jobs, and a library `typescript.gdextension` names that no job built.
+`stellar-build release zip` merges the jobs' folders and puts every file into the zip once. It refuses a file whose bytes differ between jobs, and a library `typescript.gdextension` names that no job built.
 
 `tools/release_notes.py` writes the release's notes: the install commands for that tag, the titles of the commits since the previous tag, and `SHA256SUMS`. Each commit's title is a line in them ([Describing a change](#describing-a-change)).
 
