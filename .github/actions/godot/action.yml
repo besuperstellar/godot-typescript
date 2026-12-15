@@ -1,12 +1,16 @@
 name: Set up Godot and pinned files
 description: >
-  Fetches the pinned Godot editor and sets GODOT in the job's environment.
+  Fetches the pinned Godot editor and any requested export templates, and sets GODOT in the job's environment.
   Requires the repository checked out and Node 24 installed.
 
 inputs:
   job:
     description: Cache key prefix. Two jobs with the same name share a cache.
     required: true
+  platforms:
+    description: Platforms to install export templates for, such as "web", or empty for none.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -24,7 +28,14 @@ runs:
         godot="$(make -s godot-path)"
         echo "GODOT=$godot" >> "$GITHUB_ENV"
 
-    # actions/cache saves only when the whole job passes; saving here keeps the download when a later step fails.
+    - if: inputs.platforms != ''
+      name: The export templates
+      shell: bash
+      env:
+        PLATFORMS: ${{ inputs.platforms }}
+      run: make export-templates PLATFORMS="$PLATFORMS"
+
+    # actions/cache saves only when the whole job passes; saving here keeps the downloads when a later step fails.
     - if: success() && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:

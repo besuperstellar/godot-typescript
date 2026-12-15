@@ -189,7 +189,9 @@ To try the debugger:
 
 Most changes need only this computer's build. Building for Android or the web needs a toolchain of its own.
 
-- **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17). Godot's Android export templates must be installed.
+Exporting needs Godot's export templates for each platform. `make test-export` installs the ones its `PLATFORMS` need, and `make export-templates PLATFORMS=…` installs them on their own. They're pinned in `pinned-files.json`, and the `Makefile`'s `TEMPLATES_<platform>` lists each platform's.
+
+- **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17).
 - **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its tests need Google Chrome, Playwright's Firefox and WebKit, and three of Godot's export templates. `make test-export` installs Firefox and WebKit into the shared downloads ([below](#where-builds-go)). The templates are `web_dlink_nothreads_release`, which the web export uses, and `web_dlink_release` and `web_nothreads_release`, for the exports the extension must refuse (Thread Support on, Extensions Support off).
 - **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
 
@@ -214,7 +216,7 @@ Everything a build writes goes in `build/`, which git ignores and `make clean` d
 
 Downloads (V8, amaro, Emscripten, the debugger test's adapter, Playwright's Firefox and WebKit) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
 
-The files `pinned-files.json` pins, the Godot editor among them, go once per machine to stellar-build's cache, `~/.cache/stellar-build/`. `STELLAR_BUILD_CACHE` or `XDG_CACHE_HOME` moves it. Every repository that uses stellar-build shares it.
+The files `pinned-files.json` pins, the Godot editor and the export templates, go once per machine to stellar-build's cache, `~/.cache/stellar-build/`. `STELLAR_BUILD_CACHE` or `XDG_CACHE_HOME` moves it. Every repository that uses stellar-build shares it. `make export-templates` copies the templates from there into Godot's own folder, `~/Library/Application Support/Godot/export_templates/` on a Mac and `~/.local/share/godot/export_templates/` on Linux.
 
 ## Upgrading a pin
 
@@ -223,7 +225,7 @@ Every version this repository depends on is pinned:
 | Pin | Where |
 | --- | --- |
 | Godot's API, 4.7.2 | `generator/extension_api.json` |
-| Godot 4.7.2, the editor every test runs | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` editor entries in `pinned-files.json` |
+| Godot 4.7.2, the editor every test runs, and its export templates | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` entries in `pinned-files.json` |
 | godot-cpp, a master commit for API 4.7 | `GIT_TAG` in `CMakeLists.txt` |
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
@@ -234,7 +236,7 @@ Every version this repository depends on is pinned:
 
 ### Godot
 
-1. Change `GODOT_VERSION` in the `Makefile`. Pin the new editors with `node_modules/.bin/stellar-build lock`, with the options `pinned-files.json`'s `godot-4.7.2-*` entries show, and remove the old entries.
+1. Change `GODOT_VERSION` in the `Makefile`. Pin the new editors with `node_modules/.bin/stellar-build lock`, with the options `pinned-files.json`'s `godot-4.7.2-*` editor entries show. Pin the new templates with `node_modules/.bin/stellar-build godot export-templates lock --version <version>-stable --only <name>…`, naming every template in the `Makefile`'s `TEMPLATES_<platform>`. Then remove the old entries.
 2. Dump the new API with `"$(make -s godot-path)" --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
 3. Move godot-cpp's `GIT_TAG` to a commit that builds for that API.
 4. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.

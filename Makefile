@@ -17,6 +17,12 @@ HOST := $(if $(filter Darwin,$(shell uname -s)),macos,linux)
 PLATFORMS ?= $(HOST)
 BUILDS = $(strip $(HOST) $(filter-out $(HOST),$(sort $(PLATFORMS))))
 CMAKE_BUILDS := build/intermediate/cmake
+TEMPLATES_macos := macos.zip
+TEMPLATES_linux := linux_release.x86_64
+# test/web/run.sh also tests refused exports (threads on, extensions off); Godot checks for the template before our
+# export plugin runs, so all three templates must be installed.
+TEMPLATES_web := web_dlink_nothreads_release.zip web_dlink_release.zip web_nothreads_release.zip
+TEMPLATES_android := android_debug.apk
 NATIVE_TESTS = $(CMAKE_BUILDS)/$(HOST)/typescript-native-tests
 ADDON := build/addon
 HELLO_ADDON := examples/hello/addons/typescript
@@ -34,7 +40,8 @@ with_godot = godot="$$($(MAKE) --no-print-directory -s godot-path)" && GODOT="$$
 # $(call in_platform,<platform>): the web's commands run in Emscripten's environment, set up in the same shell.
 in_platform = $(if $(filter web,$(1)),tools/install-emscripten.sh >&2 && EMSDK_QUIET=1 . "$$TYPESCRIPT_CACHE_DIR/emsdk/emsdk_env.sh" > /dev/null &&)
 
-.PHONY: build help install godot-path test test-export test-debugger bench test-device debug-device clean
+.PHONY: build help install godot-path export-templates test test-export test-debugger bench test-device debug-device \
+  clean
 
 build:
 	@for platform in $(PLATFORMS); do \
@@ -66,6 +73,7 @@ help:
 	@echo "                             printing each installed path, relative to ADDON_DIR"
 	@echo "make -s godot-path           print the Godot every target runs: GODOT, else pinned-files.json's editor,"
 	@echo "                             fetched; either way it fails unless that Godot reports $(GODOT_VERSION)"
+	@echo "make export-templates [PLATFORMS=…]  install PLATFORMS' pinned export templates where Godot finds them"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
@@ -95,6 +103,10 @@ node_modules: package-lock.json
 godot-path: node_modules
 	@$(STELLAR_BUILD) godot version --version $(GODOT_VERSION)
 
+export-templates: node_modules
+	$(STELLAR_BUILD) godot export-templates install --version $(GODOT_VERSION)-stable \
+	  --only $(foreach platform,$(PLATFORMS),$(TEMPLATES_$(platform)))
+
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
 	node_modules/.bin/tsc -p generator/tsconfig.json
@@ -118,7 +130,7 @@ test: node_modules godot-path
 
 # The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
 # downloads only the browsers PLAYWRIGHT_BROWSERS_PATH lacks.
-test-export: node_modules godot-path
+test-export: node_modules godot-path export-templates
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
 	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
 	$(with_godot) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
