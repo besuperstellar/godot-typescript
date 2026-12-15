@@ -141,7 +141,7 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 | `"$(make -s godot-path)" --path examples/hello` | plays it with the arrow keys |
 | `"$(make -s godot-path)" --path examples/hello -- --scripted` | the scripted play, in a window |
 | `make test-export PLATFORMS=web` | exports it and the suite for the web, runs the suite in headless Chrome, Firefox and WebKit, and runs the hello game in Chrome |
-| `python3 tools/serve_web.py build/hello/web 8060` | serves the web export; then open `http://127.0.0.1:8060/` |
+| `node_modules/.bin/stellar-build serve-web build/hello/web --port 8060` | serves the web export; then open `http://127.0.0.1:8060/` |
 
 ### Exports
 

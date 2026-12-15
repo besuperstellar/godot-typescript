@@ -1,22 +1,8 @@
 #!/bin/sh
-# test/web/run.sh [--bench] [res://scene.tscn …]: the test project on the web, from the addon `make PLATFORMS=web`
-# installs into build/addon/ (the editor loads this computer's library from it to load the project's scripts and run
-# the export plugin; the export takes the web side). Imports with ../import.sh, exports the Web preset of
-# test/export_presets.cfg (Extensions Support on, Thread Support off) into build/intermediate/test-exports/web/
-# through the addon's checks/godot_export.py and checks the page part (check_export.py). It exports the Web pack
-# preset into the same folder, as pack.pck and pack.scripts/, and checks that too (check_export.py --pack); the suite
-# downloads and mounts it (../src/packs/mount-probe.ts checkPackOnWeb). Then it exports five refused variants into
-# temporary folders, each expected to fail with its guard's "typescript web export:" error and leave no index.html:
-# the presets "Web, Thread Support on", "Web, Extensions Support off" and "Web, extension excluded"
-# (../export/export_presets.py), and the Web preset with the addon's wasm library moved aside, then with its page
-# files moved aside. It serves the export (../../tools/serve_web.py, a free port) and runs each scene in each headless
-# browser BROWSERS= names (run_browser.mjs) as index.html?scene=<scene>, each writing
-# build/test-results/web/console-<scene's base name>-<browser>.log, and passes when every run ends with a passing end
-# line and each suite run skips exactly the checks expected-skips.txt lists for its browser. With no scene it runs the
-# suite; --bench runs res://bench/bench.tscn. BROWSERS= is any of chromium, firefox and webkit: by default the suite
-# runs in all three, and every other scene in chromium only, since docs/performance.md's numbers are Chrome's.
-# GODOT=, CHROME= and TIMEOUT= (seconds per run) as in run_browser.mjs, which finds Firefox and WebKit in
-# PLAYWRIGHT_BROWSERS_PATH (the Makefile sets it); SKIP_GUARDS=1 leaves out the refused exports.
+# Exports the test project for the web (requires `make PLATFORMS=web`) and runs scenes in headless browsers.
+# Usage: test/web/run.sh [--bench] [res://scene.tscn ...]
+# Environment: GODOT, BROWSERS ("chromium firefox webkit" for the suite; "chromium" for other scenes, matching
+# docs/performance.md, "On the web"), CHROME, TIMEOUT (seconds per browser run), SKIP_GUARDS=1 (skip refused-export checks).
 set -e
 cd "$(dirname "$0")"
 web="$(pwd)"
@@ -87,15 +73,16 @@ if [ -z "$SKIP_GUARDS" ]; then
 	refused "the extension excluded" "stop excluding it" "Web, extension excluded"
 fi
 
-python3 "$extension/tools/serve_web.py" "$out" 0 > "$out/serve.out" 2> "$out/serve.log" &
+# serve-web's first line is its address, http://127.0.0.1:<port>.
+"$extension/node_modules/.bin/stellar-build" serve-web "$out" --port 0 > "$out/serve.out" 2> "$out/serve.log" &
 server=$!
-port=""
+address=""
 for _ in $(seq 1 50); do
-	port="$(sed -n 's#.*http://127\.0\.0\.1:\([0-9]*\).*#\1#p' "$out/serve.out" | head -n 1)"
-	[ -n "$port" ] && break
+	address="$(sed -n '1s#^\(http://127\.0\.0\.1:[0-9][0-9]*\)$#\1#p' "$out/serve.out")"
+	[ -n "$address" ] && break
 	sleep 0.1
 done
-[ -n "$port" ] || { echo "run.sh: serve_web.py did not start" >&2; exit 1; }
+[ -n "$address" ] || { cat "$out/serve.log" >&2; echo "run.sh: stellar-build serve-web did not start" >&2; exit 1; }
 
 # expected_skips <browser>: expected-skips.txt's checks for a run in <browser>. Only Chromium's runs give the page a
 # collector, so the [needs gc] checks are expected in every other browser, and in Chromium's runs the lines without it.
@@ -121,7 +108,7 @@ for scene in $scenes; do
 		log="$results/console-$name-$browser.log"
 		echo "run.sh: $scene in headless $browser"
 		run_failed=""
-		node "$web/run_browser.mjs" "$browser" "http://127.0.0.1:$port/index.html?scene=$scene" "$log" > /dev/null \
+		node "$web/run_browser.mjs" "$browser" "$address/index.html?scene=$scene" "$log" > /dev/null \
 			|| run_failed=1
 		grep -E '^FAIL|^\[typescript-test\] end|^\[typescript loader\]' "$log" || true
 		grep '^\[typescript-test\] skipped:' "$log" || true
