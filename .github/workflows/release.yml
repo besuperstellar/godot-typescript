@@ -53,14 +53,9 @@ jobs:
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=linux
 
+      # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
-        run: |
-          lib=staged/bin/libtypescript.linux.x64.so
-          ls -la "$lib"
-          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
-            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
-            exit 1
-          fi
+        run: make check-libraries DIR=staged
 
       # Shares ci.yml's warm linux-x64 cache.
       - uses: ./.github/actions/godot
@@ -96,17 +91,7 @@ jobs:
         run: make install ADDON_DIR=staged PLATFORMS=macos
 
       - name: What was built
-        run: |
-          lib=staged/bin/libtypescript.macos.arm64.dylib
-          ls -la "$lib"
-          otool -L "$lib"
-          minos="$(otool -l "$lib" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')"
-          echo "the oldest macOS it loads on: ${minos:-unknown}"
-          # CMakeLists.txt's CMAKE_OSX_DEPLOYMENT_TARGET.
-          python3 -c 'import sys; sys.exit(not sys.argv[1] or tuple(map(int, sys.argv[1].split("."))) > (12, 0))' "$minos" || {
-            echo "the library needs a macOS newer than 12.0"
-            exit 1
-          }
+        run: make check-libraries DIR=staged
 
       - uses: actions/upload-artifact@v7
         with:

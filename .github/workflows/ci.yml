@@ -99,17 +99,9 @@ jobs:
           path: ~/.cache/ccache
           key: typescript-ccache-linux-x64-${{ github.sha }}
 
+      # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
-        run: |
-          lib=build/addon/bin/libtypescript.linux.x64.so
-          ls -la "$lib"
-          objdump -p "$lib" | grep NEEDED
-          echo "the newest glibc versions it needs:"
-          objdump -T "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -3
-          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
-            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
-            exit 1
-          fi
+        run: make check-libraries DIR=build/addon
 
       - uses: ./.github/actions/godot
         with:

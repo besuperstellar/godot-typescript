@@ -23,6 +23,9 @@ TEMPLATES_linux := linux_release.x86_64
 # export plugin runs, so all three templates must be installed.
 TEMPLATES_web := web_dlink_nothreads_release.zip web_dlink_release.zip web_nothreads_release.zip
 TEMPLATES_android := android_debug.apk
+MACOS_FLOOR = $(shell sed -n 's/^ *set.CMAKE_OSX_DEPLOYMENT_TARGET "\([0-9.]*\)".*/\1/p' CMakeLists.txt)
+# Ubuntu 22.04's glibc, matching CI's linux-x64 build runner.
+GLIBC_FLOOR := 2.35
 NATIVE_TESTS = $(CMAKE_BUILDS)/$(HOST)/typescript-native-tests
 ADDON := build/addon
 HELLO_ADDON := examples/hello/addons/typescript
@@ -40,8 +43,8 @@ with_godot = godot="$$($(MAKE) --no-print-directory -s godot-path)" && GODOT="$$
 # $(call in_platform,<platform>): the web's commands run in Emscripten's environment, set up in the same shell.
 in_platform = $(if $(filter web,$(1)),tools/install-emscripten.sh >&2 && EMSDK_QUIET=1 . "$$TYPESCRIPT_CACHE_DIR/emsdk/emsdk_env.sh" > /dev/null &&)
 
-.PHONY: build help install godot-path export-templates test test-export test-debugger bench test-device debug-device \
-  clean
+.PHONY: build help install godot-path export-templates check-libraries test test-export test-debugger bench \
+  test-device debug-device clean
 
 build:
 	@for platform in $(PLATFORMS); do \
@@ -74,6 +77,8 @@ help:
 	@echo "make -s godot-path           print the Godot every target runs: GODOT, else pinned-files.json's editor,"
 	@echo "                             fetched; either way it fails unless that Godot reports $(GODOT_VERSION)"
 	@echo "make export-templates [PLATFORMS=…]  install PLATFORMS' pinned export templates where Godot finds them"
+	@echo "make check-libraries DIR=<folder>  check the libraries in <folder>/bin/: the macOS one needs at most"
+	@echo "                             macOS $(MACOS_FLOOR), the Linux one glibc $(GLIBC_FLOOR)"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
@@ -106,6 +111,22 @@ godot-path: node_modules
 export-templates: node_modules
 	$(STELLAR_BUILD) godot export-templates install --version $(GODOT_VERSION)-stable \
 	  --only $(foreach platform,$(PLATFORMS),$(TEMPLATES_$(platform)))
+
+check-libraries: node_modules
+	@[ -n "$(DIR)" ] || { echo "make check-libraries: name the folder bin/ is in, DIR=<folder>" >&2; exit 1; }
+	@[ -n "$(MACOS_FLOOR)" ] || \
+	  { echo "make check-libraries: CMakeLists.txt sets no CMAKE_OSX_DEPLOYMENT_TARGET" >&2; exit 1; }
+	@set -e; shopt -s nullglob; libraries=("$(DIR)"/bin/*.dylib "$(DIR)"/bin/*.so); \
+	[ $${#libraries[@]} -gt 0 ] || { echo "make check-libraries: no library in $(DIR)/bin/" >&2; exit 1; }; \
+	ls -la "$${libraries[@]}"; \
+	for library in "$${libraries[@]}"; do \
+	  case "$$library" in \
+	    *.macos.*) otool -L "$$library"; \
+	      $(STELLAR_BUILD) native-library floor "$$library" --macos $(MACOS_FLOOR) ;; \
+	    *.linux.*) objdump -p "$$library" | grep NEEDED; \
+	      $(STELLAR_BUILD) native-library floor "$$library" --glibc $(GLIBC_FLOOR) ;; \
+	  esac; \
+	done
 
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null

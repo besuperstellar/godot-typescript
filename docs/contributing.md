@@ -198,10 +198,12 @@ Exporting needs Godot's export templates for each platform. `make test-export` i
 Here's what each platform's build does:
 
 - **macOS arm64.** The library loads on macOS 12 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). The release job fails a library whose minimum is higher.
-- **Linux x86_64.** CI builds it on Ubuntu 22.04 with g++ 12, so it needs glibc 2.35 or later. The job fails a library that needs newer. Ubuntu 22.04's default g++ 11.4 fails to compile `src/v8/runtime.cpp`.
+- **Linux x86_64.** CI builds it on Ubuntu 22.04 with g++ 12, so it needs glibc 2.35 or later. CI and the release job fail a library that needs newer. Ubuntu 22.04's default g++ 11.4 fails to compile `src/v8/runtime.cpp`.
 - **Android arm64.** The `android` preset builds for API 29 with a static C++ library, and aligns every segment to 16 KB (`readelf -lW` shows `0x4000`). It links V8 from the same `libnode.zip`.
 - **The web.** The `web` preset builds a single-threaded wasm32 side module with Emscripten 4.0.20. That's the version Godot 4.7.2's web templates were built with, and a side module must match it. `typescript.gdextension` names only `web.nothreads.wasm32`.
 - **Windows and iOS** aren't built. iOS allows no JIT, so V8 would run as an interpreter.
+
+`make check-libraries DIR=<folder>` checks that the libraries in `<folder>/bin/` need no newer macOS or glibc than these, with `stellar-build native-library floor`. CI and the release jobs run it on the libraries they build. The `Makefile` names each floor once. `MACOS_FLOOR` is read from `CMakeLists.txt`'s `CMAKE_OSX_DEPLOYMENT_TARGET`, and `GLIBC_FLOOR` is `2.35`.
 
 ## Where builds go
 
