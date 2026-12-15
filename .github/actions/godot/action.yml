@@ -1,0 +1,32 @@
+name: Set up Godot and pinned files
+description: >
+  Fetches the pinned Godot editor and sets GODOT in the job's environment.
+  Requires the repository checked out and Node 24 installed.
+
+inputs:
+  job:
+    description: Cache key prefix. Two jobs with the same name share a cache.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/stellar-build/files
+        key: stellar-build-files-${{ inputs.job }}-${{ hashFiles('pinned-files.json') }}
+
+    - name: Godot
+      shell: bash
+      run: |
+        make node_modules
+        godot="$(make -s godot-path)"
+        echo "GODOT=$godot" >> "$GITHUB_ENV"
+
+    # actions/cache saves only when the whole job passes; saving here keeps the download when a later step fails.
+    - if: success() && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/stellar-build/files
+        key: stellar-build-files-${{ inputs.job }}-${{ hashFiles('pinned-files.json') }}

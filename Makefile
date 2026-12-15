@@ -1,5 +1,6 @@
 SHELL := /bin/bash
-GODOT ?= godot
+STELLAR_BUILD := node_modules/.bin/stellar-build
+GODOT_VERSION := 4.7.2
 # Nothing make runs writes __pycache__/ beside the Python it imports, addon/checks/ among it.
 export PYTHONDONTWRITEBYTECODE := 1
 # The downloads every checkout shares. CMakeLists.txt works out the same folder for a build from the presets alone;
@@ -24,12 +25,16 @@ HELLO_ADDON := examples/hello/addons/typescript
 DEVICE ?= usb
 RUN ?= suite
 SCENE ?= res://debugger/demo.tscn
-ANDROID_RUNNER = GODOT=$(GODOT) python3 test/android/run_on_android.py --device $(DEVICE)
+ANDROID_RUNNER = $(with_godot) python3 test/android/run_on_android.py --device $(DEVICE)
+
+# Resolves GODOT inside the recipe because node_modules may not exist when make parses this file.
+# Assigning before && aborts on a godot-path failure instead of running the command with an empty GODOT.
+with_godot = godot="$$($(MAKE) --no-print-directory -s godot-path)" && GODOT="$$godot"
 
 # $(call in_platform,<platform>): the web's commands run in Emscripten's environment, set up in the same shell.
 in_platform = $(if $(filter web,$(1)),tools/install-emscripten.sh >&2 && EMSDK_QUIET=1 . "$$TYPESCRIPT_CACHE_DIR/emsdk/emsdk_env.sh" > /dev/null &&)
 
-.PHONY: build help install test test-export test-debugger bench test-device debug-device clean
+.PHONY: build help install godot-path test test-export test-debugger bench test-device debug-device clean
 
 build:
 	@for platform in $(PLATFORMS); do \
@@ -49,7 +54,7 @@ build:
 # Configures a build only when its folder is new or the presets changed; `cmake --build` configures again by itself
 # when CMakeLists.txt changes. A stamp, not CMakeCache.txt: CMake leaves an unchanged cache's time alone, and touching
 # the cache makes the next `cmake --build` configure again.
-$(CMAKE_BUILDS)/%/configured.stamp: CMakePresets.json
+$(CMAKE_BUILDS)/%/configured.stamp: CMakePresets.json | node_modules
 	@$(call in_platform,$*) cmake --preset $* >&2
 	@touch $@
 
@@ -59,6 +64,8 @@ help:
 	@echo "make install ADDON_DIR=<game>/addons/typescript [PLATFORMS=…]"
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
+	@echo "make -s godot-path           print the Godot every target runs: GODOT, else pinned-files.json's editor,"
+	@echo "                             fetched; either way it fails unless that Godot reports $(GODOT_VERSION)"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
@@ -79,11 +86,16 @@ install:
 	    "$$build/install_manifest_$$component.txt"; \
 	done
 
+# Redirect stdout to stderr so targets depending on node_modules (such as make install) keep clean stdout.
 node_modules: package-lock.json
-	npm ci --registry https://registry.npmjs.org --no-audit --no-fund
+	npm ci --registry https://registry.npmjs.org --no-audit --no-fund >&2
 	@touch node_modules
 
-test: node_modules
+# stellar-build godot version reads GODOT when set, otherwise fetches pinned-files.json's host editor, and verifies $(GODOT_VERSION).
+godot-path: node_modules
+	@$(STELLAR_BUILD) godot version --version $(GODOT_VERSION)
+
+test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
@@ -98,42 +110,42 @@ test: node_modules
 	$(NATIVE_TESTS)
 	node test/native/compare_patterns.mjs $(NATIVE_TESTS)
 	node --experimental-vm-modules --no-warnings test/native/compare_imports.mjs $(NATIVE_TESTS)
-	GODOT=$(GODOT) node --no-warnings test/native/compare_fingerprints.mjs
+	$(with_godot) node --no-warnings test/native/compare_fingerprints.mjs
 	node test/web/check_import_until_evaluated.mjs
-	GODOT=$(GODOT) test/run.sh
-	GODOT=$(GODOT) python3 test/export/run_export.py --target headless
+	$(with_godot) test/run.sh
+	$(with_godot) python3 test/export/run_export.py --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"
 
 # The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
 # downloads only the browsers PLAYWRIGHT_BROWSERS_PATH lacks.
-test-export: node_modules
+test-export: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
 	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
-	GODOT=$(GODOT) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
+	$(with_godot) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
 	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
 	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"
 
-test-debugger: node_modules
+test-debugger: node_modules godot-path
 	@$(MAKE) --no-print-directory build PLATFORMS=$(HOST)
-	GODOT=$(GODOT) test/debugger/run.sh
+	$(with_godot) test/debugger/run.sh
 	@echo "make test-debugger: passed; its checks are above"
 
 # BunnyMark takes DURATION, WARMUP, COUNT, MODES, LANGUAGES, ANIMATIONS, HUD and OUT, and on this computer HEADLESS
 # (docs/performance.md, "BunnyMark"). The emulator renders in software: COUNT=500 DURATION=10 proves the path there
 # in minutes, where the defaults take twenty.
-bench:
+bench: godot-path
 	@$(MAKE) --no-print-directory build PLATFORMS=$(HOST)
-	GODOT=$(GODOT) test/bunnymark/run.sh
-	GODOT=$(GODOT) test/bench/run.sh
+	$(with_godot) test/bunnymark/run.sh
+	$(with_godot) test/bench/run.sh
 	@echo "make bench: BunnyMark's runs and report.md in build/test-results/bunnymark/; the single operations above"
 
 # RUN=debugger: the protocol suite against the device's inspector, forwarded by the runner. The security suite stays
 # desktop-only: it inspects this computer's listening sockets.
-test-device:
+test-device: godot-path
 	@$(MAKE) --no-print-directory build PLATFORMS=android
 	@case "$(RUN)" in \
 	  suite) $(ANDROID_RUNNER) ;; \
-	  bench) $(ANDROID_RUNNER) --scene res://bench/bench.tscn && GODOT=$(GODOT) DEVICE=$(DEVICE) test/bunnymark/run_on_android.sh ;; \
+	  bench) $(ANDROID_RUNNER) --scene res://bench/bench.tscn && $(with_godot) DEVICE=$(DEVICE) test/bunnymark/run_on_android.sh ;; \
 	  debugger) $(ANDROID_RUNNER) --scene res://debugger/target.tscn --inspect-brk \
 	    --while-running 'node test/debugger/run.mjs protocol --endpoint "$$V8_INSPECTOR_URL"' ;; \
 	  *) echo "make test-device: RUN is suite, bench or debugger, not $(RUN)" >&2; exit 1 ;; \
@@ -142,7 +154,7 @@ test-device:
 
 # A scene on the device, waiting for a debugger, with this computer's port 9229 forwarded to it for
 # .vscode/launch.json's "Godot TypeScript: attach to Android". Ctrl-C stops it.
-debug-device:
+debug-device: godot-path
 	@$(MAKE) --no-print-directory build PLATFORMS=android
 	$(ANDROID_RUNNER) --scene $(SCENE) --inspect-brk --local-port 9229 --until-interrupted
 

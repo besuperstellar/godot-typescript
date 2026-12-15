@@ -20,9 +20,6 @@ on:
 permissions:
   contents: read
 
-env:
-  GODOT_VERSION: 4.7.2
-
 jobs:
   linux-x64:
     runs-on: ubuntu-22.04
@@ -65,13 +62,14 @@ jobs:
             exit 1
           fi
 
-      - uses: ./.github/actions/godot-editor
+      # Shares ci.yml's warm linux-x64 cache.
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: linux-x64
 
       # Before the upload, so a release publishes a library that passed them.
       - name: The tests
-        run: make test GODOT="$GODOT"
+        run: make test
 
       - uses: actions/upload-artifact@v7
         with:

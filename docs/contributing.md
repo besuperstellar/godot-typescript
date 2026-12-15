@@ -10,7 +10,9 @@ See the [design.md](design.md) doc if you're looking for the architecture and tr
 
 You can build on macOS (Apple Silicon) or Linux (x86_64). Windows isn't supported.
 
-You'll need cmake 3.24 or later, ninja, Node 24 or later, Python 3, and Godot 4.7.2 on your `PATH` as `godot` (or named by `GODOT=`). The first build downloads 344 MB for V8, and takes about 15 minutes.
+You'll need cmake 3.24 or later, ninja, Node 24 or later, and Python 3. The first build downloads 344 MB for V8, and takes about 15 minutes.
+
+You don't need to install Godot. The first target that runs Godot downloads the 4.7.2 editor that `pinned-files.json` pins for your computer. To run another copy of Godot 4.7.2, name it in `GODOT=`. Either way, a Godot that doesn't report 4.7.2 stops the run. `make -s godot-path` prints the Godot the targets run.
 
 ## Building and testing
 
@@ -136,8 +138,8 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 
 | Command | What it does |
 | --- | --- |
-| `godot --path examples/hello` | plays it with the arrow keys |
-| `godot --path examples/hello -- --scripted` | the scripted play, in a window |
+| `"$(make -s godot-path)" --path examples/hello` | plays it with the arrow keys |
+| `"$(make -s godot-path)" --path examples/hello -- --scripted` | the scripted play, in a window |
 | `make test-export PLATFORMS=web` | exports it and the suite for the web, runs the suite in headless Chrome, Firefox and WebKit, and runs the hello game in Chrome |
 | `python3 tools/serve_web.py build/hello/web 8060` | serves the web export; then open `http://127.0.0.1:8060/` |
 
@@ -212,13 +214,16 @@ Everything a build writes goes in `build/`, which git ignores and `make clean` d
 
 Downloads (V8, amaro, Emscripten, the debugger test's adapter, Playwright's Firefox and WebKit) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
 
+The files `pinned-files.json` pins, the Godot editor among them, go once per machine to stellar-build's cache, `~/.cache/stellar-build/`. `STELLAR_BUILD_CACHE` or `XDG_CACHE_HOME` moves it. Every repository that uses stellar-build shares it.
+
 ## Upgrading a pin
 
 Every version this repository depends on is pinned:
 
 | Pin | Where |
 | --- | --- |
-| Godot's API, 4.7.2 | `generator/extension_api.json`, and `GODOT_VERSION` in `.github/workflows/ci.yml` and `release.yml` |
+| Godot's API, 4.7.2 | `generator/extension_api.json` |
+| Godot 4.7.2, the editor every test runs | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` editor entries in `pinned-files.json` |
 | godot-cpp, a master commit for API 4.7 | `GIT_TAG` in `CMakeLists.txt` |
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
@@ -229,11 +234,12 @@ Every version this repository depends on is pinned:
 
 ### Godot
 
-1. Dump the new API with `godot --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
-2. Move godot-cpp's `GIT_TAG` to a commit that builds for that API.
-3. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
-4. Change `GODOT_VERSION` in both workflows. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
-5. Run every test, and `make test-device` on a device.
+1. Change `GODOT_VERSION` in the `Makefile`. Pin the new editors with `node_modules/.bin/stellar-build lock`, with the options `pinned-files.json`'s `godot-4.7.2-*` entries show, and remove the old entries.
+2. Dump the new API with `"$(make -s godot-path)" --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
+3. Move godot-cpp's `GIT_TAG` to a commit that builds for that API.
+4. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
+5. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
+6. Run every test, and `make test-device` on a device.
 
 ### V8 and ICU
 

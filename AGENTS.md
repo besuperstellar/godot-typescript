@@ -18,6 +18,7 @@ Device runs (`make test-device`) need a device. [docs/contributing.md](docs/cont
 
 - **Run one Godot at a time,** headless where a window isn't needed, and stop every process you start.
 - **Never edit the generated files** in `build/intermediate/generated/`: change the generator (`generator/`). Read the diff of `generator/extension_api.exceptions.txt` after any generator change.
+- **Godot comes from `GODOT` or `pinned-files.json`, checked by version** (`make -s godot-path`).
 - **Android comes from `ANDROID_HOME`, `ANDROID_NDK_ROOT` and `JAVA_HOME` only.** Nothing here searches for an SDK, a JDK or a Godot.
 - **A comment says what the code can't:** a constraint, or a reason a reader would otherwise undo. Docs and messages name this repository's paths and targets, never a particular game's.
 - **A code comment that cites a docs page** names the page and a section heading on it. Renaming a section means updating those comments: `grep -rn "docs/" --exclude-dir=build --exclude-dir=node_modules .`

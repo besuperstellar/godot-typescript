@@ -35,9 +35,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  GODOT_VERSION: 4.7.2
-
 jobs:
   linux-x64:
     runs-on: ubuntu-22.04
@@ -115,15 +112,15 @@ jobs:
             exit 1
           fi
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: linux-x64
 
       - name: The tests
-        run: make test GODOT="$GODOT"
+        run: make test
 
       - name: The debugger test
-        run: make test-debugger GODOT="$GODOT"
+        run: make test-debugger
 
       # Mesa's llvmpipe draws the Compatibility renderer's OpenGL with no GPU, under Xvfb.
       - name: Xvfb and Mesa
@@ -134,7 +131,7 @@ jobs:
           name: linux_release.x86_64
 
       - name: The Linux exports
-        run: xvfb-run -a make test-export PLATFORMS=linux GODOT="$GODOT"
+        run: xvfb-run -a make test-export PLATFORMS=linux
 
       - if: success() || failure()
         uses: actions/upload-artifact@v7
@@ -203,16 +200,16 @@ jobs:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: macos
+          job: export-macos
 
       - uses: ./.github/actions/godot-template
         with:
           name: macos.zip
 
       - name: The macOS exports
-        run: make test-export PLATFORMS=macos GODOT="$GODOT"
+        run: make test-export PLATFORMS=macos
 
       - if: success() || failure()
         uses: actions/upload-artifact@v7
@@ -275,9 +272,9 @@ jobs:
           path: ~/.cache/godot-typescript/emsdk
           key: typescript-emsdk-4.0.20
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: export-web
 
       - uses: ./.github/actions/godot-template
         with:
@@ -304,8 +301,8 @@ jobs:
       # --with-deps installs the browsers' Linux libraries, which the cache doesn't hold.
       - name: Playwright's browsers
         run: |
-          make node_modules
-          PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/godot-typescript/playwright" npx playwright install --with-deps firefox webkit
+          PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/godot-typescript/playwright" \
+            npx playwright install --with-deps firefox webkit
 
       # Firefox draws WebGL 2 through the system's OpenGL, and the runner has none: Mesa's drivers give it a software
       # renderer, as for the Linux exports. Chrome and WebKit bring their own.
@@ -315,7 +312,7 @@ jobs:
       - name: The web exports
         run: |
           ccache -z
-          CHROME="$(command -v google-chrome)" xvfb-run -a make test-export PLATFORMS=web GODOT="$GODOT"
+          CHROME="$(command -v google-chrome)" xvfb-run -a make test-export PLATFORMS=web
           ccache -s
 
       - if: success()
@@ -405,9 +402,9 @@ jobs:
             typescript-ccache-android-arm64-
             typescript-ccache-linux-x64-
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: apk
 
       - uses: ./.github/actions/godot-template
         with:
@@ -430,7 +427,7 @@ jobs:
       - name: The APKs, built, exported and checked
         run: |
           ccache -z
-          make test-export PLATFORMS=android GODOT="$GODOT"
+          make test-export PLATFORMS=android
           ccache -s
 
       - if: success()

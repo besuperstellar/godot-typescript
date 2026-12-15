@@ -3,8 +3,7 @@ description: >
   One of Godot's export templates, with version.txt, where the Godot that GODOT names looks for it: restored from a
   cache, else read out of the release's templates archive by range requests (tools/fetch_export_templates.py),
   seconds instead of the 1.28 GB archive. The fetch and the folder take their version from `$GODOT --version`, the
-  cache key from GODOT_VERSION (the job's environment, which .github/actions/godot-editor installs). Needs GODOT set
-  and the repo checked out.
+  cache key from pinned-files.json, which pins the editor. Needs GODOT set and the repo checked out.
 
 inputs:
   name:
@@ -26,7 +25,7 @@ runs:
         path: |
           ${{ steps.where.outputs.dir }}/${{ inputs.name }}
           ${{ steps.where.outputs.dir }}/version.txt
-        key: godot-${{ env.GODOT_VERSION }}-template-${{ inputs.name }}
+        key: godot-template-${{ inputs.name }}-${{ hashFiles('pinned-files.json') }}
 
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
@@ -40,4 +39,4 @@ runs:
         path: |
           ${{ steps.where.outputs.dir }}/${{ inputs.name }}
           ${{ steps.where.outputs.dir }}/version.txt
-        key: godot-${{ env.GODOT_VERSION }}-template-${{ inputs.name }}
+        key: godot-template-${{ inputs.name }}-${{ hashFiles('pinned-files.json') }}
