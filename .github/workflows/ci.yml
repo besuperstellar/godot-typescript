@@ -7,8 +7,8 @@
 # - export-macos: the same exports and runs on macOS arm64, the hello game in the runner's desktop session.
 # - export-web: the web exports (single-threaded, the extension's side module): the suite in headless Chrome, which
 #   draws WebGL 2 with SwiftShader, and in Playwright's Firefox and WebKit; the hello game in Chrome.
-# - apk: the hello game's and the test project's APKs exported and checked by addon/checks/apk_typescript.py, with
-#   no device (make test-export PLATFORMS=android).
+# - apk: the hello game's and the test project's APKs exported and checked by the addon's checks/apk-typescript.mjs,
+#   with no device (make test-export PLATFORMS=android).
 #   No GitHub-hosted runner runs an arm64 Android, so the suite on Android stays a device run.
 # - compare-exports: the hello game's screenshots from Linux, macOS and the web, equal within 2 of 255
 #   (test/export/compare-exports-command.ts on each job's build/test-results/<platform>/). Each target's run already

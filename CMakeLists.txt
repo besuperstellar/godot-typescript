@@ -157,6 +157,45 @@ if(NOT CMAKE_CROSSCOMPILING)
   target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
 endif()
 
+# Bundle each game export check into a standalone file so games need only Node 24, with no node_modules.
+# esbuild embeds source paths relative to WORKING_DIRECTORY; running from the source root keeps bundles
+# byte-identical across release jobs, as stellar-build release zip requires.
+if(NOT EMSCRIPTEN)
+  set(ESBUILD "${CMAKE_SOURCE_DIR}/node_modules/.bin/esbuild")
+  if(NOT EXISTS "${ESBUILD}")
+    message(FATAL_ERROR "${ESBUILD} is missing: run make node_modules")
+  endif()
+  file(GLOB TYPESCRIPT_CHECKS_SOURCES CONFIGURE_DEPENDS tools/checks/*.ts)
+  list(FILTER TYPESCRIPT_CHECKS_SOURCES EXCLUDE REGEX "\\.test\\.ts$")
+  set(TYPESCRIPT_CHECKS_DIR "${CMAKE_BINARY_DIR}/checks")
+  set(TYPESCRIPT_CHECKS
+    "${TYPESCRIPT_CHECKS_DIR}/apk-typescript.mjs"
+    "${TYPESCRIPT_CHECKS_DIR}/godot-export.mjs"
+    "${TYPESCRIPT_CHECKS_DIR}/LICENSES.md")
+  set(TYPESCRIPT_CHECKS_METAFILES
+    "${TYPESCRIPT_CHECKS_DIR}/apk-typescript.meta.json"
+    "${TYPESCRIPT_CHECKS_DIR}/godot-export.meta.json")
+  # Escape ; so CMake passes METAFILES as one -DMETAFILES=... argument.
+  list(JOIN TYPESCRIPT_CHECKS_METAFILES "$<SEMICOLON>" TYPESCRIPT_CHECKS_METAFILES_ARGUMENT)
+  # --legal-comments=eof preserves @license comments (including stellar-build's WebAssembly crate notices).
+  set(ESBUILD_OPTIONS --bundle --platform=node --format=esm --target=node24 --legal-comments=eof --log-level=warning)
+  add_custom_command(
+    OUTPUT ${TYPESCRIPT_CHECKS} ${TYPESCRIPT_CHECKS_METAFILES}
+    COMMAND "${ESBUILD}" tools/checks/apk-typescript-command.ts ${ESBUILD_OPTIONS}
+      "--outfile=${TYPESCRIPT_CHECKS_DIR}/apk-typescript.mjs"
+      "--metafile=${TYPESCRIPT_CHECKS_DIR}/apk-typescript.meta.json"
+    COMMAND "${ESBUILD}" tools/checks/godot-export-command.ts ${ESBUILD_OPTIONS}
+      "--outfile=${TYPESCRIPT_CHECKS_DIR}/godot-export.mjs"
+      "--metafile=${TYPESCRIPT_CHECKS_DIR}/godot-export.meta.json"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${TYPESCRIPT_CHECKS_DIR}/LICENSES.md"
+      "-DMETAFILES=${TYPESCRIPT_CHECKS_METAFILES_ARGUMENT}" -P cmake/checks_licenses.cmake
+    DEPENDS ${TYPESCRIPT_CHECKS_SOURCES} package-lock.json cmake/checks_licenses.cmake
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM
+    COMMENT "Bundling the export checks with esbuild")
+  add_custom_target(export_checks ALL DEPENDS ${TYPESCRIPT_CHECKS})
+endif()
+
 # The addon, declared one file at a time so nothing else left in these folders is installed. Each rule's component
 # says whose file it is: the platform's (TARGET_PLATFORM), or common, every platform's, from a native build. The
 # Makefile's `make` and `make install` and the release install these components. install(FILES) copies the library as
@@ -166,7 +205,7 @@ install(FILES "$<TARGET_FILE:typescript>" DESTINATION bin COMPONENT ${TARGET_PLA
 file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neither imports nor exports this folder.\n")
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
-  install(FILES addon/checks/godot_export.py addon/checks/apk_typescript.py DESTINATION checks COMPONENT common)
+  install(FILES ${TYPESCRIPT_CHECKS} DESTINATION checks COMPONENT common)
   install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.

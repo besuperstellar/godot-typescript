@@ -1,4 +1,5 @@
-// CLI entrypoint for tools/checks/apk-typescript.ts.
+// CLI entrypoint bundled into addons/typescript/checks/apk-typescript.mjs:
+//   node addons/typescript/checks/apk-typescript.mjs <apk>
 // Games rely on its arguments, output format, and exit codes: 0 on pass, 1 on check failures, 2 on
 // bad arguments or an unreadable APK (docs/contributing.md, "What games rely on").
 // Separate from apk-typescript.ts because import.meta.main is undefined before Node 24.2.

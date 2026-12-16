@@ -22,9 +22,9 @@ Device runs (`make test-device`) need a device. [docs/contributing.md](docs/cont
 - **Android comes from `ANDROID_HOME`, `ANDROID_NDK_ROOT` and `JAVA_HOME` only.** Nothing here searches for an SDK, a JDK or a Godot.
 - **A comment says what the code can't:** a constraint, or a reason a reader would otherwise undo. Docs and messages name this repository's paths and targets, never a particular game's.
 - **A code comment that cites a docs page** names the page and a section heading on it. Renaming a section means updating those comments: `grep -rn "docs/" --exclude-dir=build --exclude-dir=node_modules .`
-- **New tools are TypeScript, run by Node 24.** The Python tools stay until this repository's move to TypeScript tooling (a separate plan).
+- **Tools are TypeScript on Node 24, on `@besuperstellar/stellar-build`, with Vitest tests beside them.** Don't add Python; only godot-cpp's binding generator and a few existing test and release scripts still use Python 3.
 - **TypeScript asserts no type and names no function after a preposition.** Parse a value, narrow it with a check, or build the full value instead of `as`. A name reads without its arguments: `readApk`, not `contentsOf`. The Grit rules in `tools/biome/` enforce both, in the tools Biome checks.
-- **What a game relies on** (the checks' command lines and exit codes, `make install`'s variables and output, the release zip's name and its `addons/typescript/` root, `SHA256SUMS`'s format) breaks every game when it changes: say so in the release's notes.
+- **What a game relies on** (the checks' command lines, `node addons/typescript/checks/godot-export.mjs <godot export command…>` and `node addons/typescript/checks/apk-typescript.mjs <apk>`, and their exit codes, `make install`'s variables and output, the release zip's name and its `addons/typescript/` root, `SHA256SUMS`'s format) breaks every game when it changes: say so in the release's notes.
 
 ## Describing a change
 

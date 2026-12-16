@@ -1,4 +1,5 @@
-// CLI entrypoint for tools/checks/godot-export.ts.
+// CLI entrypoint bundled into addons/typescript/checks/godot-export.mjs:
+//   node addons/typescript/checks/godot-export.mjs <godot> --headless --path . --export-release "macOS" <file>
 // Games rely on its arguments and exit codes: 1 when Godot's log reports an omitted extension, 2
 // with no command, or the command's exit status (126/127 from sh when unrunnable, 128 + signal when
 // killed; docs/contributing.md, "What games rely on").

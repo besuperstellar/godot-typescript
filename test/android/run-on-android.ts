@@ -101,7 +101,7 @@ options:
   --until-interrupted   keep the inspector forwarded for an editor until Ctrl-C or the app quits
   --pull FILE           a file under the app's user:// to copy into --pull-to once the run has passed; repeatable
   --pull-to FOLDER      the folder --pull copies into
-  --export-only         export the APK when stale and check it (checks/apk_typescript.py), with no device`
+  --export-only         export the APK when stale and check it (checks/apk-typescript.mjs), with no device`
 
 /** Splits `argv` at `--` before `parseArgs` so user arguments like `--scene` are not parsed as runner flags. */
 export function readCommandLine(argv: readonly string[]): RunnerCommandLine {
@@ -294,11 +294,11 @@ async function exportWhenStale(): Promise<void> {
   const imported = await runInheriting([join(PROJECT, 'import.sh')], { ...env, GODOT: godot() })
   if (imported !== 0) throw new ToolFailure(`run-on-android: test/import.sh exited ${imported}`)
   await rm(EXPORTED_APK, { force: true })
-  // Wrap with checks/godot_export.py because Godot exits 0 even when the editor fails to load typescript.gdextension.
+  // Wrap with checks/godot-export.mjs because Godot exits 0 even when the editor fails to load typescript.gdextension.
   await runGodot({
     command: [
-      'python3',
-      join(ADDON, 'checks', 'godot_export.py'),
+      process.execPath,
+      join(ADDON, 'checks', 'godot-export.mjs'),
       godot(),
       '--headless',
       '--path',
@@ -319,8 +319,8 @@ async function exportWhenStale(): Promise<void> {
 
 async function checkApk(): Promise<number> {
   const status = await runInheriting([
-    'python3',
-    join(ADDON, 'checks', 'apk_typescript.py'),
+    process.execPath,
+    join(ADDON, 'checks', 'apk-typescript.mjs'),
     EXPORTED_APK,
   ])
   console.log(`run-on-android: ${status === 0 ? 'checked' : 'FAILED the check of'} ${EXPORTED_APK}`)
