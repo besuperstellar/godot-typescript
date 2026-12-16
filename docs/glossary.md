@@ -1,32 +1,40 @@
 # Glossary
 
-Here are some of the definitions of the concepts we use in godot-typescript. Most are specific to writing an extension for V8, and some are related to Godot itself.
+These definitions cover the terms the docs and code use across scripts, exports and the runtime.
+
+## Scripts and modules
+
+- **Script.** A `.ts` file Godot loads, named by `typescript/modules/include` and not excluded by `typescript/modules/exclude`. Its default export is a script class. Game developers call every `.ts` file a script, so [scripting.md](scripting.md) and [game-setup.md](game-setup.md) say which `.ts` files Godot loads instead.
+- **Module.** Any script, or a `.ts` file a script imports.
+- **Tool script.** A script with `tool: true` in its `script()` flags. It runs in the editor and in the game, and reaches the editor through `this.editor_interface`.
+- **Stand-in.** The object the `godot` module holds for a singleton the run lacks, such as `EditorInterface` in a game. Using it throws a `TypeError` that explains why.
+- **Module list.** The modules `evaluate_ahead` and `typescript/modules/evaluate_at_start` can evaluate before Godot loads their scripts. Outside an export, it is the declarations file's `modules` array of every project script. In an export, it lists every shipped module (scripts and their imports), read from a native export's fingerprint files or written into a web export's `typescript/loader.js`. Each pack mounted and registered with `add_pack_modules` adds its modules to the list.
+- **Declarations file.** `res://.godot/typescript/declarations.json`. It holds each script's declared properties, signals and methods so Godot can query a script off the main thread. Outside an export, it also holds the module list.
+
+## Exports and packs
+
+- **Main build.** A full game export that downloadable packs mount into.
+- **Pack.** A partial export built for one main build, holding only the modules that main build lacks. Its preset names the main build with `typescript/pack/main_preset` or `typescript/pack/main_fingerprints`.
+- **Fingerprint.** A hash of a module's code that ignores comments, whitespace and types. It is the SHA-256 of amaro's version and of the module printed by amaro's `transform` mode.
+- **Fingerprint file.** A per-module file inside a main build's export, at `res://.godot/typescript/fingerprints/<path under res://>`, holding that module's fingerprint. Together they record which modules the export shipped.
+- **Fingerprints file.** The whole-build JSON manifest of a main build's modules and fingerprints, written outside the export at `res://.godot/typescript/main-builds/<preset>.json` and beside the exported binary. A pack export reads it.
+
+## Runtime and bindings
 
 - **Binding.** The generated code that lets JavaScript call one engine method.
-- **Marshaller.** A generated C++ function that converts the arguments of one signature and calls the engine. Methods with the same signature share one.
+- **Marshaller.** A generated C++ function that converts the arguments for one call signature and calls the engine. Methods with the same signature share one.
 - **The layer.** The generated JavaScript that installs every class, constant and utility into the `godot` module.
 - **Shim.** The layer's function for one method, which flattens value types into numbers before the native call.
-- **Wrapper.** The JavaScript object that stands for an engine object. Each engine object has at most one.
-- **Instance binding.** Godot's slot on an engine object for an extension's data, where the wrapper is kept.
+- **Wrapper.** The JavaScript object that represents an engine object. Each engine object has at most one.
+- **Instance binding.** Godot's slot on an engine object for an extension's data, where the runtime stores the wrapper.
 - **`MethodBind`.** Godot's handle for one engine method.
-- **`ptrcall`.** A call through a `MethodBind`, with each argument as a pointer to its native type.
-- **Value types.** `Vector2`, `Color`, `Transform3D` and Godot's other built-in structs, which are copied rather than shared.
-- **Isolate.** One V8 instance with its own heap. The extension has one, on the main thread.
-- **Scavenge.** V8's quick collection of its young generation. A full collection (mark-sweep-compact) covers the whole heap.
-- **The seam.** `src/shared/script_engine.h`, what the shared code asks of a JavaScript engine. V8 and the page implement it.
-- **Placeholder.** A script instance made off the main thread, C++ only, that answers from the declarations and records what Godot sets until it's set up. It isn't Godot's editor placeholder.
-- **Script.** A `.ts` Godot loads, one that `typescript/modules/include` names and `typescript/modules/exclude` doesn't. Its default export is a script class. A game developer calls every `.ts` a script, so `scripting.md` and `game-setup.md` say which `.ts` files Godot loads instead.
-- **Module.** Any script, or a `.ts` a script imports.
-- **Tool script.** A script whose `script()` flags say `tool: true`. It runs in the editor and in the game, and reaches the editor through `this.editor_interface`.
-- **Stand-in.** The object the `godot` module holds for a singleton the run can't have, such as `EditorInterface` in a game. Using it throws, naming why.
-- **Module list.** The modules a game can evaluate before Godot asks for their scripts. The function `evaluate_ahead` picks from it, and so does the project setting `typescript/modules/evaluate_at_start`. Outside an export, the list is every script in the project, the declarations file's `modules`. In an export, it's every module the export shipped, a script's imports included. A native export finds them by listing its fingerprint files, and a web export writes them into its `typescript/loader.js`. Each pack the game adds with `add_pack_modules` puts its modules on the list too.
-- **Declarations file.** `res://.godot/typescript/declarations.json`. It holds each script's declarations, such as its properties, signals and methods, so Godot can ask about a script off the main thread. Outside an export, it also holds the module list.
-- **Main build.** An export a game ships whole, which packs are mounted into.
-- **Pack.** An export of part of the project, made to be mounted into one main build, holding only the modules that build lacks. Its preset names the main build with `typescript/pack/main_preset` or `typescript/pack/main_fingerprints`.
-- **Fingerprint.** A hash of a module's code that ignores comments, whitespace and types. It's the SHA-256 of the version of amaro, the editor's type stripper, and of the module as amaro's `transform` mode prints it. A main build's export ships each module's fingerprint in a fingerprint file.
-- **Fingerprint file.** The file a main build's export adds for each module it ships, at `res://.godot/typescript/fingerprints/<path under res://>`, holding the module's fingerprint. The fingerprint files are the export's record of the modules it shipped. Unlike the fingerprints file, there's one per module, and it's inside the export.
-- **Fingerprints file.** The list of a main build's modules and their fingerprints, which its export writes into the project, at `res://.godot/typescript/main-builds/<preset>.json`, and beside the export. A pack export reads it.
-- **Side module.** A wasm library that Emscripten's dynamic linker loads into a main module, as the extension loads into Godot's web build.
-- **dlink.** Godot's web export templates built to load side modules, which a preset with Extensions Support uses.
-- **libnode.** A build of Node as a static library. The extension links only V8 and ICU from it.
+- **`ptrcall`.** A call through a `MethodBind`, passing each argument as a pointer to its native type.
+- **Value types.** `Vector2`, `Color`, `Transform3D` and Godot's other built-in structs, which copy on read rather than sharing a reference.
+- **Isolate.** One V8 instance with a separate heap. The extension runs one isolate on the main thread.
+- **Scavenge.** V8's quick garbage collection of its young generation. A full collection (mark-sweep-compact) covers the whole heap.
+- **The seam.** `src/shared/script_engine.h`, the interface the shared C++ code calls to reach a JavaScript engine. V8 and the web page implement it.
+- **Placeholder.** A C++-only script instance created off the main thread. It answers Godot's queries from the declarations and records property writes until the main thread sets up the JavaScript object. It is separate from Godot's editor placeholder.
+- **Side module.** A WebAssembly library that Emscripten's dynamic linker loads into a main module, as the extension loads into Godot's web build.
+- **dlink.** Godot's web export templates built to load side modules, used when a preset enables Extensions Support.
+- **libnode.** A static-library build of Node. The extension links only V8 and ICU from it.
 - **ICU.** International Components for Unicode, the library behind Unicode regular expressions, `normalize` and `Intl`.

@@ -128,16 +128,14 @@ You'll need Godot 4.7.2 on your `PATH` as `godot`, and Node 24 for `tsc`.
    npx --yes --package typescript@6 tsc
    ```
 
-5. List the extension, then let the editor import the project and write its module list, `.godot/typescript/declarations.json`. Listing the extension first avoids a crash in Godot 4.7.2's first import ([contributing.md](docs/contributing.md#godot-472s-first-import-crash)).
+5. List the extension, then let the editor import the project and write its module list:
 
    ```sh
    mkdir -p .godot && echo res://addons/typescript/typescript.gdextension > .godot/extension_list.cfg
    godot --headless --editor --path . -- --write-declarations
    ```
 
-   It prints `TypeScript: declarations of 1 scripts (1 modules) written`. After the `mkdir` line, you can open the project in the editor instead of running the second command. The editor writes the list too.
-
-   Step 1's `modules/evaluate_at_start` evaluates the modules this list names. Write the list again after you add or rename a script, with the second command or by opening the editor. Until then, a run warns that the new script `was evaluated when Godot first needed it` and that the module list is out of date. An export doesn't use the list. It keeps its own record of the modules it ships.
+   It prints `TypeScript: declarations of 1 scripts (1 modules) written`. Listing the extension first avoids Godot 4.7.2's first-import crash ([contributing.md](docs/contributing.md#godot-472s-first-import-crash)). Run the second command, or open the project in the editor, now and whenever you add or rename a script ([game-setup.md](docs/game-setup.md#import-the-project-the-first-time)).
 
 6. Run the scene with `godot --path .`, or press Run (F5) in the editor. A white circle drifts right, and the console prints `ball ready at 100, speed 60`.
 
@@ -153,13 +151,16 @@ The rest are in [scripting.md](docs/scripting.md#know-what-works-differently).
 
 ## Read next
 
+**Using the extension**
+
 - [docs/scripting.md](docs/scripting.md) shows you how to write scripts, coming from GDScript.
 - [docs/game-setup.md](docs/game-setup.md) installs the extension in a game, type-checks it and exports it.
 - [docs/performance.md](docs/performance.md) has the measurements, and how to tune and measure again.
+
+**How it works and contributing**
+
+- [docs/contributing.md](docs/contributing.md) builds, tests and releases the extension.
 - [docs/design.md](docs/design.md) explains how the extension works and why, before you change it.
 - [docs/glossary.md](docs/glossary.md) defines the words the docs and the code use.
-- [docs/contributing.md](docs/contributing.md) builds, tests and releases the extension.
-
-To build it from source, you'll need cmake, ninja, Node 24 and Python 3. You don't need Godot installed. The build downloads the Godot 4.7.2 editor this repository pins, and runs it once to write out Godot's API. `make` builds this computer's library into `build/addon/`, and `make test` runs the type checks, the suite and the hello game, headless.
 
 The extension is MIT licensed (`LICENSE`). A release's `licenses/` folder holds its licence and those of the libraries it links. Ship them with your game.
