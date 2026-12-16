@@ -12,7 +12,7 @@ You can build on macOS (Apple Silicon) or Linux (x86_64). Windows isn't supporte
 
 You'll need cmake 3.24 or later, ninja, Node 24 or later, and Python 3. The first build downloads 344 MB for V8, and takes about 15 minutes.
 
-You don't need to install Godot. The first build downloads the 4.7.2 editor that `pinned-files.json` pins for your computer, and runs it once to write out Godot's API, which godot-cpp binds. To run another copy of Godot 4.7.2 in the tests, name it in `GODOT=`. Either way, a Godot that doesn't report 4.7.2 stops the run. `make -s godot-path` prints the Godot the targets run.
+You don't need to install Godot. The first build downloads the 4.7.2 editor that `pinned-files.json` pins for your computer, and runs it once to write out Godot's API, which the generator and godot-cpp bind. To run another copy of Godot 4.7.2 in the tests, name it in `GODOT=`. Either way, a Godot that doesn't report 4.7.2 stops the run. `make -s godot-path` prints the Godot the targets run.
 
 Python 3 runs godot-cpp's binding generator, which uses only Python's standard library. godot-cpp's build runs it in godot-cpp's source folder, which every repository on your computer shares ([below](#where-builds-go)). The `Makefile` sets `PYTHONDONTWRITEBYTECODE=1`, so Python writes no `__pycache__/` there. To run `cmake` yourself, install `node_modules` first, and set that variable too:
 
@@ -51,7 +51,7 @@ cmake --preset macos && cmake --build --preset macos
 
 ### The bindings
 
-The generator (`generator/`) is TypeScript that Node 24 runs as written. It reads `generator/extension_api.json`, Godot 4.7.2's API, and writes these into `build/intermediate/generated/`:
+The generator (`generator/`) is TypeScript that Node 24 runs as written. It reads Godot 4.7.2's API from the folder `stellar-build godot api` prints, where the pinned editor dumps it. stellar-build's `readGodotApi` parses the API and checks every field against strict schemas. The generator writes these into `build/intermediate/generated/`:
 
 - **`marshallers.gen.cpp`** and **`classes.gen.cpp`** hold a C++ function per call signature, and the tables of classes, methods and singletons.
 - **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
@@ -62,7 +62,7 @@ The generated files are build output. Change the generator, never its output.
 
 #### Read the exceptions file
 
-The generator also writes `generator/extension_api.exceptions.txt`, the one committed file. It lists everything that doesn't map straight from Godot's API. Read its diff in review after any change to the generator or to `extension_api.json`.
+The generator also writes `generator/extension_api.exceptions.txt`, the one committed file. It lists everything that doesn't map straight from Godot's API. Read its diff in review after any change to the generator or to Godot's version.
 
 Its first line counts what was bound. Each line after it is one exception, whose first word is the kind:
 
@@ -234,9 +234,8 @@ Every version this repository depends on is pinned:
 
 | Pin | Where |
 | --- | --- |
-| Godot's API, 4.7.2 | `generator/extension_api.json` |
-| Godot 4.7.2, the editor every test runs, and its export templates | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` entries in `pinned-files.json` |
-| godot-cpp, a master commit for API 4.7, newer than 10.0.0-stable, which lacks the fix that keeps libstdc++'s symbols out of the Linux library's exports (godot-cpp #2068) | the `godot-cpp-*` entry in `pinned-files.json`, named in `GODOT_CPP_ENTRY` in `CMakeLists.txt` |
+| Godot 4.7.2, the editor every test runs and the build dumps Godot's API with, and its export templates | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` entries in `pinned-files.json` |
+| godot-cpp, a master commit for API 4.7, newer than 10.0.0-stable, which lacks a fix for memory corruption when a generated Variant type is assigned to itself (godot-cpp #2073) | the `godot-cpp-*` entry in `pinned-files.json`, named in `GODOT_CPP_ENTRY` in `CMakeLists.txt` |
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
 | Emscripten 4.0.20 | `tools/install-emscripten.sh` |
@@ -247,11 +246,10 @@ Every version this repository depends on is pinned:
 ### Godot
 
 1. Change `GODOT_VERSION` in the `Makefile`. Pin the new editors with `node_modules/.bin/stellar-build lock`, with the options `pinned-files.json`'s `godot-4.7.2-*` editor entries show. Pin the new templates with `node_modules/.bin/stellar-build godot export-templates lock --version <version>-stable --only <name>…`, naming every template in the `Makefile`'s `TEMPLATES_<platform>`. Then remove the old entries.
-2. Dump the new API with `"$(make -s godot-path)" --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
-3. If godot-cpp needs a newer commit for that API, pin GitHub's archive of it with `node_modules/.bin/stellar-build lock`, with the options the `godot-cpp-*` entry shows. Change `GODOT_CPP_ENTRY` in `CMakeLists.txt` to the new entry's name, then remove the old entry.
-4. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
-5. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
-6. Run every test, and `make test-device` on a device.
+2. If godot-cpp needs a newer commit for that API, pin GitHub's archive of it with `node_modules/.bin/stellar-build lock`, with the options the `godot-cpp-*` entry shows. Change `GODOT_CPP_ENTRY` in `CMakeLists.txt` to the new entry's name, then remove the old entry.
+3. Run `make`, which dumps the new editor's API. stellar-build's schemas refuse a field they don't know, so a new field in the API stops the build until a stellar-build that reads it is installed. Then read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
+4. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
+5. Run every test, and `make test-device` on a device.
 
 ### V8 and ICU
 

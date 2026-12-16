@@ -1,22 +1,27 @@
-// node generator/generate.ts <folder>: writes the bindings, godot.d.ts and godot-editor.d.ts into <folder>, and
-// generator/extension_api.exceptions.txt beside this file.
+// Writes generated bindings and .d.ts files into <output folder>, and generator/extension_api.exceptions.txt into the
+// source tree, from the Godot API dump directory printed by `stellar-build godot api`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { apiFromJson } from './api.ts'
+import { readGodotApi } from '@besuperstellar/stellar-build/godot-api'
 import { bindingsFromApi } from './bindings.ts'
 import { VARIANT_TYPE_NAMES, variantTypeConstant } from './codecs.ts'
 import { DEPENDENCY_SOURCES, dependencySourcesSource } from './emit-dependency-sources.ts'
 
 const root = join(import.meta.dirname, '..')
-const [outputArgument] = process.argv.slice(2)
-if (outputArgument === undefined) {
-  console.error('usage: node generator/generate.ts <output folder>')
+const [outputArgument, apiArgument] = process.argv.slice(2)
+if (outputArgument === undefined || apiArgument === undefined) {
+  console.error('usage: node generator/generate.ts <output folder> <API folder>')
   process.exit(2)
 }
 const outputFolder = resolve(outputArgument)
 const readText = (path: string): string => readFileSync(join(root, path), 'utf8')
 
-const api = apiFromJson(readText('generator/extension_api.json'))
+const godotApi = await readGodotApi(resolve(apiArgument))
+if ('problems' in godotApi) {
+  for (const problem of godotApi.problems) console.error(problem)
+  process.exit(1)
+}
+const api = godotApi.extensionApi
 const variantTypes = api.global_enums
   .find(apiEnum => apiEnum.name === 'Variant.Type')
   ?.values.filter(value => value.name !== 'TYPE_MAX')

@@ -1,10 +1,10 @@
 import type {
-  ApiArgument,
-  ApiBuiltinClass,
-  ApiBuiltinMethod,
-  ApiIndex,
   ExtensionApi,
-} from './api.ts'
+  ExtensionApiArgument,
+  ExtensionApiBuiltinClass,
+  ExtensionApiBuiltinMethod,
+} from '@besuperstellar/stellar-build/godot-api'
+import type { ApiIndex } from './api.ts'
 import {
   isStructName,
   jsDefault,
@@ -16,11 +16,11 @@ import {
 
 export interface ValueTypeMethod {
   readonly className: string
-  readonly method: ApiBuiltinMethod
+  readonly method: ExtensionApiBuiltinMethod
   readonly isStatic: boolean
   readonly parameters: readonly {
     readonly jsName: string
-    readonly argument: ApiArgument
+    readonly argument: ExtensionApiArgument
     readonly defaultSource: string | undefined
   }[]
 }
@@ -70,12 +70,12 @@ function jsMembers(valuesSource: string): Map<string, Set<string>> {
   return members
 }
 
-function valueClasses(api: ExtensionApi): ApiBuiltinClass[] {
+function valueClasses(api: ExtensionApi): ExtensionApiBuiltinClass[] {
   return (api.builtin_classes ?? []).filter(builtin => isStructName(builtin.name))
 }
 
 function methodParameters(
-  method: ApiBuiltinMethod,
+  method: ExtensionApiBuiltinMethod,
   index: ApiIndex,
 ): ValueTypeMethod['parameters'] {
   const argumentList = method.arguments ?? []
@@ -94,7 +94,7 @@ function methodParameters(
   }))
 }
 
-function isTyped(method: ApiBuiltinMethod, index: ApiIndex): boolean {
+function isTyped(method: ExtensionApiBuiltinMethod, index: ApiIndex): boolean {
   const types = [
     ...(method.arguments ?? []).map(argument => argument.type),
     ...(method.return_type ? [method.return_type] : []),

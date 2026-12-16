@@ -1,17 +1,13 @@
-import {
-  type ApiArgument,
-  type ApiClass,
-  type ApiIndex,
-  type ApiMethod,
-  type ApiSignal,
-  type ApiUtility,
-  type ApiValue,
-  type ExtensionApi,
-  classChain,
-  isEditorOnly,
-  isRefCounted,
-  methodsInChain,
-} from './api.ts'
+import type {
+  ExtensionApi,
+  ExtensionApiArgument,
+  ExtensionApiClass,
+  ExtensionApiMethod,
+  ExtensionApiSignal,
+  ExtensionApiUtilityFunction,
+  ExtensionApiValue,
+} from '@besuperstellar/stellar-build/godot-api'
+import { type ApiIndex, classChain, isEditorOnly, isRefCounted, methodsInChain } from './api.ts'
 import {
   type Codec,
   codecFromValue,
@@ -31,7 +27,7 @@ export interface Signature {
 }
 
 export interface BoundParameter {
-  readonly argument: ApiArgument
+  readonly argument: ExtensionApiArgument
   readonly place: ValuePlace
   readonly codec: Codec
   readonly jsName: string
@@ -40,7 +36,7 @@ export interface BoundParameter {
 }
 
 export interface BoundMethod {
-  readonly method: ApiMethod
+  readonly method: ExtensionApiMethod
   readonly className: string
   readonly marshaller: string
   readonly isStatic: boolean
@@ -67,31 +63,31 @@ export interface BoundProperty {
   readonly getter: PropertyAccess
   readonly setter: PropertyAccess | undefined
   readonly index: number | undefined
-  readonly getterReturn: ApiValue
+  readonly getterReturn: ExtensionApiValue
   readonly getterPlace: ValuePlace
   readonly getterNullReturn: NullReturn
   readonly setterArgument: PropertySetterArgument | undefined
 }
 
 export interface PropertySetterArgument {
-  readonly value: ApiValue
+  readonly value: ExtensionApiValue
   readonly place: ValuePlace
 }
 
 export interface ClassBinding {
-  readonly apiClass: ApiClass
+  readonly apiClass: ExtensionApiClass
   readonly parentIndex: number
   readonly isRefCounted: boolean
   // Every check of whether a class is editor-only reads this: the declarations, the native class table and the page's.
   readonly isEditorOnly: boolean
   readonly methods: readonly BoundMethod[]
   readonly properties: readonly BoundProperty[]
-  readonly signals: readonly ApiSignal[]
-  readonly virtualMethods: readonly ApiMethod[]
+  readonly signals: readonly ExtensionApiSignal[]
+  readonly virtualMethods: readonly ExtensionApiMethod[]
 }
 
 export interface BoundUtility {
-  readonly utility: ApiUtility
+  readonly utility: ExtensionApiUtilityFunction
   readonly marshaller: string
   readonly returned: Codec | undefined
   readonly parameters: readonly BoundParameter[]
@@ -119,7 +115,7 @@ export interface BindingPlan {
 function argumentPlace(
   owner: string | undefined,
   methodName: string,
-  argument: ApiArgument,
+  argument: ExtensionApiArgument,
 ): ValuePlace {
   return owner === undefined
     ? { methodName, argumentName: argument.name }
@@ -131,7 +127,7 @@ function returnPlace(owner: string | undefined, methodName: string): ValuePlace 
 }
 
 function skipReasonFromMethod(
-  method: ApiMethod,
+  method: ExtensionApiMethod,
   className: string,
   index: ApiIndex,
 ): string | undefined {
@@ -153,18 +149,18 @@ function skipReasonFromMethod(
   return undefined
 }
 
-function isVirtualMethodDeclarable(method: ApiMethod, className: string, index: ApiIndex): boolean {
+function isVirtualMethodDeclarable(method: ExtensionApiMethod, className: string, index: ApiIndex): boolean {
   const values = [...(method.arguments ?? []), ...(method.return_value ? [method.return_value] : [])]
   return values.every(
     value => codecFromValue(value, returnPlace(className, method.name), index) !== undefined,
   )
 }
 
-function isMethodBindable(method: ApiMethod, className: string, index: ApiIndex): boolean {
+function isMethodBindable(method: ExtensionApiMethod, className: string, index: ApiIndex): boolean {
   return skipReasonFromMethod(method, className, index) === undefined
 }
 
-function requiredCodec(value: ApiValue, place: ValuePlace, index: ApiIndex): Codec {
+function requiredCodec(value: ExtensionApiValue, place: ValuePlace, index: ApiIndex): Codec {
   const codec = codecFromValue(value, place, index)
   if (codec === undefined)
     throw new Error(`no codec for ${value.type} in ${place.className}.${place.methodName}`)
@@ -174,7 +170,7 @@ function requiredCodec(value: ApiValue, place: ValuePlace, index: ApiIndex): Cod
 function boundParameters(
   owner: string | undefined,
   methodName: string,
-  argumentList: readonly ApiArgument[],
+  argumentList: readonly ExtensionApiArgument[],
   index: ApiIndex,
   hasDefaults: boolean,
 ): BoundParameter[] {
@@ -227,7 +223,7 @@ const NULL_ONLY_OUTSIDE_TREE: ReadonlySet<string> = new Set([
 
 const NODE_LOOKUPS_WITH_CLASS: ReadonlySet<string> = new Set(['Node.get_node', 'Node.get_node_or_null'])
 
-function nullReturnOf(method: ApiMethod, className: string, index: ApiIndex): NullReturn {
+function nullReturnOf(method: ExtensionApiMethod, className: string, index: ApiIndex): NullReturn {
   const returned = method.return_value
   if (
     returned === undefined ||
@@ -241,7 +237,7 @@ function nullReturnOf(method: ApiMethod, className: string, index: ApiIndex): Nu
 }
 
 function bindMethod(
-  method: ApiMethod,
+  method: ExtensionApiMethod,
   className: string,
   index: ApiIndex,
   signatures: SignatureTable,
@@ -295,7 +291,7 @@ function bindMethod(
   }
 }
 
-function stringNameArgumentMask(argumentList: readonly ApiArgument[]): number {
+function stringNameArgumentMask(argumentList: readonly ExtensionApiArgument[]): number {
   return argumentList.reduce(
     (mask, argument, position) => (argument.type === 'StringName' && position < 8 ? mask | (1 << position) : mask),
     0,
@@ -304,7 +300,7 @@ function stringNameArgumentMask(argumentList: readonly ApiArgument[]): number {
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 
-function boundProperties(apiClass: ApiClass, index: ApiIndex): BoundProperty[] {
+function boundProperties(apiClass: ExtensionApiClass, index: ApiIndex): BoundProperty[] {
   const chainMethods = methodsInChain(apiClass.name, index)
   const chainNames = new Set(chainMethods.map(({ method }) => method.name))
   const isBindableNamed = (name: string): boolean =>
@@ -377,7 +373,7 @@ function boundProperties(apiClass: ApiClass, index: ApiIndex): BoundProperty[] {
 }
 
 function bindUtility(
-  utility: ApiUtility,
+  utility: ExtensionApiUtilityFunction,
   index: ApiIndex,
   signatures: SignatureTable,
 ): BoundUtility {
@@ -403,7 +399,7 @@ function bindUtility(
   return { utility, marshaller, returned, parameters, needsShim }
 }
 
-function isUtilityBindable(utility: ApiUtility, index: ApiIndex): boolean {
+function isUtilityBindable(utility: ExtensionApiUtilityFunction, index: ApiIndex): boolean {
   const argumentsBind = (utility.arguments ?? []).every(
     argument =>
       codecFromValue(argument, argumentPlace(undefined, utility.name, argument), index) !==
@@ -416,7 +412,7 @@ function isUtilityBindable(utility: ApiUtility, index: ApiIndex): boolean {
   return argumentsBind && returnBinds
 }
 
-function instanceMemberNames(apiClass: ApiClass): string[] {
+function instanceMemberNames(apiClass: ExtensionApiClass): string[] {
   return [
     ...(apiClass.methods ?? []).filter(method => !method.is_static).map(method => method.name),
     ...(apiClass.properties ?? []).map(property => property.name),
@@ -438,13 +434,13 @@ function descendantMemberNames(index: ApiIndex): Map<string, Set<string>> {
 }
 
 function boundSignals(
-  apiClass: ApiClass,
+  apiClass: ExtensionApiClass,
   index: ApiIndex,
   descendantNames: ReadonlyMap<string, ReadonlySet<string>>,
   hidden: string[],
-): ApiSignal[] {
+): ExtensionApiSignal[] {
   const ancestors = classChain(apiClass.name, index).slice(1)
-  const signals: ApiSignal[] = []
+  const signals: ExtensionApiSignal[] = []
   for (const signal of apiClass.signals ?? []) {
     if (ancestors.some(ancestor => ancestor.signals?.some(other => other.name === signal.name)))
       continue
@@ -472,7 +468,7 @@ export function bindingPlanFromApi(api: ExtensionApi, index: ApiIndex): BindingP
     const apiClass = index.boundClasses.get(name)
     if (apiClass === undefined) continue
     const methods: BoundMethod[] = []
-    const virtualMethods: ApiMethod[] = []
+    const virtualMethods: ExtensionApiMethod[] = []
     for (const method of apiClass.methods ?? []) {
       if (method.is_virtual) {
         virtualMethodCount += 1

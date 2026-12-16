@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { ApiEnum } from './api.ts'
+import type { ExtensionApiEnum } from '@besuperstellar/stellar-build/godot-api'
 import type {
   BindingPlan,
   BoundMethod,
@@ -108,7 +108,7 @@ function propertyInstaller(property: BoundProperty): string {
   return `D(P, ${name}, ${getCode}, ${setCode});`
 }
 
-function enumObject(apiEnum: ApiEnum): string {
+function enumObject(apiEnum: ExtensionApiEnum): string {
   return `Object.freeze({${apiEnum.values.map(value => `${value.name}: ${value.value}`).join(', ')}})`
 }
 
