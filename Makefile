@@ -53,7 +53,7 @@ build: node_modules
 	    $(HOST)|web) ;; \
 	    macos) echo "make: macos is built on a Mac" >&2; exit 1 ;; \
 	    linux) echo "make: linux is built on a Linux computer" >&2; exit 1 ;; \
-	    android) python3 tools/godot_android_settings.py check ANDROID_NDK_ROOT || exit 1 ;; \
+	    android) node tools/android-environment-command.ts check ANDROID_NDK_ROOT || exit 1 ;; \
 	    *) echo "make: PLATFORMS names $$platform, which is none of macos, linux, android, web" >&2; exit 1 ;; \
 	  esac; \
 	done
