@@ -140,12 +140,15 @@ check-libraries: node_modules
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
 	node_modules/.bin/tsc -p generator/tsconfig.json
+	node_modules/.bin/tsc -p tools/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
 	node_modules/.bin/tsc -p examples/hello
 	node_modules/.bin/tsc -p test/types/game
 	node_modules/.bin/tsc -p test/types/plugin
 	node_modules/.bin/tsc -p test/addons/ts_plugin
 	node test/types/check.mjs
+	node_modules/.bin/biome check
+	node_modules/.bin/vitest run
 	python3 -m unittest discover -s tools/tests
 	python3 -m unittest discover -s test/android
 	python3 -m unittest discover -s test/export

@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true
+  },
+  "include": ["**/*.ts", "../test/export/**/*.ts", "../test/android/**/*.ts", "../vitest.config.ts"]
+}
