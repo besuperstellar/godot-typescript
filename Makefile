@@ -158,7 +158,7 @@ test: node_modules godot-path
 	$(with_godot) node --no-warnings test/native/compare_fingerprints.mjs
 	node test/web/check_import_until_evaluated.mjs
 	$(with_godot) test/run.sh
-	$(with_godot) python3 test/export/run_export.py --target headless
+	$(with_godot) node test/export/run-export-command.ts --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"
 
 # The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
@@ -166,7 +166,7 @@ test: node_modules godot-path
 test-export: node_modules godot-path export-templates
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
 	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
-	$(with_godot) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
+	$(with_godot) node test/export/run-export-command.ts $(foreach platform,$(PLATFORMS),--target $(platform))
 	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
 	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"
 

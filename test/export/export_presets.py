@@ -88,7 +88,7 @@ html/experimental_virtual_keyboard=false
 progressive_web_app/enabled=false
 """
 
-# Packs of one scene each, exported by test/export/check.py as Android packs, which need no template: Godot's export
+# Packs of one scene each, exported by test/export/check.ts as Android packs, which need no template: Godot's export
 # walks the scene's dependencies, and the export plugin adds every script the scene's script imports. "Selected
 # scene"'s exclude filter names one of those modules.
 SCENE_PACKS: dict[str, tuple[str, str]] = {
@@ -96,7 +96,7 @@ SCENE_PACKS: dict[str, tuple[str, str]] = {
     "Missing import": ("res://broken-imports/imports-missing-and-excluded.tscn", ""),
 }
 
-# Packs of the Android main build, exported by test/export/check.py after it, each of one scene of res://pack/ with
+# Packs of the Android main build, exported by test/export/check.ts after it, each of one scene of res://pack/ with
 # its exclude filter and the options that name its main build. Only "Pack" exports; each other fails, naming why.
 PACK_MAIN_PRESET = 'typescript/pack/main_preset="Android"\n'
 PACKS: dict[str, tuple[str, str, str]] = {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compares the hello game's screenshots across targets: every folder (a run_export.py <out>, or its CI artifact) has
+"""Compares the hello game's screenshots across targets: every folder (a run-export.ts result folder, or its CI artifact) has
 the same shot names in shots/, and every shot the first folder's size and no pixel with a channel more than TOLERANCE
 away from it.
 

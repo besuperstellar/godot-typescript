@@ -1,7 +1,7 @@
 extends Node
 # One case of the threads runner (test/threads/run.sh) in one mode, in this process:
 #   godot --headless --path test res://threads/probe.tscn -- --mode=<mode> --case=<case>
-# The exported case runs in the export test/export/check.py makes: godot --main-pack <pack> res://threads/probe.tscn.
+# The exported case runs in the export test/export/check.ts makes: godot --main-pack <pack> res://threads/probe.tscn.
 # Modes: cold (no JavaScript before the load), warm (the runtime started and the scripts compiled first), with
 # -sub for sub-threads; gd (GDScript's own load_threaded_get: set up at first use); sync (a plain load: no
 # placeholder). Prints "[threads] ok|FAIL <check>" lines and "[threads] end passed=<n> failed=<n>".
@@ -544,7 +544,7 @@ func bench_case() -> void:
 	scene = null
 
 
-# Runs in the export test/export/check.py makes. Every .ts in that export holds the JavaScript the export stripped its
+# Runs in the export test/export/check.ts makes. Every .ts in that export holds the JavaScript the export stripped its
 # types to. The shipped declarations file, marked stripped_at_export, answers every script a background load meets,
 # including DERIVED's script, which extends another script's class. The fingerprint files
 # (res://.godot/typescript/fingerprints/) list each module under typescript/modules/evaluate_at_start's folders, so no

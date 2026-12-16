@@ -38,8 +38,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-# An APK stores res:// files under assets/, while a .pck or .zip export stores them at the archive root.
-# test/export/check.py runs module_problems() on a .zip export, so the module checks take `root` as a parameter.
+# An APK stores res:// files under assets/, while a .pck or .zip export stores them at the archive root. The module
+# checks take `root` as a parameter, as their port in tools/checks/apk-typescript.ts does: test/export/check.ts runs
+# the port's module checks on a .zip export.
 APK_ROOT = "assets/"
 LIBRARY = "lib/arm64-v8a/libtypescript.android.arm64.so"
 EXTENSION_LIST = APK_ROOT + ".godot/extension_list.cfg"
