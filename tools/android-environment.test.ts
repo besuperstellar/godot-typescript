@@ -11,6 +11,7 @@ import {
   GODOT_HOME,
   planGodotHome,
   prepareGodotExportEnvironment,
+  readAndroidToolchain,
   toolchainFromEnvironment,
   unusableFolderVariables,
 } from './android-environment.ts'
@@ -63,6 +64,18 @@ describe('existingFolders', () => {
     await writeFile(file, '')
     const env = { ANDROID_HOME: folder, ANDROID_NDK_ROOT: file, JAVA_HOME: join(folder, 'missing') }
     expect(await existingFolders(ANDROID_VARIABLES, env)).toEqual(new Set([folder]))
+  })
+})
+
+describe('readAndroidToolchain', () => {
+  it('reads the toolchain when JAVA_HOME and ANDROID_HOME name folders, and names each that does not', async () => {
+    expect(await readAndroidToolchain({ JAVA_HOME: folder, ANDROID_HOME: folder })).toEqual({
+      javaHome: folder,
+      androidHome: folder,
+    })
+    await expect(
+      readAndroidToolchain({ JAVA_HOME: folder, ANDROID_HOME: join(folder, 'missing') }),
+    ).rejects.toThrow(`ANDROID_HOME is ${join(folder, 'missing')}, which is not a folder`)
   })
 })
 

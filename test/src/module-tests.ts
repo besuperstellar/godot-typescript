@@ -170,7 +170,7 @@ function moduleListOutOfDate(): void {
 }
 
 // Each target's preset excludes the test project's TypeScript editor plugin, res://addons/ts_plugin/ (EXCLUDE_FILTERS
-// in test/export/export_presets.py). evaluate_ahead picks from the module list, which in an export holds only the
+// in test/export/export-presets.ts). evaluate_ahead picks from the module list, which in an export holds only the
 // modules the export shipped, so it must find none of the plugin's modules.
 async function leftOutModulesAreNotEvaluatedAhead(): Promise<void> {
 	const name = 'evaluate_ahead finds no module the export left out';

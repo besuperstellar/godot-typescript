@@ -20,7 +20,7 @@ export const PRESET_NAMES: Readonly<Record<Target, string>> = {
   web: 'Web',
 }
 const TARGETS: readonly Target[] = ['android', 'macos', 'linux', 'web']
-const ANDROID_PACKAGE = 'com.adaptivelearninglabs.typescript.test'
+export const ANDROID_PACKAGE = 'com.adaptivelearninglabs.typescript.test'
 const MACOS_BUNDLE_ID = 'com.adaptivelearninglabs.typescript.test'
 const HOST_LIBRARIES: ReadonlyMap<string, string> = new Map([
   ['darwin', 'libtypescript.macos.arm64.dylib'],

@@ -96,3 +96,17 @@ export function runGodot(run: GodotRun): Promise<GodotRunResult> {
     })
   })
 }
+
+/** Spawns `command` inheriting stderr (and stdout unless `'ignore'`) and resolves with its exit code, or 1 on signal. */
+export function runInheriting(
+  command: readonly [string, ...string[]],
+  env: NodeJS.ProcessEnv = process.env,
+  stdout: 'inherit' | 'ignore' = 'inherit',
+): Promise<number> {
+  const [program, ...args] = command
+  const child = spawn(program, args, { env, stdio: ['ignore', stdout, 'inherit'] })
+  return new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.on('exit', code => resolve(code ?? 1))
+  })
+}

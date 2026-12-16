@@ -35,7 +35,7 @@ HELLO_ADDON := examples/hello/addons/typescript
 DEVICE ?= usb
 RUN ?= suite
 SCENE ?= res://debugger/demo.tscn
-ANDROID_RUNNER = $(with_godot) python3 test/android/run_on_android.py --device $(DEVICE)
+ANDROID_RUNNER = $(with_godot) node test/android/run-on-android-command.ts --device $(DEVICE)
 
 # Resolves GODOT inside the recipe because node_modules may not exist when make parses this file.
 # Assigning before && aborts on a godot-path failure instead of running the command with an empty GODOT.
@@ -150,8 +150,6 @@ test: node_modules godot-path
 	node_modules/.bin/biome check
 	node_modules/.bin/vitest run
 	python3 -m unittest discover -s tools/tests
-	python3 -m unittest discover -s test/android
-	python3 -m unittest discover -s test/export
 	$(NATIVE_TESTS)
 	node test/native/compare_patterns.mjs $(NATIVE_TESTS)
 	node --experimental-vm-modules --no-warnings test/native/compare_imports.mjs $(NATIVE_TESTS)

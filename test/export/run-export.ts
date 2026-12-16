@@ -13,7 +13,7 @@ import { prepareGodotExportEnvironment } from '../../tools/android-environment.t
 import { ToolFailure } from '../../tools/tool-failure.ts'
 import { comparisonProblems, TOLERANCE } from './compare-exports.ts'
 import { EXTENSION, hostLibrary, PRESET_NAMES, PROJECT } from './export-presets.ts'
-import { godot, runGodot } from './godot-runs.ts'
+import { godot, runGodot, runInheriting } from './godot-runs.ts'
 import {
   descriptionOfResult,
   HELLO_END,
@@ -117,19 +117,6 @@ export function targetProblems(
 
 function fromExtension(path: string): string {
   return relative(EXTENSION, path)
-}
-
-function runInheriting(
-  command: readonly [string, ...string[]],
-  env: NodeJS.ProcessEnv = process.env,
-  stdout: 'inherit' | 'ignore' = 'inherit',
-): Promise<number> {
-  const [program, ...args] = command
-  const child = spawn(program, args, { env, stdio: ['ignore', stdout, 'inherit'] })
-  return new Promise((resolve, reject) => {
-    child.on('error', reject)
-    child.on('exit', code => resolve(code ?? 1))
-  })
 }
 
 function requireHelloAddon(platformFiles: string): void {
@@ -307,11 +294,8 @@ async function checkHelloApk(apk: string): Promise<number> {
 
 function checkTestProjectApk(): Promise<number> {
   return runInheriting(
-    ['python3', join(PROJECT, 'android', 'run_on_android.py'), '--export-only'],
-    {
-      ...process.env,
-      GODOT: godot(),
-    },
+    [process.execPath, join(PROJECT, 'android', 'run-on-android-command.ts'), '--export-only'],
+    { ...process.env, GODOT: godot() },
   )
 }
 

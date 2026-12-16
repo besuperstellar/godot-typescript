@@ -105,11 +105,7 @@ export function planGodotHome(
   }
 }
 
-/** Writes isolated Android editor settings under GODOT_HOME for `godot` and returns the subprocess environment. */
-export async function prepareGodotExportEnvironment(
-  godot: string,
-  env: NodeJS.ProcessEnv,
-): Promise<NodeJS.ProcessEnv> {
+export async function readAndroidToolchain(env: NodeJS.ProcessEnv): Promise<AndroidToolchain> {
   const problems = unusableFolderVariables(
     TOOLCHAIN_VARIABLES,
     env,
@@ -118,6 +114,15 @@ export async function prepareGodotExportEnvironment(
   if (problems.length > 0) throw new ToolFailure(problems.join('\n'))
   const toolchain = toolchainFromEnvironment(env)
   if ('problems' in toolchain) throw new ToolFailure(toolchain.problems.join('\n'))
+  return toolchain
+}
+
+/** Writes isolated Android editor settings under GODOT_HOME for `godot` and returns the subprocess environment. */
+export async function prepareGodotExportEnvironment(
+  godot: string,
+  env: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  const toolchain = await readAndroidToolchain(env)
   const plan = planGodotHome(
     env,
     GODOT_HOME,
