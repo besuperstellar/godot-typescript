@@ -353,7 +353,7 @@ A successful export holds these, beside `index.html`:
 - **Serve `.ts` files as `text/javascript`.** A browser refuses a module script of another type, and many servers send `.ts` as `video/mp2t`. For local testing, serve the export at `http://127.0.0.1:8060/` with stellar-build, which needs Node 24:
 
   ```sh
-  npx @besuperstellar/stellar-build@0.1.4 serve-web build/web --port 8060
+  npx @besuperstellar/stellar-build@0.2.0 serve-web build/web --port 8060
   ```
 
   It serves `.ts`, `.js` and `.mjs` as `text/javascript`, and `.wasm` as `application/wasm`. It also sends the COOP and COEP headers, which only a threaded web export needs.

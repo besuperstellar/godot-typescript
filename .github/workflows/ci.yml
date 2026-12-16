@@ -193,6 +193,9 @@ jobs:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
 
+      - name: What was built
+        run: make check-libraries DIR=build/addon
+
       - name: The macOS exports
         run: make test-export PLATFORMS=macos
 

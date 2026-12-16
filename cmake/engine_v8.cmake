@@ -91,9 +91,18 @@ endif()
 if(TYPESCRIPT_V8_INSPECTOR)
   target_compile_definitions(typescript PRIVATE TYPESCRIPT_V8_INSPECTOR=1)
 endif()
+# Godot looks up only typescript_library_init (entry_symbol in addon/typescript.gdextension). Exporting V8 or C++
+# runtime symbols from static archives lets the dynamic linker bind them across GDExtensions in the same process.
+set_target_properties(typescript typescript_shared PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 if(APPLE)
-  target_link_libraries(typescript PRIVATE "-framework CoreFoundation" "-Wl,-dead_strip")
-elseif(ANDROID)
-  target_link_libraries(typescript PRIVATE log "-Wl,--exclude-libs,ALL" "-Wl,--gc-sections" "-Wl,--strip-all")
-  set_target_properties(typescript typescript_shared PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  target_link_libraries(typescript PRIVATE "-framework CoreFoundation" "-Wl,-dead_strip"
+    "-Wl,-exported_symbol,_typescript_library_init")
+else()
+  # --exclude-libs,ALL hides symbols from linked static archives, where CXX_VISIBILITY_PRESET does not apply.
+  target_link_libraries(typescript PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,--gc-sections")
+endif()
+# godot-cpp already strips Release builds; keep --strip-all off desktop so RelWithDebInfo builds (such as the tsan
+# preset) retain symbol names for ThreadSanitizer reports.
+if(ANDROID)
+  target_link_libraries(typescript PRIVATE log "-Wl,--strip-all")
 endif()

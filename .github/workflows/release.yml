@@ -142,6 +142,9 @@ jobs:
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=android
 
+      - name: What was built
+        run: make check-libraries DIR=staged
+
       - uses: actions/upload-artifact@v7
         with:
           name: typescript-android-arm64

@@ -83,7 +83,8 @@ help:
 	@echo "                             fetched; either way it fails unless that Godot reports $(GODOT_VERSION)"
 	@echo "make export-templates [PLATFORMS=…]  install PLATFORMS' pinned export templates where Godot finds them"
 	@echo "make check-libraries DIR=<folder>  check the libraries in <folder>/bin/: the macOS one needs at most"
-	@echo "                             macOS $(MACOS_FLOOR), the Linux one glibc $(GLIBC_FLOOR)"
+	@echo "                             macOS $(MACOS_FLOOR), the Linux one glibc $(GLIBC_FLOOR), and each exports"
+	@echo "                             only typescript.gdextension's entry symbol"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
@@ -117,6 +118,7 @@ export-templates: node_modules
 	$(STELLAR_BUILD) godot export-templates install --version $(GODOT_VERSION)-stable \
 	  --only $(foreach platform,$(PLATFORMS),$(TEMPLATES_$(platform)))
 
+# --max-other-exports 0 counts non-C++-runtime symbols beyond entry_symbol; weak and unique standard-library symbols still pass.
 check-libraries: node_modules
 	@[ -n "$(DIR)" ] || { echo "make check-libraries: name the folder bin/ is in, DIR=<folder>" >&2; exit 1; }
 	@[ -n "$(MACOS_FLOOR)" ] || \
@@ -131,7 +133,9 @@ check-libraries: node_modules
 	    *.linux.*) objdump -p "$$library" | grep NEEDED; \
 	      $(STELLAR_BUILD) native-library floor "$$library" --glibc $(GLIBC_FLOOR) ;; \
 	  esac; \
-	done
+	done; \
+	$(STELLAR_BUILD) godot library-exports "$${libraries[@]}" --gdextension addon/typescript.gdextension \
+	  --max-other-exports 0
 
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
