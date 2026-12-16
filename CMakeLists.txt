@@ -45,20 +45,57 @@ else()
   set(TYPESCRIPT_ENGINE "v8")
 endif()
 
-include(FetchContent)
+find_program(NODE_EXECUTABLE node REQUIRED)
+execute_process(COMMAND "${NODE_EXECUTABLE}" --version OUTPUT_VARIABLE NODE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+string(REGEX REPLACE "^v" "" NODE_VERSION "${NODE_VERSION}")
+if(NODE_VERSION VERSION_LESS 24)
+  message(FATAL_ERROR "Building godot-typescript requires Node 24 or later; "
+    "${NODE_EXECUTABLE} is ${NODE_VERSION} (brew install node)")
+endif()
+
+set(STELLAR_BUILD "${CMAKE_SOURCE_DIR}/node_modules/.bin/stellar-build")
+if(NOT EXISTS "${STELLAR_BUILD}")
+  message(FATAL_ERROR "${STELLAR_BUILD} is missing: run make node_modules")
+endif()
+# Master commit after 10.0.0-stable: 10.0.0-stable lacks godot-cpp #2073 (Variant self-assignment memory corruption)
+# and #2066 (hidden libstdc++ symbols on Linux).
+set(GODOT_CPP_ENTRY "godot-cpp-2bb1acf6")
+# Re-run CMake configure when pinned-files.json changes, so godot-cpp and Godot API paths update.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/pinned-files.json")
+function(stellar_build variable)
+  execute_process(
+    COMMAND "${NODE_EXECUTABLE}" "${STELLAR_BUILD}" ${ARGN} --lock "${CMAKE_SOURCE_DIR}/pinned-files.json"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE error
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT result EQUAL 0)
+    list(JOIN ARGN " " arguments)
+    message(FATAL_ERROR "stellar-build ${arguments} exited with ${result}:\n${error}")
+  endif()
+  set(${variable} "${output}" PARENT_SCOPE)
+endfunction()
+stellar_build(GODOT_CPP_FETCHED fetch ${GODOT_CPP_ENTRY})
+message(STATUS "${GODOT_CPP_ENTRY}: ${GODOT_CPP_FETCHED}")
+stellar_build(GODOT_CPP_SOURCE pinned-path ${GODOT_CPP_ENTRY})
+# Dumps the pinned Godot editor's API on cache miss and returns its cache directory.
+stellar_build(GODOT_API_DIR godot api)
+
 if(EMSCRIPTEN)
   # Godot's web export without threads loads only a side module built without them. One file serves both web
   # templates, debug and release, as one native library does.
   set(GODOTCPP_THREADS OFF CACHE BOOL "godot-cpp with threads; the web side is single-threaded")
   set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp's build target")
 endif()
-set(GODOTCPP_API_VERSION "4.7" CACHE STRING "The Godot API godot-cpp generates its classes from")
-FetchContent_Declare(godot-cpp
-  GIT_REPOSITORY https://github.com/godotengine/godot-cpp.git
-  GIT_TAG 2bb1acf6f8ae1ce96ac7b9ba3a10b499c59c49ec)
-FetchContent_MakeAvailable(godot-cpp)
+# FORCE overwrites cached paths when pinned-files.json moves to a new Godot build.
+set(GODOTCPP_CUSTOM_API_FILE "${GODOT_API_DIR}/extension_api.json" CACHE FILEPATH
+  "The pinned Godot editor's extension_api.json, from stellar-build godot api" FORCE)
+set(GODOTCPP_GDEXTENSION_DIR "${GODOT_API_DIR}" CACHE PATH
+  "The folder holding the pinned Godot editor's gdextension_interface.json, from stellar-build godot api" FORCE)
+add_subdirectory("${GODOT_CPP_SOURCE}" godot-cpp)
 # An addon ships the licences of what the library links; godot-cpp's comes with its source.
-configure_file("${godot-cpp_SOURCE_DIR}/LICENSE.md" "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" COPYONLY)
+configure_file("${GODOT_CPP_SOURCE}/LICENSE.md" "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" COPYONLY)
 
 if(EMSCRIPTEN)
   set(TARGET_PLATFORM "web")
@@ -81,12 +118,6 @@ else()
   set(TARGET_ARCH "x64")
 endif()
 
-find_program(NODE_EXECUTABLE node REQUIRED)
-execute_process(COMMAND "${NODE_EXECUTABLE}" --version OUTPUT_VARIABLE NODE_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
-string(REGEX REPLACE "^v" "" NODE_VERSION "${NODE_VERSION}")
-if(NODE_VERSION VERSION_LESS 24)
-  message(FATAL_ERROR "Node 24 or later runs generator/generate.ts and generator/split-amaro.ts, and ${NODE_EXECUTABLE} is ${NODE_VERSION} (brew install node)")
-endif()
 file(GLOB TYPESCRIPT_GENERATOR CONFIGURE_DEPENDS generator/*.ts)
 set(TYPESCRIPT_GENERATED
   "${TYPESCRIPT_GENERATED_DIR}/marshallers.gen.cpp"

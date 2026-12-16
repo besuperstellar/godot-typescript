@@ -23,7 +23,10 @@ esac
 ../require-addon.sh make
 preset=tsan
 [ -n "$control" ] && preset=tsan-control
-(cd "$extension" && cmake --preset "$preset" > /dev/null && cmake --build --preset "$preset")
+# godot-cpp's build rules run Python inside stellar-build's shared source cache; suppress __pycache__/ writes there.
+export PYTHONDONTWRITEBYTECODE=1
+(cd "$extension" && make --no-print-directory -s node_modules && cmake --preset "$preset" > /dev/null &&
+	cmake --build --preset "$preset")
 reports="$(mktemp -d)"
 # Installing replaces the file rather than rewriting it: macOS kills a process whose loaded library is rewritten.
 install_library() {

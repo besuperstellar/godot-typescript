@@ -79,6 +79,11 @@ jobs:
           key: typescript-ccache-linux-x64-${{ github.sha }}
           restore-keys: typescript-ccache-linux-x64-
 
+      - uses: ./.github/actions/godot
+        with:
+          job: linux-x64
+          platforms: linux
+
       - name: Build
         run: |
           ccache -z
@@ -102,11 +107,6 @@ jobs:
       # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
         run: make check-libraries DIR=build/addon
-
-      - uses: ./.github/actions/godot
-        with:
-          job: linux-x64
-          platforms: linux
 
       - name: The tests
         run: make test
@@ -170,6 +170,11 @@ jobs:
           key: typescript-ccache-macos-arm64-${{ github.sha }}
           restore-keys: typescript-ccache-macos-arm64-
 
+      - uses: ./.github/actions/godot
+        with:
+          job: export-macos
+          platforms: macos
+
       - name: Build
         run: |
           ccache -z
@@ -187,11 +192,6 @@ jobs:
         with:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
-
-      - uses: ./.github/actions/godot
-        with:
-          job: export-macos
-          platforms: macos
 
       - name: The macOS exports
         run: make test-export PLATFORMS=macos

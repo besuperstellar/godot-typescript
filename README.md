@@ -160,6 +160,6 @@ The rest are in [scripting.md](docs/scripting.md#know-what-works-differently).
 - [docs/glossary.md](docs/glossary.md) defines the words the docs and the code use.
 - [docs/contributing.md](docs/contributing.md) builds, tests and releases the extension.
 
-To build it from source, you'll need cmake, ninja, Node 24 and Python 3. `make` builds this computer's library into `build/addon/`, and `make test` runs the type checks, the suite and the hello game, headless.
+To build it from source, you'll need cmake, ninja, Node 24 and Python 3. You don't need Godot installed. The build downloads the Godot 4.7.2 editor this repository pins, and runs it once to write out Godot's API. `make` builds this computer's library into `build/addon/`, and `make test` runs the type checks, the suite and the hello game, headless.
 
 The extension is MIT licensed (`LICENSE`). A release's `licenses/` folder holds its licence and those of the libraries it links. Ship them with your game.

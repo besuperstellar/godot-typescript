@@ -91,6 +91,16 @@
         "member": "templates/web_nothreads_release.zip",
         "sha256": "d3ee2f08cef0cf3cf6678a6355a92a8db48ccdd35cbd2e8bfd5f0e8a0b4032a0"
       }
+    },
+    {
+      "name": "godot-cpp-2bb1acf6",
+      "url": "https://github.com/godotengine/godot-cpp/archive/2bb1acf6f8ae1ce96ac7b9ba3a10b499c59c49ec.zip",
+      "sha256": "ab157e840c62406633e3b6dc3d4f737b046bb252db0512f9c686fdc5c9b1320d",
+      "size": 2725064,
+      "unpack": {
+        "format": "zip",
+        "stripSingleTopFolder": true
+      }
     }
   ]
 }
