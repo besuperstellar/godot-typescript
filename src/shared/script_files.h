@@ -17,8 +17,7 @@ namespace jsb {
 ScriptFileKind script_file_kind(const godot::String& path, const ModuleSettings& settings);
 // A path the loader takes as a script and the module list holds.
 bool is_script_path(const godot::String& path, const ModuleSettings& settings);
-// Why a path can't be a script, for the new-script dialog and an import of it: a .d.ts, or a .ts the module settings
-// leave out. Empty for a script, and for a file of another kind.
+// Returns why `path` cannot be used as a script (.d.ts, .worker.ts, or excluded .ts), or "" when allowed or unrelated.
 godot::String why_not_a_script(const godot::String& path, const ModuleSettings& settings);
 
 // Whether a list of folders (each ending in "/", naming everything under it) and files names `path`, as
@@ -32,17 +31,20 @@ godot::String compile_error_text(const godot::String& path, int64_t line, int64_
 
 enum class ImportOutcome {
 	Script,             // `path` is the res:// .ts it names
+	WorkerScript,       // `path` is an included res:// .worker.ts, which cannot be imported
 	ExcludedTypeScript, // `path` is a .ts the module settings leave out, and `exclusion` says how
 	NamedOtherThanByTs, // a relative or res:// path not ending in .ts: a .js, a .d.ts, or no extension
 	Unmapped,           // a bare name typescript/imports doesn't map to a path
 };
 struct ImportResolution {
 	ImportOutcome outcome = ImportOutcome::Unmapped;
-	godot::String path;        // set for Script and ExcludedTypeScript
+	godot::String path;        // set for Script, WorkerScript and ExcludedTypeScript
 	ModuleExclusion exclusion; // set for ExcludedTypeScript
 };
-// Every import natively, and the web export's import map: a name in typescript/imports (its value read from res://),
-// a relative specifier joined to the referrer's folder, or a res:// one.
+// Resolves `specifier` from `referrer` to a res:// path (via typescript/imports, relative to `referrer`, or direct
+// res://), regardless of what file exists there, or "" for an unmapped bare specifier. Backs import.meta.resolve.
+godot::String specifier_path(const godot::String& specifier, const godot::String& referrer, const ModuleSettings& settings);
+// Resolves `specifier` for native imports and the web export's import map, classifying specifier_path by file kind.
 ImportResolution resolve_import(const godot::String& specifier, const godot::String& referrer, const ModuleSettings& settings);
 // Why an import that resolved to no script fails; empty for a Script.
 godot::String import_error_text(const ImportResolution& resolution);
@@ -58,11 +60,15 @@ struct ResolvedImport {
 // Any thread, without V8: each static import of `text`, the UTF-8 text of the module at `path`, type-only ones
 // included, in source order.
 std::vector<ResolvedImport> resolved_imports(std::string_view text, const godot::String& path, const ModuleSettings& settings);
-// The scripts a module imports statically, each once, in source order, leaving out type-only imports and the module
-// itself: its dependencies, for Godot and for an export. A script that doesn't exist is listed.
+// Returns unique non-type static Script imports of `text` in source order, excluding `path` itself (missing files included).
 std::vector<godot::String> imported_scripts(std::string_view text, const godot::String& path, const ModuleSettings& settings);
-// plan_import_rewrites' view of the .ts at `path`, whose UTF-8 text is `text`: each import, type-only ones included,
-// resolved from `old_path`, where the module was before the move.
+// Resolves every import.meta.resolve string literal in `text` (scan_module_references) from `path`.
+std::vector<ResolvedImport> resolved_module_references(std::string_view text, const godot::String& path, const ModuleSettings& settings);
+// Returns Godot and export dependencies for `path`: imported_scripts followed by unique worker modules named via
+// import.meta.resolve (missing worker files included, `path` itself excluded).
+std::vector<godot::String> module_dependencies(std::string_view text, const godot::String& path, const ModuleSettings& settings);
+// Builds plan_import_rewrites' input for `path` with UTF-8 `text`, resolving static imports (including type-only) and
+// import.meta.resolve literals from `old_path`.
 ModuleBeforeMove module_before_move(const godot::String& path, const godot::String& old_path, std::string text, const ModuleSettings& settings);
 
 std::string utf8_std_string(const godot::String& text);

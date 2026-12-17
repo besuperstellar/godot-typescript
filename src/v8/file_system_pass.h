@@ -18,7 +18,7 @@ struct TsFileInFileSystem {
 // the type those gave it until EditorFileSystem::update_file asks the loader again.
 struct FileSystemPass {
 	std::vector<std::string> to_update;               // each .ts whose cached type disagrees with script_file_kind
-	std::vector<std::string> leftover_uid_files;      // the .uid beside each .ts the module settings leave out
+	std::vector<std::string> leftover_uid_files;      // .uid files beside .worker.ts or excluded .ts files
 	std::vector<std::string> plugin_scripts_left_out; // each enabled plugin's .ts the module settings leave out
 };
 // Std only, so the host tests (test/native/) run it. With scan_hash_matches false, every .ts is to be updated.

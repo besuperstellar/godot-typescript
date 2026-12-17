@@ -30,6 +30,7 @@ bool is_script_path(const String& path, const ModuleSettings& settings) {
 String why_not_a_script(const String& path, const ModuleSettings& settings) {
 	switch (script_file_kind(path, settings)) {
 		case ScriptFileKind::TypeDeclaration: return "A .d.ts file declares types; a script needs another name.";
+		case ScriptFileKind::WorkerTypeScript: return "A .worker.ts file is a worker's module, started with new Worker(); a script needs another name.";
 		case ScriptFileKind::ExcludedTypeScript: return excluded_text(path, *module_exclusion(utf8_std_string(path), settings));
 		case ScriptFileKind::TypeScript:
 		case ScriptFileKind::Other: return String();
@@ -49,8 +50,7 @@ String compile_error_text(const String& path, int64_t line, int64_t column, cons
 	return path + String(":") + String::num_int64(line) + ":" + String::num_int64(column) + ": " + message;
 }
 
-ImportResolution resolve_import(const String& specifier, const String& referrer, const ModuleSettings& settings) {
-	ImportResolution resolution;
+String specifier_path(const String& specifier, const String& referrer, const ModuleSettings& settings) {
 	String path = specifier;
 	String base = referrer;
 	auto mapped = settings.imports.find(utf8_std_string(specifier));
@@ -58,12 +58,22 @@ ImportResolution resolve_import(const String& specifier, const String& referrer,
 		path = string_from_utf8(mapped->second);
 		base = "res://";
 	}
-	if (path.begins_with("./") || path.begins_with("../")) path = base.get_base_dir().path_join(path).simplify_path();
-	else if (!path.begins_with("res://")) return resolution;
+	if (path.begins_with("./") || path.begins_with("../")) return base.get_base_dir().path_join(path).simplify_path();
+	return path.begins_with("res://") ? path : String();
+}
+
+ImportResolution resolve_import(const String& specifier, const String& referrer, const ModuleSettings& settings) {
+	ImportResolution resolution;
+	String path = specifier_path(specifier, referrer, settings);
+	if (path.is_empty()) return resolution;
 	// Nothing guesses an extension, as neither Node nor a browser would.
 	switch (script_file_kind(path, settings)) {
 		case ScriptFileKind::TypeScript:
 			resolution.outcome = ImportOutcome::Script;
+			resolution.path = path;
+			break;
+		case ScriptFileKind::WorkerTypeScript:
+			resolution.outcome = ImportOutcome::WorkerScript;
 			resolution.path = path;
 			break;
 		case ScriptFileKind::ExcludedTypeScript:
@@ -80,6 +90,9 @@ ImportResolution resolve_import(const String& specifier, const String& referrer,
 String import_error_text(const ImportResolution& resolution) {
 	switch (resolution.outcome) {
 		case ImportOutcome::Script: return String();
+		case ImportOutcome::WorkerScript:
+			return resolution.path + " is a worker's module, which runs on a thread of its own and no module imports: start it with new Worker(import.meta.resolve(\"./" +
+					resolution.path.get_file() + "\"))";
 		case ImportOutcome::ExcludedTypeScript: return excluded_text(resolution.path, resolution.exclusion);
 		case ImportOutcome::NamedOtherThanByTs: return "an import names its .ts file";
 		case ImportOutcome::Unmapped: return "only 'godot', names in the import map, relative paths and res:// scripts can be imported; bundle packages into the script";
@@ -106,11 +119,33 @@ std::vector<String> imported_scripts(std::string_view text, const String& path, 
 	return scripts;
 }
 
+std::vector<ResolvedImport> resolved_module_references(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<ResolvedImport> resolved;
+	for (const ScannedImport& scanned : scan_module_references(text)) {
+		String specifier = string_from_utf8(scanned.specifier);
+		resolved.push_back(ResolvedImport{scanned.literal_begin, scanned.literal_end, specifier, resolve_import(specifier, path, settings), false});
+	}
+	return resolved;
+}
+
+std::vector<String> module_dependencies(std::string_view text, const String& path, const ModuleSettings& settings) {
+	std::vector<String> dependencies = imported_scripts(text, path, settings);
+	for (const ResolvedImport& referenced : resolved_module_references(text, path, settings)) {
+		const ImportResolution& resolution = referenced.resolution;
+		if (resolution.outcome != ImportOutcome::WorkerScript || resolution.path == path) continue;
+		if (std::find(dependencies.begin(), dependencies.end(), resolution.path) == dependencies.end()) dependencies.push_back(resolution.path);
+	}
+	return dependencies;
+}
+
 ModuleBeforeMove module_before_move(const String& path, const String& old_path, std::string text, const ModuleSettings& settings) {
 	ModuleBeforeMove module{utf8_std_string(path), utf8_std_string(old_path), std::move(text), {}};
-	for (const ResolvedImport& imported : resolved_imports(module.text, old_path, settings)) {
+	std::vector<ResolvedImport> named = resolved_imports(module.text, old_path, settings);
+	std::vector<ResolvedImport> referenced = resolved_module_references(module.text, old_path, settings);
+	named.insert(named.end(), referenced.begin(), referenced.end());
+	for (const ResolvedImport& imported : named) {
 		ImportOutcome outcome = imported.resolution.outcome;
-		bool names_a_ts = outcome == ImportOutcome::Script || outcome == ImportOutcome::ExcludedTypeScript;
+		bool names_a_ts = outcome == ImportOutcome::Script || outcome == ImportOutcome::WorkerScript || outcome == ImportOutcome::ExcludedTypeScript;
 		module.imports.push_back(ImportBeforeMove{imported.literal_begin, imported.literal_end, utf8_std_string(imported.specifier),
 				names_a_ts ? utf8_std_string(imported.resolution.path) : std::string()});
 	}

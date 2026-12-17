@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://src/workers/worker-suite.ts" id="1"]
+
+[node name="WorkerSuite" type="Node"]
+script = ExtResource("1")

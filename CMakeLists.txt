@@ -132,10 +132,11 @@ set(TYPESCRIPT_GENERATED_PAGE
 # last three sources.
 add_custom_command(
   OUTPUT ${TYPESCRIPT_GENERATED} ${TYPESCRIPT_GENERATED_PAGE} "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts"
+    "${TYPESCRIPT_GENERATED_DIR}/godot-worker.d.ts"
   COMMAND "${NODE_EXECUTABLE}" generator/generate.ts "${TYPESCRIPT_GENERATED_DIR}" "${GODOT_API_DIR}"
   DEPENDS ${TYPESCRIPT_GENERATOR} "${GODOT_API_DIR}/extension_api.json"
     src/js/values.js src/js/values.d.ts src/js/edit.js src/js/console.js src/js/signals.js src/js/runtime.js
-    src/js/declarations.js src/js/modules.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
+    src/js/declarations.js src/js/modules.js src/js/workers.js src/js/script.js src/js/script.d.ts src/v8/runtime.cpp
     src/shared/import_scanner.cpp src/shared/script_files.cpp src/shared/module_patterns.cpp
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   COMMENT "Generating the bindings from the pinned Godot editor's API")
@@ -148,13 +149,15 @@ set_target_properties(typescript PROPERTIES
   OUTPUT_NAME "typescript.${TARGET_PLATFORM}.${TARGET_ARCH}"
   PREFIX "lib")
 
-# The host tests (test/native/): the std-only decisions, built without Godot or V8, so only where they can run.
-# `make test` runs them, and compares the matcher with TypeScript and the import scanner with V8.
+# Host unit tests (test/native/) link neither Godot nor V8, and build only when not cross-compiling so `make test`
+# can run them on the build machine.
 if(NOT CMAKE_CROSSCOMPILING)
   add_executable(typescript-native-tests test/native/native_tests.cpp src/shared/module_patterns.cpp src/shared/import_scanner.cpp
     src/shared/import_rewrites.cpp src/shared/extension_files.cpp src/v8/file_system_pass.cpp src/v8/import_closure.cpp
-    src/v8/pack_export.cpp src/v8/web_modules.cpp)
+    src/v8/pack_export.cpp src/v8/web_modules.cpp src/v8/worker_wake.cpp)
   target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
+  find_package(Threads REQUIRED)
+  target_link_libraries(typescript-native-tests PRIVATE Threads::Threads)
 endif()
 
 # Bundle each game export check into a standalone file so games need only Node 24, with no node_modules.
@@ -206,7 +209,8 @@ file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/folder.gdignore" CONTENT "Godot neith
 if(NOT EMSCRIPTEN)
   install(FILES addon/typescript.gdextension DESTINATION . COMPONENT common)
   install(FILES ${TYPESCRIPT_CHECKS} DESTINATION checks COMPONENT common)
-  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts" DESTINATION types COMPONENT common)
+  install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts"
+    "${TYPESCRIPT_GENERATED_DIR}/godot-worker.d.ts" DESTINATION types COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
   foreach(folder amaro checks types licenses)

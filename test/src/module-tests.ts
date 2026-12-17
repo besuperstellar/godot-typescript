@@ -120,8 +120,8 @@ async function excludedFilesAreNoScripts(): Promise<void> {
 	});
 }
 
-// test/src/dependencies/ and test/broken-imports/: a script's dependencies are the scripts it imports statically, read
-// from its file.
+// test/src/dependencies/ and test/broken-imports/: a script's dependencies are the scripts it imports statically, then
+// the worker modules it names with import.meta.resolve, read from its file.
 function importsAreDependencies(): void {
 	const dependencies = (path: string): string[] => Array.from(ResourceLoader.get_dependencies(`res://src/dependencies/${path}`));
 	onTarget('a script lists the scripts it imports statically as its dependencies', {
@@ -132,6 +132,7 @@ function importsAreDependencies(): void {
 				'res://src/dependencies/cycle-a.ts',
 				'res://src/dependencies/helper.ts',
 				'res://src/dependencies/reexported.ts',
+				'res://src/dependencies/started.worker.ts',
 			]);
 			equal('a module in a cycle lists the other', dependencies('cycle-a.ts'), ['res://src/dependencies/cycle-b.ts']);
 			equal('a missing file is listed, and a file typescript/modules/exclude leaves out is not',
@@ -142,12 +143,13 @@ function importsAreDependencies(): void {
 	});
 }
 
-// test/tsconfig.json's exclude keeps tsc from checking the excluded files, whose imports it can't resolve.
+// Verifies that test/tsconfig.json excludes every pattern in typescript/modules/exclude plus *.worker.ts (checked
+// separately by test/src/workers/tsconfig.json against godot-worker.d.ts).
 function tsconfigExcludesWhatTheProjectExcludes(): void {
-	const name = 'typescript/modules/exclude equals tsconfig.json\'s exclude';
+	const name = 'tsconfig.json\'s exclude is typescript/modules/exclude\'s and the worker modules';
 	if (inExport()) return skip(name, 'an export holds no tsconfig.json');
 	const tsconfig = JSON.parse(FileAccess.get_file_as_string('res://tsconfig.json')) as { exclude?: string[] };
-	equal(name, Array.from(ProjectSettings.get_setting('typescript/modules/exclude') as string[]), tsconfig.exclude);
+	equal(name, [...Array.from(ProjectSettings.get_setting('typescript/modules/exclude') as string[]), '**/*.worker.ts'], tsconfig.exclude);
 }
 
 // A module under a folder typescript/modules/evaluate_at_start lists (res://src/), written after test/import.sh wrote

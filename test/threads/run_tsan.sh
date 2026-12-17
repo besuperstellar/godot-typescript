@@ -1,6 +1,7 @@
 #!/bin/sh
-# run_tsan.sh [--positive-control]: the threads runner, then 10 stress rounds, under ThreadSanitizer; fails on any
-# report with an access in the extension (tsan_reports.py). Not a CI job: it needs Godot built from source.
+# run_tsan.sh [--positive-control]: the threads runner, then 10 stress rounds, then the suite's worker tests
+# (res://src/workers/worker-suite.tscn), under ThreadSanitizer; fails on any report with an access in the extension
+# (tsan_reports.py). Not a CI job: it needs Godot built from source.
 #   TSAN_GODOT: Godot 4.7.2-stable built with ThreadSanitizer (macOS refuses an instrumented library inside the
 #     official Godot.app, whose hardened runtime blocks it):
 #     scons platform=macos arch=arm64 target=template_debug use_tsan=yes vulkan=no metal=no disable_path_overrides=no debug_symbols=yes
@@ -39,6 +40,9 @@ status=0
 GODOT="$TSAN_GODOT" ./run.sh || status=$?
 timeout 1800 "$TSAN_GODOT" --headless --path .. res://threads/probe.tscn -- --mode=warm --case=stress --rounds=10 > "$reports/stress.log" 2>&1 || status=$?
 grep -q '^\[threads\] end passed=[0-9]* failed=0$' "$reports/stress.log" || { echo "FAIL threads: 10 stress rounds"; status=1; }
+# Worker tests run concurrent V8 worker isolates alongside the main isolate.
+timeout 1800 "$TSAN_GODOT" --headless --path .. res://src/workers/worker-suite.tscn > "$reports/workers.log" 2>&1 || status=$?
+grep -q '^\[typescript-test\] end passed=[0-9]* failed=0$' "$reports/workers.log" || { echo "FAIL threads: the worker tests"; grep -E '^FAIL' "$reports/workers.log"; status=1; }
 if [ -n "$control" ]; then
 	# The control's runs may fail: without the lock its recorded values can be lost. Only its reports count.
 	python3 tsan_reports.py "$reports" --positive-control

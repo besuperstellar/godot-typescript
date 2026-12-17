@@ -26,6 +26,7 @@ std::optional<ModuleExclusion> module_exclusion(const std::string& path, const M
 // What a path is to the language, decided in one place: every rule about .ts and .d.ts reads this.
 enum class ScriptFileKind {
 	TypeScript,         // a .ts the module settings keep: a script
+	WorkerTypeScript,   // an included .worker.ts: runs in a Worker, never loaded as a Script
 	TypeDeclaration,    // a .d.ts, whatever the module settings say
 	ExcludedTypeScript, // a .ts the module settings leave out: as if it weren't a .ts
 	Other,

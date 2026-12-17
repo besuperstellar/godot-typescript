@@ -30,4 +30,10 @@ struct ScannedImport {
 // is missed. The next line is read correctly.
 std::vector<ScannedImport> scan_static_imports(std::string_view text);
 
+// Scans UTF-8 module text for `import.meta.resolve('<literal>')` calls (with an optional trailing comma) at any brace
+// or template-expression depth, returning every occurrence in source order. Exports trace worker dependencies and
+// editor moves rewrite specifiers from these matches. Shares scan_static_imports' comment/string skipping and `/`
+// ambiguity after `of`, `yield`, or `await`.
+std::vector<ScannedImport> scan_module_references(std::string_view text);
+
 }

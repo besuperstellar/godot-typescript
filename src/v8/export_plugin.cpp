@@ -1,6 +1,7 @@
 #include "export_plugin.h"
 
 #include <algorithm>
+#include <deque>
 
 #include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
@@ -14,6 +15,7 @@
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/godot.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "bindings.h"
@@ -27,6 +29,7 @@
 #include "script_files.h"
 #include "ts_files.h"
 #include "web_modules.h"
+#include "worker_runtime.h"
 
 namespace jsb {
 extern const char* dependency_sources_hash; // the generated dependency_sources.gen.cpp
@@ -56,14 +59,21 @@ void write_dependency_scan() {
 	if (file.is_valid()) file->store_string(JSON::stringify(data) + "\n");
 }
 
-std::optional<std::vector<std::string>> imported_scripts_of_file(const std::string& path, const jsb::ModuleSettings& settings) {
+std::optional<std::vector<std::string>> dependencies_of_file(const std::string& path, const jsb::ModuleSettings& settings) {
 	String module = jsb::string_from_utf8(path);
 	if (!FileAccess::file_exists(module)) return std::nullopt;
 	PackedByteArray bytes = FileAccess::get_file_as_bytes(module);
-	std::vector<std::string> imported;
-	for (const String& script : jsb::imported_scripts(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings))
-		imported.push_back(jsb::utf8_std_string(script));
-	return imported;
+	std::vector<std::string> dependencies;
+	for (const String& script : jsb::module_dependencies(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings))
+		dependencies.push_back(jsb::utf8_std_string(script));
+	return dependencies;
+}
+
+std::optional<std::vector<WorkerModuleImport>> worker_imports_of_file(const std::string& path, const jsb::ModuleSettings& settings) {
+	String module = jsb::string_from_utf8(path);
+	if (!FileAccess::file_exists(module)) return std::nullopt;
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(module);
+	return jsb::worker_module_imports(std::string_view(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size())), module, settings);
 }
 
 // A module's fingerprint: the SHA-256 of fingerprint_text over amaro's transform-mode output, which drops comments,
@@ -151,7 +161,7 @@ bool excluded_by_preset(const PackedStringArray& filters, const String& path) {
 TsExportAction ts_export_action(const String& path, const jsb::ModuleSettings& settings) {
 	jsb::ScriptFileKind kind = jsb::script_file_kind(path, settings);
 	if (kind == jsb::ScriptFileKind::TypeDeclaration || kind == jsb::ScriptFileKind::ExcludedTypeScript || path.get_file() == "tsconfig.json") return TsExportAction::Skip;
-	if (kind == jsb::ScriptFileKind::TypeScript) return TsExportAction::Strip;
+	if (kind == jsb::ScriptFileKind::TypeScript || kind == jsb::ScriptFileKind::WorkerTypeScript) return TsExportAction::Strip;
 	return TsExportAction::Keep;
 }
 
@@ -295,7 +305,7 @@ bool TypeScriptExportPlugin::provided_elsewhere(const std::string& module) const
 
 std::optional<std::vector<std::string>> TypeScriptExportPlugin::imports_of(const std::string& module) {
 	auto read = imports_read.find(module);
-	if (read == imports_read.end()) read = imports_read.emplace(module, imported_scripts_of_file(module, web_gathered.module_settings)).first;
+	if (read == imports_read.end()) read = imports_read.emplace(module, dependencies_of_file(module, web_gathered.module_settings)).first;
 	return read->second;
 }
 
@@ -323,7 +333,7 @@ void TypeScriptExportPlugin::gather_extension(const String& path) {
 	web_gathered.wasm_library = library.is_relative_path() ? path.get_base_dir().path_join(library) : library;
 	web_gathered.wasm_library_exists = FileAccess::file_exists(web_gathered.wasm_library);
 	String page = web_gathered.wasm_library.get_base_dir().path_join("web");
-	web_gathered.page_files_exist = FileAccess::file_exists(page.path_join("page.js")) && FileAccess::file_exists(page.path_join("godot.js"));
+	web_gathered.page_files_exist = FileAccess::file_exists(page.path_join("page.js")) && FileAccess::file_exists(page.path_join("godot.js")) && FileAccess::file_exists(page.path_join("worker.js"));
 }
 
 void TypeScriptExportPlugin::fail(const String& failure) {
@@ -357,6 +367,10 @@ void TypeScriptExportPlugin::_export_file(const String& path, const String&, con
 			fail(jsb::string_from_utf8(module.importer) + " imports " + module_path + ", which the pack's preset excludes and the main build doesn't have: stop excluding it, or export the main build with it");
 			continue;
 		}
+		if (jsb::script_file_kind(module_path, web_gathered.module_settings) == jsb::ScriptFileKind::WorkerTypeScript) {
+			WorkerClosure worker = worker_closure(module.path, [this](const std::string& path) { return worker_imports_of_file(path, web_gathered.module_settings); });
+			if (worker.refused) fail(jsb::string_from_utf8(refused_worker_import_text(*worker.refused)));
+		}
 		if (strip_and_add(module_path) && pack != nullptr) describe_pack_module(*pack, module.path);
 	}
 }
@@ -382,8 +396,10 @@ bool TypeScriptExportPlugin::strip_and_add(const String& path) {
 			return false;
 		}
 		PackedByteArray javascript = stripped.to_utf8_buffer();
-		// On the web the page runs the module from scripts/, and the pck keeps an empty one for Godot's loader.
-		if (web) web_gathered.modules.emplace_back(path, javascript);
+		// Web exports run scripts from scripts/ and workers from workers/, keeping empty .ts placeholders in the .pck for
+		// Godot's loader.
+		bool worker = jsb::script_file_kind(path, web_gathered.module_settings) == jsb::ScriptFileKind::WorkerTypeScript;
+		if (web) (worker ? web_gathered.workers : web_gathered.modules).emplace_back(path, javascript);
 		add_file(path, web ? PackedByteArray() : javascript, false);
 		if (main_build) {
 			add_file(jsb::string_from_utf8(jsb::fingerprint_path(jsb::utf8_std_string(path))), fingerprint.to_utf8_buffer(), false);
@@ -414,6 +430,8 @@ void TypeScriptExportPlugin::describe_pack_module(const PackExport& pack, const 
 	Dictionary entry;
 	entry["relies_on"] = relies_on;
 	String path = jsb::string_from_utf8(module);
+	// Marks worker entries so merge_pack_declarations omits them from main-thread evaluation.
+	if (jsb::script_file_kind(path, web_gathered.module_settings) == jsb::ScriptFileKind::WorkerTypeScript) entry["worker"] = true;
 	if (declared_scripts.has(path)) entry["script"] = declared_scripts[path];
 	else if (declared_failures.has(path)) entry["failed"] = declared_failures[path];
 	add_file(jsb::string_from_utf8(jsb::pack_entry_path(pack.name, module)), JSON::stringify(entry, "", true, true).to_utf8_buffer(), false);
@@ -432,6 +450,7 @@ void TypeScriptExportPlugin::write_web_export() {
 	String page = web_gathered.wasm_library.get_base_dir().path_join("web");
 	plan.files.emplace_back("typescript/page.js", FileAccess::get_file_as_bytes(page.path_join("page.js")));
 	plan.files.emplace_back("typescript/godot.js", FileAccess::get_file_as_bytes(page.path_join("godot.js")));
+	plan.files.emplace_back("typescript/worker.js", FileAccess::get_file_as_bytes(page.path_join("worker.js")));
 	plan.files.emplace_back("typescript/csp-hashes.txt", plan.csp_hashes.to_utf8_buffer());
 	plan.files.emplace_back(export_path.get_file(), plan.html.to_utf8_buffer());
 	for (const std::pair<String, PackedByteArray>& file : plan.files) {
@@ -449,30 +468,61 @@ void TypeScriptExportPlugin::write_web_export() {
 // After Godot wrote the .pck: plans the pack's folder of modules, then replaces the folder an earlier export left with
 // all of it, or fails the export with nothing written.
 void TypeScriptExportPlugin::write_web_pack(const PackExport& pack) {
+	const jsb::ModuleSettings& settings = web_gathered.module_settings;
 	WebPackGathered gathered;
 	gathered.name = pack.name;
-	for (const std::pair<String, PackedByteArray>& added : web_gathered.modules) {
-		WebPackModule module{jsb::utf8_std_string(added.first), text_of(added.second), {}};
-		for (const jsb::ResolvedImport& imported : jsb::resolved_imports(module.javascript, added.first, web_gathered.module_settings)) {
-			bool script = imported.resolution.outcome == jsb::ImportOutcome::Script;
-			module.imports.push_back(jsb::PackModuleImport{imported.literal_begin, imported.literal_end, jsb::utf8_std_string(imported.specifier),
-					script ? jsb::utf8_std_string(imported.resolution.path) : std::string()});
-		}
-		gathered.modules.push_back(std::move(module));
-	}
+	for (const std::pair<String, PackedByteArray>& added : web_gathered.modules) gathered.modules.push_back(web_module(added.first, text_of(added.second), settings, true));
+	for (const std::pair<String, PackedByteArray>& added : web_gathered.workers) gathered.workers.push_back(jsb::utf8_std_string(added.first));
 	WebPackPlan plan = web_pack_plan(gathered, pack.main_build_fingerprints);
 	for (const std::string& error : plan.errors) fail(jsb::string_from_utf8(error));
+	// Browser Workers lack an import map, so <pack>.workers/ must include copies of any main-build modules a pack worker
+	// reaches; describe_pack_module already verified that the checkout's copies match pack.main_build_fingerprints.
+	std::vector<WebPackModule> workers;
+	for (const std::pair<String, PackedByteArray>& added : web_gathered.workers) workers.push_back(web_module(added.first, text_of(added.second), settings, false));
+	std::map<std::string, WebPackModule> modules;
+	for (const std::pair<String, PackedByteArray>& added : web_gathered.modules) modules.emplace(jsb::utf8_std_string(added.first), web_module(added.first, text_of(added.second), settings, false));
+	std::deque<const WebPackModule*> pending;
+	for (const WebPackModule& worker : workers) pending.push_back(&worker);
+	while (!pending.empty()) {
+		const WebPackModule* module = pending.front();
+		pending.pop_front();
+		for (const jsb::PackModuleImport& imported : module->imports) {
+			if (imported.target.empty() || modules.contains(imported.target) || !pack.main_build_fingerprints.contains(imported.target)) continue;
+			String path = jsb::string_from_utf8(imported.target);
+			String stripped;
+			String error;
+			jsb::Runtime* runtime = jsb::Runtime::get();
+			if (runtime == nullptr || !runtime->strip_types(FileAccess::get_file_as_string(path), path, jsb::StripMode::StripOnly, stripped, error)) {
+				fail(error.is_empty() ? path + String(": the JavaScript runtime has shut down") : error);
+				continue;
+			}
+			pending.push_back(&modules.emplace(imported.target, web_module(path, jsb::utf8_std_string(stripped), settings, false)).first->second);
+		}
+	}
+	std::string workers_folder = web_pack_workers_folder(pack.name);
+	WebWorkersPlan workers_plan = web_workers_plan(workers_folder, workers_folder + "/" + WEB_PACK_WORKER_HOOK, workers, modules);
+	for (const std::string& error : workers_plan.errors) fail(jsb::string_from_utf8(error));
 	if (!failures.is_empty()) return;
 	String folder = export_path.get_base_dir();
 	String scripts = folder.path_join(jsb::string_from_utf8(web_pack_scripts_folder(pack.name)));
+	String workers_path = folder.path_join(jsb::string_from_utf8(workers_folder));
 	remove_recursively(scripts);
-	for (const std::pair<std::string, std::string>& file : plan.files) {
+	remove_recursively(workers_path);
+	std::vector<std::pair<std::string, PackedByteArray>> files;
+	for (const std::pair<std::string, std::string>& file : plan.files) files.emplace_back(file.first, bytes_of(file.second));
+	for (const std::pair<std::string, std::string>& file : workers_plan.files) files.emplace_back(file.first, bytes_of(file.second));
+	// Copy worker.js into <pack>.workers/ so pack workers can import it relatively when served from another path.
+	String library;
+	godot::gdextension_interface::get_library_path(godot::gdextension_interface::library, library._native_ptr());
+	if (!workers.empty()) files.emplace_back(workers_folder + "/" + WEB_PACK_WORKER_HOOK, FileAccess::get_file_as_bytes(library.get_base_dir().path_join("web/worker.js")));
+	for (const std::pair<std::string, PackedByteArray>& file : files) {
 		String target = folder.path_join(jsb::string_from_utf8(file.first));
 		DirAccess::make_dir_recursive_absolute(target.get_base_dir());
 		Ref<FileAccess> written = FileAccess::open(target, FileAccess::WRITE);
-		if (written.is_null() || !written->store_buffer(bytes_of(file.second))) {
+		if (written.is_null() || !written->store_buffer(file.second)) {
 			fail(String("typescript web export: could not write ") + target);
 			remove_recursively(scripts);
+			remove_recursively(workers_path);
 			return;
 		}
 	}
@@ -517,7 +567,8 @@ void TypeScriptExportPlugin::_export_end() {
 	}
 	UtilityFunctions::print_verbose("TypeScript: stripped ", stripped_count, " .ts files in ", String::num(static_cast<double>(stripped_usec) / 1000.0, 1),
 			" ms, and fingerprinted them in ", String::num(static_cast<double>(fingerprinted_usec) / 1000.0, 1), " ms");
-	if (kind && web_export_applies(*kind, web_gathered.features, !web_gathered.modules.empty(), web_gathered.packed_extension)) write_web_export();
+	bool packed_module = !web_gathered.modules.empty() || !web_gathered.workers.empty();
+	if (kind && web_export_applies(*kind, web_gathered.features, packed_module, web_gathered.packed_extension)) write_web_export();
 	const PackExport* web_pack = web && kind ? std::get_if<PackExport>(&*kind) : nullptr;
 	if (web_pack != nullptr && failures.is_empty()) write_web_pack(*web_pack);
 	if (failures.is_empty() && kind && std::holds_alternative<MainBuildExport>(*kind)) write_main_build_fingerprints();
@@ -526,7 +577,10 @@ void TypeScriptExportPlugin::_export_end() {
 	UtilityFunctions::push_error(steps.message);
 	if (!export_path.is_empty()) remove_recursively(export_path);
 	if (!pack_beside_path.is_empty()) remove_recursively(pack_beside_path);
-	if (web_pack != nullptr) remove_recursively(export_path.get_base_dir().path_join(jsb::string_from_utf8(web_pack_scripts_folder(web_pack->name))));
+	if (web_pack != nullptr) {
+		remove_recursively(export_path.get_base_dir().path_join(jsb::string_from_utf8(web_pack_scripts_folder(web_pack->name))));
+		remove_recursively(export_path.get_base_dir().path_join(jsb::string_from_utf8(web_pack_workers_folder(web_pack->name))));
+	}
 	if (steps.exit_with_failure) command_line_export_failed = true;
 }
 

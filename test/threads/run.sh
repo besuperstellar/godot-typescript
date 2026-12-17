@@ -54,14 +54,13 @@ run() {
 		failures=$((failures + 1))
 		return
 	fi
-	# Every ERROR line follows its announcement. The looped default (test/defaults/looped.tres) is a resource of the
-	# script that holds it as its default, so the two keep each other at exit, in every mode, a plain load too. The
-	# agreement case compiles every script, the suite's fixtures that report errors on purpose and the looped one
-	# included.
+	# Every ERROR line must follow an [expected error] announcement, except expected exit/compile errors below.
+	# default-cycle and stress retain the cyclic looped.tres <-> script pair at exit; agreement compiles every script,
+	# including intentional error fixtures and editor-plugin scripts (template builds like TSAN_GODOT lack Editor*Plugin).
 	allowed='^$'
 	case "$case" in
 		default-cycle | stress) allowed='^ERROR: 2 resources still in use at exit' ;;
-		agreement) allowed="missing\.tres|names no method of the class|Tool buttons can only be used in tool scripts|uses top-level await|^ERROR: 2 resources still in use at exit" ;;
+		agreement) allowed="missing\.tres|names no method of the class|Tool buttons can only be used in tool scripts|uses top-level await|^ERROR: 2 resources still in use at exit|^ERROR: Cannot get class 'Editor(Export)?Plugin'\." ;;
 	esac
 	unannounced="$(grep -Ev "$allowed" "$log" | awk '/^\[expected error\]/ { announced = 1; next } /^ERROR:/ { if (!announced) print; announced = 0 }')"
 	if [ -n "$unannounced" ]; then

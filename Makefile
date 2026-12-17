@@ -142,9 +142,12 @@ test: node_modules godot-path
 	node_modules/.bin/tsc -p generator/tsconfig.json
 	node_modules/.bin/tsc -p tools/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
+	node_modules/.bin/tsc -p test/src/workers
 	node_modules/.bin/tsc -p examples/hello
 	node_modules/.bin/tsc -p test/types/game
 	node_modules/.bin/tsc -p test/types/plugin
+	node_modules/.bin/tsc -p test/types/worker
+	node_modules/.bin/tsc -p test/types/dom
 	node_modules/.bin/tsc -p test/addons/ts_plugin
 	node test/types/check.mjs
 	node_modules/.bin/biome check

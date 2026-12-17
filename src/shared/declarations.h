@@ -100,15 +100,20 @@ void put_evaluated_module(const String& path);
 // complete_declarations' list of every project module.
 void set_project_modules(const PackedStringArray& modules);
 // Returns the module list, sorted, with the mounted packs' merged modules. In an export (a declarations file marked
-// stripped_at_export), the list is the modules the main build's fingerprint files name, listed on the first call.
-// Outside an export, it is the declarations file's `modules`, even when the file's entries are stale. Sets `problem`
-// when there is no declarations file, or it can't be read, or it has another format.
+// stripped_at_export), the list is the modules the main build's fingerprint files name, listed on the first call,
+// excluding worker modules (which the main thread never evaluates). Outside an export, it is the declarations file's
+// `modules`, even when the file's entries are stale. Sets `problem` when there is no declarations file, or it can't be
+// read, or it has another format.
 PackedStringArray module_manifest(String& problem);
-// Main thread: a mounted pack's entries (under res://.godot/typescript/packs/<pack>/) join the table, and its modules
-// the module list, all at once under the table's lock, when the pack fits the running build (jsb::plan_pack_merge).
-// Returns the pack's modules, sorted; empty, with `error` naming each module at fault and the fix, when no pack of that
-// name is mounted or it doesn't fit, and then nothing of it is merged.
-PackedStringArray merge_pack_declarations(const String& pack, String& error);
+struct MergedPack {
+	PackedStringArray modules; // sorted res:// paths added to the module list
+	PackedStringArray workers; // sorted res:// worker paths, excluded from the module list
+};
+// Main thread: merges a mounted pack's entries (under res://.godot/typescript/packs/<pack>/) into the table and adds
+// its non-worker modules to the module list under the table lock when the pack fits the running build
+// (jsb::plan_pack_merge). Returns the pack's modules and workers, or empty arrays with `error` naming each mismatch
+// and fix when the pack is unmounted or incompatible (merging nothing).
+MergedPack merge_pack_declarations(const String& pack, String& error);
 // Whether typescript/modules/expected_to_fail lists the module: it fails on purpose.
 bool is_expected_to_fail(const String& path);
 // Returns the table as the declarations file's text: compact JSON, object keys sorted, with this build's `layer` and

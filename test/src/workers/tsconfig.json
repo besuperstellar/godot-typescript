@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2024"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "types": [],
+    "skipLibCheck": false,
+    "noUncheckedIndexedAccess": true,
+    "paths": { "#test/worker-helper": ["./worker-helper.ts"], "res://*": ["../../*"] }
+  },
+  "include": ["../**/*.worker.ts", "../../pack/**/*.worker.ts", "../../addons/typescript/types/godot-worker.d.ts"]
+}

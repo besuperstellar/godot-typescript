@@ -222,13 +222,15 @@ int32_t construct_work(int32_t class_index, int32_t script_class) {
 	return binding->handle;
 }
 
-// The mounted pack's modules (merge_pack_declarations, src/shared/declarations.h), or why it doesn't fit, thrown.
 void add_pack_modules_work(int32_t length) {
 	String error;
-	godot::PackedStringArray modules = godot::merge_pack_declarations(text_at(0, length), error);
+	godot::MergedPack merged = godot::merge_pack_declarations(text_at(0, length), error);
 	if (!error.is_empty()) return fail(error);
+	godot::Dictionary result;
+	result["modules"] = merged.modules;
+	result["workers"] = merged.workers;
 	Writer writer;
-	writer.write(modules);
+	writer.write(result);
 }
 
 // ---- The exports.

@@ -99,7 +99,7 @@ PackMergePlan plan_pack_merge(const std::string& pack, const ExtensionFileStamp&
 	for (const PackEntryFile& entry : entries) {
 		std::optional<std::string> module = pack_entry_module(pack, entry.path);
 		if (!module) continue;
-		plan.modules.push_back(*module);
+		(entry.worker ? plan.workers : plan.modules).push_back(*module);
 		relied_on.insert(entry.relies_on.begin(), entry.relies_on.end());
 	}
 	for (const auto& [module, fingerprint] : relied_on) {
@@ -107,8 +107,12 @@ PackMergePlan plan_pack_merge(const std::string& pack, const ExtensionFileStamp&
 		if (running == running_fingerprints.end()) plan.problems.push_back("the pack " + pack + " relies on " + module + ", which this game doesn't have" + fix);
 		else if (running->second != fingerprint) plan.problems.push_back("the pack " + pack + " was built against another " + module + " than this game has" + fix);
 	}
-	if (!plan.problems.empty()) plan.modules.clear();
+	if (!plan.problems.empty()) {
+		plan.modules.clear();
+		plan.workers.clear();
+	}
 	std::sort(plan.modules.begin(), plan.modules.end());
+	std::sort(plan.workers.begin(), plan.workers.end());
 	return plan;
 }
 

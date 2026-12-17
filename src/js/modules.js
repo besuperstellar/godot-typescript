@@ -5,7 +5,7 @@
 // the list is the `modules` of the declarations file the editor writes, res://.godot/typescript/declarations.json; in
 // an export it holds the modules the export shipped.
 // add_pack_modules(pack): G.$add_pack_modules adds a mounted pack's modules to the module list, and add_pack_modules
-// evaluates them as evaluate_ahead does.
+// evaluates them as evaluate_ahead does. Its worker modules run only in a Worker.
 {
 	const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 	// import(), or the web page's own (G.$import_module), which tries a fetch the browser aborted again, and counts the
@@ -37,7 +37,7 @@
 		const chosen = modules.filter((path) => prefixes.some((prefix) => (prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix)));
 		return G.$evaluate_modules(chosen, (path) => path);
 	};
-	// Natively a pack's module is imported by its res:// path, so the options' scripts_url goes unused. The page replaces
-	// this with its own, which imports them from scripts_url (src/page/js/page.js).
-	G.add_pack_modules = async (pack) => G.$evaluate_modules(G.$add_pack_modules(pack), (path) => path);
+	// Native builds import pack modules by res:// path and ignore scripts_url and workers_url; src/page/js/page.js
+	// overrides G.add_pack_modules on the web to load from scripts_url.
+	G.add_pack_modules = async (pack) => G.$evaluate_modules(G.$add_pack_modules(pack).modules, (path) => path);
 }

@@ -33,6 +33,8 @@ export interface LayerScripts {
   readonly declarationEntrySource: string
   // src/js/modules.js: evaluate_ahead, over the module manifest, and add_pack_modules.
   readonly modulesSource: string
+  // src/js/workers.js: Worker, over each engine's natives.
+  readonly workersSource: string
   readonly scriptSource: string
   readonly scriptDeclarations: string
 }
@@ -201,6 +203,7 @@ export function layerScript(
     scripts.declarationEntrySource,
     scripts.scriptSource,
     scripts.modulesSource,
+    scripts.workersSource,
     '})',
   ].join('\n')
 }
