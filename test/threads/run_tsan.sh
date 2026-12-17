@@ -1,8 +1,9 @@
 #!/bin/sh
 # run_tsan.sh [--positive-control]: the threads runner, then 10 stress rounds, then the suite's worker tests
-# (res://src/workers/worker-suite.tscn), then the worker WebSocket tests (../websocket/run-websocket-command.ts), under
-# ThreadSanitizer; fails on any report with an access in the extension (tsan_reports.py). Not a CI job: it needs Godot
-# built from source.
+# (res://src/workers/worker-suite.tscn), then the worker WebSocket tests (../websocket/run-websocket-command.ts), then
+# the shared-memory bridge tests (../native_bridge_peer/run-native-bridge-command.ts), under ThreadSanitizer; fails on
+# any report with an access in the extension or the bridge tests' other extension (tsan_reports.py). Not a CI job: it
+# needs Godot built from source.
 #   TSAN_GODOT: Godot 4.7.2-stable built with ThreadSanitizer (macOS refuses an instrumented library inside the
 #     official Godot.app, whose hardened runtime blocks it):
 #     scons platform=macos arch=arm64 target=template_debug use_tsan=yes vulkan=no metal=no disable_path_overrides=no debug_symbols=yes
@@ -10,8 +11,9 @@
 # needs with the flag) and installs that library into build/addon/, which the test project loads, while it runs; then
 # it installs this computer's normal build's library again. Run `make` first.
 # --positive-control builds the tsan-control preset, with TYPESCRIPT_TSAN_POSITIVE_CONTROL (the recording path skips
-# placeholder_mutex), and passes only when ThreadSanitizer reports races in language.cpp or placeholders.cpp: so 0
-# reports otherwise means the tool is looking.
+# placeholder_mutex, and both sides of the shared-memory bridge count notifications without a lock), and passes only
+# when ThreadSanitizer reports races in language.cpp or placeholders.cpp, in shared_memory_bridge.cpp and in
+# native_bridge_peer.cpp: so 0 reports otherwise means the tool is looking, in both extensions.
 set -e
 cd "$(dirname "$0")"
 control=""
@@ -50,6 +52,10 @@ timeout 1800 "$TSAN_GODOT" --headless --path .. res://src/workers/worker-suite.t
 grep -q '^\[typescript-test\] end passed=[0-9]* failed=0$' "$reports/workers.log" || { echo "FAIL threads: the worker tests"; grep -E '^FAIL' "$reports/workers.log"; status=1; }
 # Four workers stream 4 MiB over wss: concurrently with main-thread GC and mid-handshake/mid-stream termination.
 GODOT="$TSAN_GODOT" node ../websocket/run-websocket-command.ts > "$reports/websocket.log" 2>&1 || { echo "FAIL threads: the worker WebSocket tests"; grep -E '^(websocket:|FAIL )' "$reports/websocket.log"; status=1; }
+# Another extension streams audio frames through a region a worker maps, closes a region the worker still uses,
+# notifies a region every 200 µs while its worker is terminated, and notifies a region without sleeping while two
+# workers map and unmap it and its slot is reused.
+GODOT="$TSAN_GODOT" node ../native_bridge_peer/run-native-bridge-command.ts --build "$preset" > "$reports/native-bridge.log" 2>&1 || { echo "FAIL threads: the shared-memory bridge tests"; grep -E '^(native-bridge:|FAIL )' "$reports/native-bridge.log"; status=1; }
 if [ -n "$control" ]; then
 	# The control's runs may fail: without the lock its recorded values can be lost. Only its reports count.
 	python3 tsan_reports.py "$reports" --positive-control

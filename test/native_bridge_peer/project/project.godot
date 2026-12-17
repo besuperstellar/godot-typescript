@@ -1,0 +1,9 @@
+; The project run-native-bridge-command.ts copies into a temporary folder, beside addons/typescript and the
+; native_bridge_peer extension, to run native-bridge-suite.tscn.
+config_version=5
+
+[application]
+
+config/name="native-bridge-test"
+run/main_scene="res://native-bridge-suite.tscn"
+config/features=PackedStringArray("4.7")

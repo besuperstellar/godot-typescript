@@ -34,6 +34,7 @@
 #include "module_patterns.h"
 #include "module_settings.h"
 #include "pack_export.h"
+#include "shared_region_ids.h"
 #include "web_modules.h"
 #include "websocket_handshake.h"
 #include "worker_wake.h"
@@ -862,6 +863,27 @@ void check_worker_wake() {
 	jsb::release_wake_slot(wake);
 }
 
+// The shared-memory bridge's region ids and subscriber words (shared_region_ids.h).
+void check_shared_region_ids() {
+	using namespace jsb;
+	constexpr uint32_t LAST_GENERATION = REGION_GENERATIONS - 1;
+	check("the first region id is 64, slot 0 of generation 1", encode_region_id(1, 0) == 64);
+	check("the last generation's ids stay positive", encode_region_id(LAST_GENERATION, REGION_SLOTS - 1) == (1 << 30) - 1);
+	bool slots_decoded = true;
+	for (uint32_t generation : {1u, 2u, 4097u, LAST_GENERATION})
+		for (uint32_t slot = 0; slot < REGION_SLOTS; ++slot) slots_decoded = slots_decoded && decode_region_slot(encode_region_id(generation, slot)) == slot;
+	check("an id decodes to the slot it was encoded with", slots_decoded);
+	check("two generations' ids in one slot differ", encode_region_id(1, 5) != encode_region_id(2, 5) && decode_region_slot(encode_region_id(2, 5)) == 5);
+	check("any id, even one no region has, decodes to a slot in range", decode_region_slot(-1) < REGION_SLOTS && decode_region_slot(0) == 0);
+
+	int32_t last_id = encode_region_id(LAST_GENERATION, REGION_SLOTS - 1);
+	uint64_t word = subscriber_word(last_id, 65535);
+	check("a subscriber word gives back its region and wake index", subscriber_region(word) == last_id && subscriber_wake_index(word) == 65535);
+	uint64_t notified = word | SUBSCRIBER_NOTIFIED;
+	check("the notified flag changes neither the region nor the wake index", notified != word && subscriber_region(notified) == last_id && subscriber_wake_index(notified) == 65535);
+	check("no region's subscriber word is the unused word 0, even with wake index 0", subscriber_word(encode_region_id(1, 0), 0) != 0 && subscriber_region(0) == 0);
+}
+
 std::string socket_url_text(const std::optional<jsb::SocketUrl>& url) {
 	if (!url) return "none";
 	return std::string(url->secure ? "wss " : "ws ") + (url->host_is_ipv6 ? "ipv6 " : "") + url->host + " " + std::to_string(url->port) + " " + url->path;
@@ -1033,6 +1055,7 @@ int main(int argument_count, char** arguments) {
 	check_web_workers_plan();
 	check_dock_move_renames();
 	check_worker_wake();
+	check_shared_region_ids();
 	check_parse_socket_url();
 	check_host_header();
 	check_upgrade_response();

@@ -4,6 +4,7 @@
 #include "export_plugin.h"
 #include "language.h"
 #include "register_types.h"
+#include "shared_memory_bridge.h"
 #include "threads.h"
 
 using namespace godot;
@@ -19,6 +20,7 @@ void initialize_typescript(ModuleInitializationLevel level) {
 	if (level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
 	jsb::set_main_thread();
 	register_language();
+	jsb::publish_native_bridge();
 }
 
 void uninitialize_typescript(ModuleInitializationLevel level) {
@@ -27,5 +29,6 @@ void uninitialize_typescript(ModuleInitializationLevel level) {
 		return;
 	}
 	if (level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+	jsb::withdraw_native_bridge();
 	unregister_language();
 }

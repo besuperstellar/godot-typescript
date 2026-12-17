@@ -27,6 +27,7 @@
 #include "marshal.h"
 #include "runtime.h"
 #include "script_files.h"
+#include "shared_memory_bridge.h"
 #include "utf8_codec.h"
 #include "waking_platform.h"
 #include "worker_wake.h"
@@ -41,7 +42,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // Installs pure-JS worker globals (`self`, events, timers, queueMicrotask, performance, console, atob/btoa, Blob,
-// TextEncoder/TextDecoder, WebSocket) over native callbacks `N`, returning event dispatchers for WorkerRuntime.
+// TextEncoder/TextDecoder, WebSocket, openSharedMemory) over native callbacks `N`, returning event dispatchers.
 constexpr const char* WORKER_GLOBALS = R"((function (N) {
 	'use strict';
 	const scope = globalThis;
@@ -447,6 +448,37 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 	});
 	define('WebSocket', WebSocket);
 
+	// Each region the worker mapped and hasn't closed, by id.
+	const mappedRegions = new Map();
+	class SharedMemoryRegion {
+		#id;
+		#buffer;
+		constructor(id, buffer) {
+			this.#id = id;
+			this.#buffer = buffer;
+			this.onnotify = null;
+		}
+		get buffer() {
+			return this.#buffer;
+		}
+		notify() {
+			N.regionNotify(this.#id);
+		}
+		close() {
+			if (mappedRegions.delete(this.#id)) N.regionClose(this.#id);
+		}
+		get [Symbol.toStringTag]() {
+			return 'SharedMemoryRegion';
+		}
+	}
+	define('openSharedMemory', function openSharedMemory(name) {
+		if (arguments.length === 0) throw new TypeError("openSharedMemory needs a region's name");
+		const [id, buffer] = N.regionOpen(String(name));
+		const region = new SharedMemoryRegion(id, buffer);
+		mappedRegions.set(id, region);
+		return region;
+	});
+
 	return {
 		dispatchMessage(data) {
 			const event = { type: 'message', data, target: scope, currentTarget: scope };
@@ -468,6 +500,11 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 		// with its code, reason and wasClean.
 		dispatchSocket(id, kind, first, second, third) {
 			openSockets.get(id)?.(kind, first, second, third);
+		},
+		// A mapped region's notification (WorkerRegions::take_notified).
+		dispatchNotify(id) {
+			const region = mappedRegions.get(id);
+			if (typeof region?.onnotify === 'function') region.onnotify();
 		},
 	};
 }))";
@@ -650,7 +687,9 @@ struct WorkerRuntime {
 	v8::Global<v8::Function> dispatch_message;
 	v8::Global<v8::Function> dispatch_error;
 	v8::Global<v8::Function> dispatch_socket;
+	v8::Global<v8::Function> dispatch_notify;
 	WorkerSockets sockets;
+	WorkerRegions regions;
 	std::map<std::string, v8::Global<v8::Module>> compiled;
 	std::unordered_multimap<int, std::pair<v8::Global<v8::Module>, std::string>> module_paths;
 	std::map<int32_t, WorkerTimer> timers;
@@ -658,7 +697,7 @@ struct WorkerRuntime {
 	std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<v8::Value>>> rejections;
 
 	WorkerRuntime(int64_t id, std::string entry, std::shared_ptr<const WorkerModules> modules, std::string test_ca_pem) :
-			id(id), entry(std::move(entry)), modules(std::move(modules)), sockets(id, std::move(test_ca_pem)) {}
+			id(id), entry(std::move(entry)), modules(std::move(modules)), sockets(id, std::move(test_ca_pem)), regions(id, wake) {}
 	~WorkerRuntime() {
 		stop();
 		release_wake_slot(wake);
@@ -728,6 +767,7 @@ struct WorkerRuntime {
 	void evaluate_entry(v8::Local<v8::Context> local);
 	void loop(v8::Local<v8::Context> local, WorkerForegroundTasks& tasks);
 	void poll_sockets(v8::Local<v8::Context> local);
+	void dispatch_region_notifications(v8::Local<v8::Context> local);
 	void finish_sockets();
 	void run_due_timers(v8::Local<v8::Context> local);
 	std::optional<Clock::time_point> next_timer_due() const;
@@ -881,6 +921,7 @@ void WorkerRuntime::run() {
 		}
 		if (!stopping) finish_sockets();
 		sockets.drop_all();
+		regions.unmap_all();
 		// Clear any pending termination flag in case terminate() raced with normal loop exit.
 		created->CancelTerminateExecution();
 		release_handles();
@@ -919,6 +960,7 @@ bool WorkerRuntime::install_globals(v8::Local<v8::Context> local) {
 	add("utf8Encode", utf8_encode);
 	add("utf8EncodeInto", utf8_encode_into);
 	sockets.add_natives(local, natives);
+	regions.add_natives(local, natives);
 	v8::Local<v8::Script> script;
 	v8::Local<v8::Value> installer;
 	v8::Local<v8::Value> dispatchers;
@@ -931,6 +973,7 @@ bool WorkerRuntime::install_globals(v8::Local<v8::Context> local) {
 	dispatch_message.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchMessage").As<v8::Function>());
 	dispatch_error.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchError").As<v8::Function>());
 	dispatch_socket.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchSocket").As<v8::Function>());
+	dispatch_notify.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchNotify").As<v8::Function>());
 	return true;
 }
 
@@ -959,8 +1002,8 @@ void WorkerRuntime::evaluate_entry(v8::Local<v8::Context> local) {
 	report_error(local, promise->Result(), v8::Local<v8::Message>(), false);
 }
 
-// Drains posted messages, due timers, V8 foreground tasks, and WebSocket I/O, then sleeps on `wake` until the earliest
-// deadline (including 5 ms socket polling while a socket is active) or signal.
+// Drains posted messages, shared-region notifications, due timers, V8 foreground tasks, and WebSocket I/O, then sleeps
+// on `wake` until the earliest deadline or signal.
 void WorkerRuntime::loop(v8::Local<v8::Context> local, WorkerForegroundTasks& tasks) {
 	v8::Isolate* current = local->GetIsolate();
 	v8::Platform* default_platform = Runtime::current_platform();
@@ -980,6 +1023,7 @@ void WorkerRuntime::loop(v8::Local<v8::Context> local, WorkerForegroundTasks& ta
 			report_caught(local, caught);
 			end_task(local);
 		}
+		dispatch_region_notifications(local);
 		run_due_timers(local);
 		double pumped_at = default_platform->MonotonicallyIncreasingTime();
 		while (!stopping && v8::platform::PumpMessageLoop(default_platform, current)) {
@@ -1012,6 +1056,23 @@ void WorkerRuntime::poll_sockets(v8::Local<v8::Context> local) {
 		end_task(local);
 		return !stopping && !closing;
 	});
+}
+
+// Dispatches each notified region's `onnotify` callback as an individual task.
+void WorkerRuntime::dispatch_region_notifications(v8::Local<v8::Context> local) {
+	v8::Isolate* current = local->GetIsolate();
+	for (int32_t id : regions.take_notified()) {
+		if (stopping || closing) return;
+		// An earlier onnotify closed it.
+		if (!regions.mappings.contains(id)) continue;
+		v8::HandleScope scope(current);
+		v8::TryCatch caught(current);
+		v8::Local<v8::Value> argument = v8::Integer::New(current, id);
+		v8::Local<v8::Value> ignored;
+		(void)dispatch_notify.Get(current)->Call(local, local->Global(), 1, &argument).ToLocal(&ignored);
+		report_caught(local, caught);
+		end_task(local);
+	}
 }
 
 // Flushes closing handshakes briefly after self.close() without running further JS callbacks.
@@ -1164,6 +1225,7 @@ void WorkerRuntime::release_handles() {
 	dispatch_message.Reset();
 	dispatch_error.Reset();
 	dispatch_socket.Reset();
+	dispatch_notify.Reset();
 }
 
 // Worker module closure loaded on the main thread (stripped via amaro on the main isolate in dev/editor runs, or read
@@ -1391,6 +1453,8 @@ godot::Dictionary worker_statistics() {
 	statistics["errors"] = worker_errors.load(std::memory_order_relaxed);
 	statistics["active_sockets"] = active_worker_sockets();
 	statistics["socket_polls"] = worker_socket_polls();
+	statistics["shared_regions"] = open_shared_regions();
+	statistics["open_region_mappings"] = open_region_mappings();
 	int64_t pending_events = 0;
 	for (const auto& [id, worker] : running_workers) pending_events += worker->pending_events.load(std::memory_order_relaxed);
 	statistics["pending_events"] = pending_events;
