@@ -711,15 +711,19 @@ export default class Suite extends Node {
 		}) as void;
 	}
 
-	// An edit whose block uses its function's parameters, `this` and fields allocates nothing once V8 has optimized it:
-	// the heap's used bytes around 100 edits equal those around 100 of the same change by hand. Each loop is called until
-	// V8 reports TurboFan code for it, since code that isn't optimized yet allocates.
+	// An edit block that uses its function's parameters, `this` and fields allocates nothing once V8 has optimized it:
+	// the heap's used bytes around 100 edits equal those around 100 of the same change by hand. Compile synchronously
+	// with %OptimizeFunctionOnNextCall so background TurboFan thread scheduling cannot race the warmup loop.
 	editAllocations(): void {
 		return onTarget('edit() allocates no more than the same change by hand', {
 			native: () => {
+				const prepareForOptimization = new Function('f', '%PrepareFunctionForOptimization(f);') as (f: unknown) => void;
+				const optimizeOnNextCall = new Function('f', '%OptimizeFunctionOnNextCall(f);') as (f: unknown) => void;
 				const optimizationStatus = new Function('f', 'return %GetOptimizationStatus(f);') as (f: unknown) => number;
 				const TURBOFAN = 1 << 6;
 				const holder = new EditHolder();
+				const editPosition = (edit(holder) as unknown as { position: unknown }).position;
+				const inlined = [edit, editPosition, holder.moveByParameter, holder.moveByParameterByHand, holder.moveBySpeed, holder.moveBySpeedByHand];
 				const loops = {
 					editByParameter: (count: number): void => {
 						for (let at = 0; at < count; at++) holder.moveByParameter(at & 1 ? 1 : -1);
@@ -739,10 +743,14 @@ export default class Suite extends Node {
 					return [statistics.heap?.used ?? 0, statistics.collections?.count ?? 0];
 				};
 				const optimized = (name: string, loop: (count: number) => void): boolean => {
-					let calls = 0;
-					for (; (optimizationStatus(loop) & TURBOFAN) === 0 && calls < 200_000; calls += 1000) loop(1000);
 					if ((optimizationStatus(loop) & TURBOFAN) !== 0) return true;
-					check(`V8 optimizes ${name} for the allocation check`, false, `no TurboFan code after ${calls} calls`);
+					for (const target of inlined) prepareForOptimization(target);
+					prepareForOptimization(loop);
+					loop(32);
+					optimizeOnNextCall(loop);
+					loop(1);
+					if ((optimizationStatus(loop) & TURBOFAN) !== 0) return true;
+					check(`V8 optimizes ${name} for the allocation check`, false, `status 0x${optimizationStatus(loop).toString(16)}`);
 					return false;
 				};
 				// Each count starts after a full collection, so no sweep of earlier garbage frees memory inside it, and with
@@ -760,7 +768,7 @@ export default class Suite extends Node {
 						if (collectionsAfter === collectionsBefore) bytes[name] = Math.min(bytes[name] ?? Infinity, usedAfter - usedBefore);
 					}
 				}
-				// An edit whose block V8 left as an object adds 70 bytes or more a call, so 100 calls are plenty.
+				// An unoptimized edit block allocates 70 bytes or more per call, so 100 calls are plenty.
 				const noMore = (what: string, edited = Infinity, byHand = 0): void => check(`100 edits whose block ${what} allocate no more than 100 changes by hand`, edited <= byHand, `${edited} bytes, by hand ${byHand}`);
 				noMore('uses a parameter', bytes.editByParameter, bytes.byHandByParameter);
 				noMore('reads this', bytes.editBySpeed, bytes.byHandBySpeed);

@@ -57,6 +57,9 @@ var failed := 0
 var getter: Node
 var sub_threads := false
 var collector := Collector.new()
+# Holds loaded resources until leftover WorkerThreadPool sub-tasks drain, so ResourceCache never drops a resource while
+# a duplicate _run_load_task spins waiting for it (Godot 4.7.2 core/io/resource_loader.cpp:573).
+var kept: Array[Resource] = []
 
 
 func _ready() -> void:
@@ -74,6 +77,8 @@ func _ready() -> void:
 	if mode.begins_with("warm"):
 		warm_up()
 	await run_case()
+	drain_sub_thread_loads()
+	kept.clear()
 	var statistics := thread_statistics()
 	check("no runtime asked for off the main thread", statistics.runtime_refused_off_main_thread == 0, str(statistics.runtime_refused_off_main_thread))
 	check("no script object constructed off the main thread", statistics.constructed_off_main_thread == 0, str(statistics.constructed_off_main_thread))
@@ -138,10 +143,47 @@ func wait_loaded(path: String) -> void:
 
 # The result through TypeScript's binding (its walk sets the placeholders up), or GDScript's own in gd mode.
 func take(path: String) -> Resource:
+	var loaded: Resource
 	if mode == "gd":
-		return ResourceLoader.load_threaded_get(path)
-	make_getter()
-	return getter.call("get_threaded", path)
+		loaded = ResourceLoader.load_threaded_get(path)
+	else:
+		make_getter()
+		loaded = getter.call("get_threaded", path)
+	if loaded != null:
+		kept.append(loaded)
+	return loaded
+
+
+# Occupies every low-priority WorkerThreadPool slot at once so leftover ResourceLoader sub-tasks finish before
+# statistics are read or Main::cleanup clears thread_load_tasks (Godot 4.7.2 core/io/resource_loader.cpp:845, 1634).
+func drain_sub_thread_loads() -> void:
+	if not sub_threads:
+		return
+	var configured := int(ProjectSettings.get_setting("threading/worker_pool/max_threads", -1))
+	var pool_threads := configured if configured >= 0 else OS.get_processor_count()
+	if pool_threads <= 0:
+		return
+	var ratio := float(ProjectSettings.get_setting("threading/worker_pool/low_priority_thread_ratio", 0.3))
+	var slots := clampi(int(pool_threads * ratio), 1, maxi(1, pool_threads - 1))
+	for _round in 2:
+		var mutex := Mutex.new()
+		var arrived := [0]
+		var release := Semaphore.new()
+		var tasks: Array[int] = []
+		for _at in slots:
+			tasks.append(WorkerThreadPool.add_task(func() -> void:
+				var last := false
+				mutex.lock()
+				arrived[0] += 1
+				last = arrived[0] == slots
+				mutex.unlock()
+				if last:
+					for _wake in slots - 1:
+						release.post()
+				else:
+					release.wait(), false))
+		for task in tasks:
+			WorkerThreadPool.wait_for_task_completion(task)
 
 
 func load_in_background(path: String, cache_mode := ResourceLoader.CACHE_MODE_REUSE) -> Resource:
@@ -176,7 +218,7 @@ func run_case() -> void:
 		"ignore-cache": await nested_case(ResourceLoader.CACHE_MODE_IGNORE_DEEP)
 		"dynamic": await dynamic_case()
 		"worker": worker_case()
-		"joined": await joined_case()
+		"joined": joined_case()
 		"early": early_case()
 		"many": await many_case()
 		"default-cycle": await default_cycle_case()
@@ -315,17 +357,18 @@ func joined_case() -> void:
 	request(NESTED)
 	make_getter()
 	var scene: PackedScene = getter.call("load_now", NESTED, ResourceLoader.CACHE_MODE_REUSE)
+	if scene != null:
+		kept.append(scene)
+	var threaded := ResourceLoader.load_threaded_get(NESTED)
+	if threaded != null:
+		kept.append(threaded)
+	drain_sub_thread_loads()
 	var statistics := thread_statistics()
 	# The main thread's load may also take the path over before the loader thread starts it, making no placeholder. On
-	# a busy machine the race can also make a placeholder whose object is freed before set-up: every placeholder ends
-	# set up by the walk or freed, none waits, none is set up at first use.
+	# a busy machine the race can also make a duplicate placeholder freed before set-up: every placeholder ends set up
+	# by the walk or freed, none waits, none is set up at first use.
 	check("load of a path loading in the background waits for it and walks it", statistics.placeholders_waiting == 0 and statistics.set_up_on_use == 0 and statistics.set_up_failed == 0 and statistics.set_up_by_load + statistics.freed_before_set_up == statistics.placeholders_made, "made %d, waiting %d, by load %d, freed before set-up %d, on use %d, failed %d" % [statistics.placeholders_made, statistics.placeholders_waiting, statistics.set_up_by_load, statistics.freed_before_set_up, statistics.set_up_on_use, statistics.set_up_failed])
 	check("joined: the scene", scene is PackedScene)
-	ResourceLoader.load_threaded_get(NESTED)
-	# Godot 4.7.2 (and 4.8-rc1) can crash on a worker thread when the process quits right after a load the main thread
-	# joined; a few frames first let the loader finish.
-	for frame in 3:
-		await get_tree().process_frame
 
 
 func early_case() -> void:
