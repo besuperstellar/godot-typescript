@@ -10,7 +10,7 @@ The first section follows a script through those steps, naming the extension's s
 
 `make` runs CMake, which:
 
-1. Runs the generator (`generator/generate.ts`). It reads Godot's API, `generator/extension_api.json`, and the hand-written JavaScript in `src/js/`. It writes the C++ bindings, the JavaScript layer and `godot.d.ts` into `build/intermediate/generated/`.
+1. Runs the generator (`generator/generate.ts`). It reads Godot's API, which `stellar-build godot api` dumps from the Godot editor `pinned-files.json` pins, and the hand-written JavaScript in `src/js/`. It writes the C++ bindings, the JavaScript layer and `godot.d.ts` into `build/intermediate/generated/`.
 2. Compiles the runtime and the generated C++ against godot-cpp, and links V8 and ICU from a pinned libnode archive.
 3. Splits amaro, the type stripper Node bundles, into its JavaScript glue and its wasm (`generator/split-amaro.ts`).
 4. Installs every file of the addon into `build/addon/`, by CMake's install rules.

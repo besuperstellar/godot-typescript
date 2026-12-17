@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Build, check, and test toolchain for godot-typescript.",
   "devDependencies": {
-    "@besuperstellar/stellar-build": "0.1.4",
+    "@besuperstellar/stellar-build": "0.2.0",
     "@types/node": "24.19.2",
     "playwright": "1.65.2",
     "typescript": "6.0.3"

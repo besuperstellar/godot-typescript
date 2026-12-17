@@ -1,7 +1,8 @@
 name: Set up Godot and pinned files
 description: >
-  Fetches the pinned Godot editor and any requested export templates, and sets GODOT in the job's environment.
-  Requires the repository checked out and Node 24 installed.
+  Fetches the pinned files a build and its exports need, and sets GODOT in the job's environment.
+  Requires the repository checked out, Node 24, cmake and ninja installed, and the libnode cache restored,
+  because configuring the build downloads libnode when missing.
 
 inputs:
   job:
@@ -27,6 +28,11 @@ runs:
         make node_modules
         godot="$(make -s godot-path)"
         echo "GODOT=$godot" >> "$GITHUB_ENV"
+
+    # CMakeLists.txt is the only file that names the godot-cpp lock entry, so configure fetches godot-cpp.
+    - name: The build's pinned files
+      shell: bash
+      run: make --no-print-directory -s configure
 
     - if: inputs.platforms != ''
       name: The export templates

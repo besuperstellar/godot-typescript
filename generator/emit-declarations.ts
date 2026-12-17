@@ -1,4 +1,4 @@
-import type { ApiEnum, ApiMethod, ApiSignal } from './api.ts'
+import type { ExtensionApiEnum, ExtensionApiMethod, ExtensionApiSignal } from '@besuperstellar/stellar-build/godot-api'
 import type {
   BindingPlan,
   BoundMethod,
@@ -8,7 +8,7 @@ import type {
 } from './binding-plan.ts'
 import { jsName, tsClassName, tsTypeFromValue } from './codecs.ts'
 
-function enumDeclaration(apiEnum: ApiEnum): string {
+function enumDeclaration(apiEnum: ExtensionApiEnum): string {
   return `export enum ${apiEnum.name} { ${apiEnum.values.map(value => `${value.name} = ${value.value}`).join(', ')} }`
 }
 
@@ -32,7 +32,7 @@ function methodDeclaration(bound: BoundMethod, plan: BindingPlan): string {
   return `${declaration}\n\t${bound.method.name}<T extends Node>(${parameters.join(', ')}, type: abstract new (...args: never[]) => T): T${nullable};`
 }
 
-function virtualMethodDeclaration(method: ApiMethod, className: string, plan: BindingPlan): string {
+function virtualMethodDeclaration(method: ExtensionApiMethod, className: string, plan: BindingPlan): string {
   const place = { className, methodName: method.name }
   const parameters = (method.arguments ?? []).map(argument => {
     const type =
@@ -47,7 +47,7 @@ function virtualMethodDeclaration(method: ApiMethod, className: string, plan: Bi
   return `\t${method.name}?(${parameters.join(', ')}): ${returnType};`
 }
 
-function signalDeclaration(signal: ApiSignal, plan: BindingPlan): string {
+function signalDeclaration(signal: ExtensionApiSignal, plan: BindingPlan): string {
   const place = { methodName: signal.name }
   const parameters = (signal.arguments ?? []).map(argument => {
     const type = plan.index.boundClasses.has(argument.type)

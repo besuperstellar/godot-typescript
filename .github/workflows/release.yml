@@ -51,17 +51,17 @@ jobs:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
+      # Shares ci.yml's warm linux-x64 cache and sets GODOT for make test; the other jobs download cold.
+      - uses: ./.github/actions/godot
+        with:
+          job: linux-x64
+
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=linux
 
       # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
         run: make check-libraries DIR=staged
-
-      # Shares ci.yml's warm linux-x64 cache.
-      - uses: ./.github/actions/godot
-        with:
-          job: linux-x64
 
       # Before the upload, so a release publishes a library that passed them.
       - name: The tests
@@ -87,6 +87,8 @@ jobs:
 
       - name: ninja
         run: which ninja || brew install ninja
+
+      - run: make node_modules
 
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=macos
@@ -135,8 +137,13 @@ jobs:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
 
+      - run: make node_modules
+
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=android
+
+      - name: What was built
+        run: make check-libraries DIR=staged
 
       - uses: actions/upload-artifact@v7
         with:
@@ -171,6 +178,8 @@ jobs:
         with:
           path: ~/.cache/godot-typescript/libnode
           key: v8-libnode-${{ runner.os }}-${{ steps.libnode.outputs.sha256 }}
+
+      - run: make node_modules
 
       # tools/install-emscripten.sh installs the pinned Emscripten into ~/.cache/godot-typescript/emsdk.
       - name: Build

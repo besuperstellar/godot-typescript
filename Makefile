@@ -1,7 +1,8 @@
 SHELL := /bin/bash
 STELLAR_BUILD := node_modules/.bin/stellar-build
 GODOT_VERSION := 4.7.2
-# Nothing make runs writes __pycache__/ beside the Python it imports, addon/checks/ among it.
+# godot-cpp's build rules run Python inside stellar-build's shared source cache, where __pycache__/ must not be
+# written. CMake's set(ENV{...}) only affects configure, not build rules, so export the variable here.
 export PYTHONDONTWRITEBYTECODE := 1
 # The downloads every checkout shares. CMakeLists.txt works out the same folder for a build from the presets alone;
 # tools/install-emscripten.sh and the debugger test read this variable.
@@ -43,10 +44,10 @@ with_godot = godot="$$($(MAKE) --no-print-directory -s godot-path)" && GODOT="$$
 # $(call in_platform,<platform>): the web's commands run in Emscripten's environment, set up in the same shell.
 in_platform = $(if $(filter web,$(1)),tools/install-emscripten.sh >&2 && EMSDK_QUIET=1 . "$$TYPESCRIPT_CACHE_DIR/emsdk/emsdk_env.sh" > /dev/null &&)
 
-.PHONY: build help install godot-path export-templates check-libraries test test-export test-debugger bench \
-  test-device debug-device clean
+.PHONY: build configure help install godot-path export-templates check-libraries test test-export test-debugger \
+  bench test-device debug-device clean
 
-build:
+build: node_modules
 	@for platform in $(PLATFORMS); do \
 	  case "$$platform" in \
 	    $(HOST)|web) ;; \
@@ -56,10 +57,13 @@ build:
 	    *) echo "make: PLATFORMS names $$platform, which is none of macos, linux, android, web" >&2; exit 1 ;; \
 	  esac; \
 	done
-	@$(MAKE) --no-print-directory -s $(foreach platform,$(BUILDS),$(CMAKE_BUILDS)/$(platform)/configured.stamp) >&2
+	@$(MAKE) --no-print-directory -s configure
 	@set -e; $(foreach platform,$(BUILDS),( $(call in_platform,$(platform)) cmake --build --preset $(platform) && \
 	  cmake --install $(CMAKE_BUILDS)/$(platform) --prefix "$(CURDIR)/$(ADDON)" ) >&2;)
 	@echo "built $(ADDON)/ ($(BUILDS))"
+
+configure: node_modules
+	@$(MAKE) --no-print-directory -s $(foreach platform,$(BUILDS),$(CMAKE_BUILDS)/$(platform)/configured.stamp) >&2
 
 # Configures a build only when its folder is new or the presets changed; `cmake --build` configures again by itself
 # when CMakeLists.txt changes. A stamp, not CMakeCache.txt: CMake leaves an unchanged cache's time alone, and touching
@@ -74,11 +78,13 @@ help:
 	@echo "make install ADDON_DIR=<game>/addons/typescript [PLATFORMS=…]"
 	@echo "                             build, then install the files every platform shares and PLATFORMS' into ADDON_DIR,"
 	@echo "                             printing each installed path, relative to ADDON_DIR"
+	@echo "make configure [PLATFORMS=…]  configure this computer's build and PLATFORMS' without building them"
 	@echo "make -s godot-path           print the Godot every target runs: GODOT, else pinned-files.json's editor,"
 	@echo "                             fetched; either way it fails unless that Godot reports $(GODOT_VERSION)"
 	@echo "make export-templates [PLATFORMS=…]  install PLATFORMS' pinned export templates where Godot finds them"
 	@echo "make check-libraries DIR=<folder>  check the libraries in <folder>/bin/: the macOS one needs at most"
-	@echo "                             macOS $(MACOS_FLOOR), the Linux one glibc $(GLIBC_FLOOR)"
+	@echo "                             macOS $(MACOS_FLOOR), the Linux one glibc $(GLIBC_FLOOR), and each exports"
+	@echo "                             only typescript.gdextension's entry symbol"
 	@echo "make test                    the type checks, the tools' and host tests, the suite, the editor and export checks, the hello game headless"
 	@echo "make test-export [PLATFORMS=…]  export the test project and the hello game and run them (android: the hello game's and the test project's APKs, checked)"
 	@echo "make test-debugger           the debugger, through the adapter Zed and VS Code use, headless"
@@ -112,6 +118,7 @@ export-templates: node_modules
 	$(STELLAR_BUILD) godot export-templates install --version $(GODOT_VERSION)-stable \
 	  --only $(foreach platform,$(PLATFORMS),$(TEMPLATES_$(platform)))
 
+# --max-other-exports 0 counts non-C++-runtime symbols beyond entry_symbol; weak and unique standard-library symbols still pass.
 check-libraries: node_modules
 	@[ -n "$(DIR)" ] || { echo "make check-libraries: name the folder bin/ is in, DIR=<folder>" >&2; exit 1; }
 	@[ -n "$(MACOS_FLOOR)" ] || \
@@ -126,7 +133,9 @@ check-libraries: node_modules
 	    *.linux.*) objdump -p "$$library" | grep NEEDED; \
 	      $(STELLAR_BUILD) native-library floor "$$library" --glibc $(GLIBC_FLOOR) ;; \
 	  esac; \
-	done
+	done; \
+	$(STELLAR_BUILD) godot library-exports "$${libraries[@]}" --gdextension addon/typescript.gdextension \
+	  --max-other-exports 0
 
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null

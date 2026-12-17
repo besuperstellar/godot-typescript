@@ -1,4 +1,5 @@
-import { type ExtensionApi, indexFromApi } from './api.ts'
+import type { ExtensionApi } from '@besuperstellar/stellar-build/godot-api'
+import { indexFromApi } from './api.ts'
 import { bindingPlanFromApi } from './binding-plan.ts'
 import { classesSource, marshallersSource } from './emit-cpp.ts'
 import { declarationsSource, editorDeclarationsSource } from './emit-declarations.ts'

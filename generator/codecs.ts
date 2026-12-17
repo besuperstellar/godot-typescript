@@ -1,4 +1,5 @@
-import type { ApiArgument, ApiIndex, ApiValue } from './api.ts'
+import type { ExtensionApiArgument, ExtensionApiValue } from '@besuperstellar/stellar-build/godot-api'
+import type { ApiIndex } from './api.ts'
 
 export type StructName =
   | 'Vector2'
@@ -253,7 +254,7 @@ function isObjectIdName(name: string): boolean {
   return name === 'id' || name.endsWith('_id')
 }
 
-export function isExactInteger(value: ApiValue, place: ValuePlace): boolean {
+export function isExactInteger(value: ExtensionApiValue, place: ValuePlace): boolean {
   if (value.type !== 'int') return false
   if (place.className === undefined) {
     return place.argumentName !== undefined && ID_UTILITIES.has(place.methodName)
@@ -297,7 +298,7 @@ function codecFromType(typeName: string, index: ApiIndex): Codec | undefined {
 }
 
 export function codecFromValue(
-  value: ApiValue,
+  value: ExtensionApiValue,
   place: ValuePlace,
   index: ApiIndex,
 ): Codec | undefined {
@@ -531,7 +532,7 @@ const TYPED_ARRAY_ELEMENT_TS_TYPES: Readonly<Record<string, string>> = {
   bool: 'boolean',
 }
 
-function isWideInteger(value: ApiValue): boolean {
+function isWideInteger(value: ExtensionApiValue): boolean {
   return value.type === 'int' && (value.meta === 'int64' || value.meta === 'uint64')
 }
 
@@ -553,7 +554,7 @@ export function tsEnumName(typeName: string, index: ApiIndex): string | undefine
   return isDeclared ? `${tsClassName(className, index)}.${enumName}` : undefined
 }
 
-export function tsTypeFromValue(value: ApiValue, place: ValuePlace, index: ApiIndex): string {
+export function tsTypeFromValue(value: ExtensionApiValue, place: ValuePlace, index: ApiIndex): string {
   const codec = codecFromValue(value, place, index)
   if (codec === undefined) return 'never'
   switch (codec.kind) {
@@ -630,7 +631,7 @@ function structDefault(struct: StructName, value: string): string | undefined {
 }
 
 export function jsDefault(
-  argument: ApiArgument,
+  argument: ExtensionApiArgument,
   place: ValuePlace,
   index: ApiIndex,
 ): string | undefined {

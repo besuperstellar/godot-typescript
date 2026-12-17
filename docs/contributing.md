@@ -12,7 +12,15 @@ You can build on macOS (Apple Silicon) or Linux (x86_64). Windows isn't supporte
 
 You'll need cmake 3.24 or later, ninja, Node 24 or later, and Python 3. The first build downloads 344 MB for V8, and takes about 15 minutes.
 
-You don't need to install Godot. The first target that runs Godot downloads the 4.7.2 editor that `pinned-files.json` pins for your computer. To run another copy of Godot 4.7.2, name it in `GODOT=`. Either way, a Godot that doesn't report 4.7.2 stops the run. `make -s godot-path` prints the Godot the targets run.
+You don't need to install Godot. The first build downloads the 4.7.2 editor that `pinned-files.json` pins for your computer, and runs it once to write out Godot's API, which the generator and godot-cpp bind. To run another copy of Godot 4.7.2 in the tests, name it in `GODOT=`. Either way, a Godot that doesn't report 4.7.2 stops the run. `make -s godot-path` prints the Godot the targets run.
+
+Python 3 runs godot-cpp's binding generator, which uses only Python's standard library. godot-cpp's build runs it in godot-cpp's source folder, which every repository on your computer shares ([below](#where-builds-go)). The `Makefile` sets `PYTHONDONTWRITEBYTECODE=1`, so Python writes no `__pycache__/` there. To run `cmake` yourself, install `node_modules` first, and set that variable too:
+
+```sh
+make node_modules
+export PYTHONDONTWRITEBYTECODE=1
+cmake --preset macos && cmake --build --preset macos
+```
 
 ## Building and testing
 
@@ -43,7 +51,7 @@ You don't need to install Godot. The first target that runs Godot downloads the 
 
 ### The bindings
 
-The generator (`generator/`) is TypeScript that Node 24 runs as written. It reads `generator/extension_api.json`, Godot 4.7.2's API, and writes these into `build/intermediate/generated/`:
+The generator (`generator/`) is TypeScript that Node 24 runs as written. It reads Godot 4.7.2's API from the folder `stellar-build godot api` prints, where the pinned editor dumps it. stellar-build's `readGodotApi` parses the API and checks every field against strict schemas. The generator writes these into `build/intermediate/generated/`:
 
 - **`marshallers.gen.cpp`** and **`classes.gen.cpp`** hold a C++ function per call signature, and the tables of classes, methods and singletons.
 - **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
@@ -54,7 +62,7 @@ The generated files are build output. Change the generator, never its output.
 
 #### Read the exceptions file
 
-The generator also writes `generator/extension_api.exceptions.txt`, the one committed file. It lists everything that doesn't map straight from Godot's API. Read its diff in review after any change to the generator or to `extension_api.json`.
+The generator also writes `generator/extension_api.exceptions.txt`, the one committed file. It lists everything that doesn't map straight from Godot's API. Read its diff in review after any change to the generator or to Godot's version.
 
 Its first line counts what was bound. Each line after it is one exception, whose first word is the kind:
 
@@ -193,17 +201,17 @@ Exporting needs Godot's export templates for each platform. `make test-export` i
 
 - **Android needs three variables,** and nothing here searches for them. They're `ANDROID_NDK_ROOT` (NDK 27.1 or later), `ANDROID_HOME` (the SDK) and `JAVA_HOME` (JDK 17).
 - **The web needs Emscripten 4.0.20.** `make PLATFORMS=web` installs it once per machine (`tools/install-emscripten.sh`). Its tests need Google Chrome, Playwright's Firefox and WebKit, and three of Godot's export templates. `make test-export` installs Firefox and WebKit into the shared downloads ([below](#where-builds-go)). The templates are `web_dlink_nothreads_release`, which the web export uses, and `web_dlink_release` and `web_nothreads_release`, for the exports the extension must refuse (Thread Support on, Extensions Support off).
-- **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
+- **Without make,** `CMakePresets.json` names each build, as in `cmake --preset macos && cmake --build --preset macos`, run as [Get set up](#get-set-up) shows. clangd finds each build's `compile_commands.json` in `build/intermediate/cmake/<preset>/`.
 
 Here's what each platform's build does:
 
-- **macOS arm64.** The library loads on macOS 12 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). The release job fails a library whose minimum is higher.
+- **macOS arm64.** The library loads on macOS 12 or later (`CMAKE_OSX_DEPLOYMENT_TARGET`). CI and the release job fail a library whose minimum is higher.
 - **Linux x86_64.** CI builds it on Ubuntu 22.04 with g++ 12, so it needs glibc 2.35 or later. CI and the release job fail a library that needs newer. Ubuntu 22.04's default g++ 11.4 fails to compile `src/v8/runtime.cpp`.
 - **Android arm64.** The `android` preset builds for API 29 with a static C++ library, and aligns every segment to 16 KB (`readelf -lW` shows `0x4000`). It links V8 from the same `libnode.zip`.
 - **The web.** The `web` preset builds a single-threaded wasm32 side module with Emscripten 4.0.20. That's the version Godot 4.7.2's web templates were built with, and a side module must match it. `typescript.gdextension` names only `web.nothreads.wasm32`.
 - **Windows and iOS** aren't built. iOS allows no JIT, so V8 would run as an interpreter.
 
-`make check-libraries DIR=<folder>` checks that the libraries in `<folder>/bin/` need no newer macOS or glibc than these, with `stellar-build native-library floor`. CI and the release jobs run it on the libraries they build. The `Makefile` names each floor once. `MACOS_FLOOR` is read from `CMakeLists.txt`'s `CMAKE_OSX_DEPLOYMENT_TARGET`, and `GLIBC_FLOOR` is `2.35`.
+`make check-libraries DIR=<folder>` checks the native libraries in `<folder>/bin/` in CI and in the release jobs. It checks the macOS and glibc floors (`MACOS_FLOOR` from `CMakeLists.txt`, `GLIBC_FLOOR` `2.35` in the `Makefile`) with `stellar-build native-library floor`. It also checks with `stellar-build godot library-exports --max-other-exports 0` that each library exports only `typescript_library_init` (apart from weak C++ standard-library names), so internal symbols can't collide with another GDExtension in the same process.
 
 ## Where builds go
 
@@ -218,7 +226,7 @@ Everything a build writes goes in `build/`, which git ignores and `make clean` d
 
 Downloads (V8, amaro, Emscripten, the debugger test's adapter, Playwright's Firefox and WebKit) go once per machine to `~/.cache/godot-typescript/`, or `$XDG_CACHE_HOME/godot-typescript/`. Every checkout shares them.
 
-The files `pinned-files.json` pins, the Godot editor and the export templates, go once per machine to stellar-build's cache, `~/.cache/stellar-build/`. `STELLAR_BUILD_CACHE` or `XDG_CACHE_HOME` moves it. Every repository that uses stellar-build shares it. `make export-templates` copies the templates from there into Godot's own folder, `~/Library/Application Support/Godot/export_templates/` on a Mac and `~/.local/share/godot/export_templates/` on Linux.
+The files `pinned-files.json` pins go once per machine to stellar-build's cache, `~/.cache/stellar-build/`. They're the Godot editor, the export templates and godot-cpp's source. Godot's API goes there too, in `godot-api/`, written out by the pinned editor the first time a build needs it. `STELLAR_BUILD_CACHE` or `XDG_CACHE_HOME` moves the cache. Every repository that uses stellar-build shares it, so a build here never writes into godot-cpp's folder. `make export-templates` copies the templates from there into Godot's own folder, `~/Library/Application Support/Godot/export_templates/` on a Mac and `~/.local/share/godot/export_templates/` on Linux.
 
 ## Upgrading a pin
 
@@ -226,9 +234,8 @@ Every version this repository depends on is pinned:
 
 | Pin | Where |
 | --- | --- |
-| Godot's API, 4.7.2 | `generator/extension_api.json` |
-| Godot 4.7.2, the editor every test runs, and its export templates | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` entries in `pinned-files.json` |
-| godot-cpp, a master commit for API 4.7 | `GIT_TAG` in `CMakeLists.txt` |
+| Godot 4.7.2, the editor every test runs and the build dumps Godot's API with, and its export templates | `GODOT_VERSION` in the `Makefile`, and the `godot-4.7.2-*` entries in `pinned-files.json` |
+| godot-cpp, a master commit for API 4.7, newer than 10.0.0-stable, which lacks a fix for memory corruption when a generated Variant type is assigned to itself (godot-cpp #2073) | the `godot-cpp-*` entry in `pinned-files.json`, named in `GODOT_CPP_ENTRY` in `CMakeLists.txt` |
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
 | Emscripten 4.0.20 | `tools/install-emscripten.sh` |
@@ -239,11 +246,10 @@ Every version this repository depends on is pinned:
 ### Godot
 
 1. Change `GODOT_VERSION` in the `Makefile`. Pin the new editors with `node_modules/.bin/stellar-build lock`, with the options `pinned-files.json`'s `godot-4.7.2-*` editor entries show. Pin the new templates with `node_modules/.bin/stellar-build godot export-templates lock --version <version>-stable --only <name>…`, naming every template in the `Makefile`'s `TEMPLATES_<platform>`. Then remove the old entries.
-2. Dump the new API with `"$(make -s godot-path)" --headless --dump-extension-api`, then move `extension_api.json` to `generator/extension_api.json`.
-3. Move godot-cpp's `GIT_TAG` to a commit that builds for that API.
-4. Run `make`, and read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
-5. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
-6. Run every test, and `make test-device` on a device.
+2. If godot-cpp needs a newer commit for that API, pin GitHub's archive of it with `node_modules/.bin/stellar-build lock`, with the options the `godot-cpp-*` entry shows. Change `GODOT_CPP_ENTRY` in `CMakeLists.txt` to the new entry's name, then remove the old entry.
+3. Run `make`, which dumps the new editor's API. stellar-build's schemas refuse a field they don't know, so a new field in the API stops the build until a stellar-build that reads it is installed. Then read the diff of `generator/extension_api.exceptions.txt`. A new skipped method, or a new id that doesn't cross as a `bigint`, shows there.
+4. Change Emscripten's version to the one the new web templates print (`Build configuration: Emscripten …`).
+5. Run every test, and `make test-device` on a device.
 
 ### V8 and ICU
 
