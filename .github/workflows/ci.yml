@@ -13,7 +13,6 @@
 # - compare-exports: the hello game's screenshots from Linux, macOS and the web, equal within 2 of 255
 #   (test/export/compare_exports.py on each job's build/test-results/<platform>/). Each target's run already checks
 #   its events and its pixels.
-# Templates come one at a time from Godot's release archive by range requests (.github/actions/godot-template).
 #
 # Linux builds on Ubuntu 22.04 with g++ 12. The library then needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
 # Fedora 36); built on 24.04 it would need 2.38. Ubuntu 22.04's default g++ 11.4 fails on src/runtime.h
@@ -34,9 +33,6 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  GODOT_VERSION: 4.7.2
 
 jobs:
   linux-x64:
@@ -103,38 +99,27 @@ jobs:
           path: ~/.cache/ccache
           key: typescript-ccache-linux-x64-${{ github.sha }}
 
+      # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
-        run: |
-          lib=build/addon/bin/libtypescript.linux.x64.so
-          ls -la "$lib"
-          objdump -p "$lib" | grep NEEDED
-          echo "the newest glibc versions it needs:"
-          objdump -T "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -u -V | tail -3
-          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
-            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
-            exit 1
-          fi
+        run: make check-libraries DIR=build/addon
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: linux-x64
+          platforms: linux
 
       - name: The tests
-        run: make test GODOT="$GODOT"
+        run: make test
 
       - name: The debugger test
-        run: make test-debugger GODOT="$GODOT"
+        run: make test-debugger
 
       # Mesa's llvmpipe draws the Compatibility renderer's OpenGL with no GPU, under Xvfb.
       - name: Xvfb and Mesa
         run: sudo apt-get install -y -q xvfb libgl1-mesa-dri || (sudo apt-get update -q && sudo apt-get install -y -q xvfb libgl1-mesa-dri)
 
-      - uses: ./.github/actions/godot-template
-        with:
-          name: linux_release.x86_64
-
       - name: The Linux exports
-        run: xvfb-run -a make test-export PLATFORMS=linux GODOT="$GODOT"
+        run: xvfb-run -a make test-export PLATFORMS=linux
 
       - if: success() || failure()
         uses: actions/upload-artifact@v7
@@ -203,16 +188,13 @@ jobs:
           path: ~/.cache/ccache
           key: typescript-ccache-macos-arm64-${{ github.sha }}
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: macos
-
-      - uses: ./.github/actions/godot-template
-        with:
-          name: macos.zip
+          job: export-macos
+          platforms: macos
 
       - name: The macOS exports
-        run: make test-export PLATFORMS=macos GODOT="$GODOT"
+        run: make test-export PLATFORMS=macos
 
       - if: success() || failure()
         uses: actions/upload-artifact@v7
@@ -275,23 +257,10 @@ jobs:
           path: ~/.cache/godot-typescript/emsdk
           key: typescript-emsdk-4.0.20
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
-
-      - uses: ./.github/actions/godot-template
-        with:
-          name: web_dlink_nothreads_release.zip
-
-      # Two more for test/web/run.sh's refused exports, Thread Support on and Extensions Support off: Godot refuses an
-      # export whose template is missing before the extension's guards run.
-      - uses: ./.github/actions/godot-template
-        with:
-          name: web_dlink_release.zip
-
-      - uses: ./.github/actions/godot-template
-        with:
-          name: web_nothreads_release.zip
+          job: export-web
+          platforms: web
 
       # Playwright's Firefox and WebKit, in the folder the Makefile names; package-lock.json's Playwright fixes their
       # builds.
@@ -304,8 +273,8 @@ jobs:
       # --with-deps installs the browsers' Linux libraries, which the cache doesn't hold.
       - name: Playwright's browsers
         run: |
-          make node_modules
-          PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/godot-typescript/playwright" npx playwright install --with-deps firefox webkit
+          PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/godot-typescript/playwright" \
+            npx playwright install --with-deps firefox webkit
 
       # Firefox draws WebGL 2 through the system's OpenGL, and the runner has none: Mesa's drivers give it a software
       # renderer, as for the Linux exports. Chrome and WebKit bring their own.
@@ -315,7 +284,7 @@ jobs:
       - name: The web exports
         run: |
           ccache -z
-          CHROME="$(command -v google-chrome)" xvfb-run -a make test-export PLATFORMS=web GODOT="$GODOT"
+          CHROME="$(command -v google-chrome)" xvfb-run -a make test-export PLATFORMS=web
           ccache -s
 
       - if: success()
@@ -405,13 +374,10 @@ jobs:
             typescript-ccache-android-arm64-
             typescript-ccache-linux-x64-
 
-      - uses: ./.github/actions/godot-editor
+      - uses: ./.github/actions/godot
         with:
-          os: linux
-
-      - uses: ./.github/actions/godot-template
-        with:
-          name: android_debug.apk
+          job: apk
+          platforms: android
 
       # Godot reads its debug keystore from these variables.
       - name: A throwaway debug keystore
@@ -430,7 +396,7 @@ jobs:
       - name: The APKs, built, exported and checked
         run: |
           ccache -z
-          make test-export PLATFORMS=android GODOT="$GODOT"
+          make test-export PLATFORMS=android
           ccache -s
 
       - if: success()

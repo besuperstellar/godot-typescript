@@ -1,15 +1,16 @@
 # A release: tag the commit to ship (git tag v<N> <commit>; git push origin v<N>). The tag's run builds the macOS
 # arm64 (no newer than macOS 12.0, or it fails), Linux x86_64 (tested, as CI tests it) and Android arm64 libraries and
 # the web side module, and publishes v<N> with two assets: godot-typescript.zip (the addon under addons/typescript/, to
-# unzip into a project) and SHA256SUMS (tools/release.py). Its notes (tools/release_notes.py) list the titles of the
-# commits since the previous tag. Actions > Release > Run workflow builds and assembles everything as an artifact,
-# publishing nothing.
+# unzip into a project) and SHA256SUMS (stellar-build release zip). Its notes (tools/release_notes.py) list the
+# titles of the commits since the previous tag. Actions > Release > Run workflow builds and assembles everything as an
+# artifact, publishing nothing.
 #
 # Each build job uploads its `make install` into a fresh folder: the files every platform shares and its own
-# platform's, as CMake's install rules declare them. tools/release.py takes each file once, and fails when a file's
-# bytes differ between jobs or a library typescript.gdextension names is missing. Every job builds this computer's
-# library too (Godot's editor loads it to export); only its own platform's is installed. The libraries build cold
-# (no ccache, and macOS no libnode cache): releases run weeks apart, and GitHub evicts a cache nobody reads for 7 days.
+# platform's, as CMake's install rules declare them. stellar-build release zip takes each file once, and fails when a
+# file's bytes differ between jobs or a library typescript.gdextension names is missing. Every job builds this
+# computer's library too (Godot's editor loads it to export); only its own platform's is installed. The libraries build
+# cold (no ccache, and macOS no libnode cache): releases run weeks apart, and GitHub evicts a cache nobody reads for 7
+# days.
 name: Release
 
 on:
@@ -19,9 +20,6 @@ on:
 
 permissions:
   contents: read
-
-env:
-  GODOT_VERSION: 4.7.2
 
 jobs:
   linux-x64:
@@ -56,22 +54,18 @@ jobs:
       - name: Build
         run: make install ADDON_DIR=staged PLATFORMS=linux
 
+      # A glibc floor failure here means the runner image upgraded past GLIBC_FLOOR.
       - name: What was built
-        run: |
-          lib=staged/bin/libtypescript.linux.x64.so
-          ls -la "$lib"
-          if objdump -T "$lib" | grep -E 'GLIBC_2\.(3[6-9]|[4-9][0-9])'; then
-            echo "the library needs a glibc newer than 2.35 (above): the runner's image changed"
-            exit 1
-          fi
+        run: make check-libraries DIR=staged
 
-      - uses: ./.github/actions/godot-editor
+      # Shares ci.yml's warm linux-x64 cache.
+      - uses: ./.github/actions/godot
         with:
-          os: linux
+          job: linux-x64
 
       # Before the upload, so a release publishes a library that passed them.
       - name: The tests
-        run: make test GODOT="$GODOT"
+        run: make test
 
       - uses: actions/upload-artifact@v7
         with:
@@ -98,17 +92,7 @@ jobs:
         run: make install ADDON_DIR=staged PLATFORMS=macos
 
       - name: What was built
-        run: |
-          lib=staged/bin/libtypescript.macos.arm64.dylib
-          ls -la "$lib"
-          otool -L "$lib"
-          minos="$(otool -l "$lib" | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "minos" { print $2; exit }')"
-          echo "the oldest macOS it loads on: ${minos:-unknown}"
-          # CMakeLists.txt's CMAKE_OSX_DEPLOYMENT_TARGET.
-          python3 -c 'import sys; sys.exit(not sys.argv[1] or tuple(map(int, sys.argv[1].split("."))) > (12, 0))' "$minos" || {
-            echo "the library needs a macOS newer than 12.0"
-            exit 1
-          }
+        run: make check-libraries DIR=staged
 
       - uses: actions/upload-artifact@v7
         with:
@@ -220,8 +204,18 @@ jobs:
           pattern: typescript-*
           path: artifacts
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
       - name: Assemble
-        run: python3 tools/release.py dist artifacts/* && cat dist/SHA256SUMS
+        run: |
+          make node_modules
+          from=()
+          for folder in artifacts/*; do from+=(--from "$folder"); done
+          node_modules/.bin/stellar-build release zip "${from[@]}" --folder addons/typescript \
+            --gdextension typescript.gdextension --out dist/godot-typescript.zip
+          cat dist/SHA256SUMS
 
       # Not typescript-*: a re-run of this job downloads that pattern into artifacts/.
       - uses: actions/upload-artifact@v7

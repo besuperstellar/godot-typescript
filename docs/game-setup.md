@@ -350,14 +350,13 @@ A successful export holds these, beside `index.html`:
 
 ### Serve it
 
-- **Serve `.ts` files as `text/javascript`.** A browser refuses a module script of another type, and many servers send `.ts` as `video/mp2t`. This repository's [`tools/serve_web.py`](../tools/serve_web.py) does it for local testing. No release holds it, so download it, then serve the export at `http://127.0.0.1:8060/`:
+- **Serve `.ts` files as `text/javascript`.** A browser refuses a module script of another type, and many servers send `.ts` as `video/mp2t`. For local testing, serve the export at `http://127.0.0.1:8060/` with stellar-build, which needs Node 24:
 
   ```sh
-  curl -fsSLO https://raw.githubusercontent.com/besuperstellar/godot-typescript/main/tools/serve_web.py
-  python3 serve_web.py build/web 8060
+  npx @besuperstellar/stellar-build@0.1.4 serve-web build/web --port 8060
   ```
 
-  It also sends the COOP and COEP headers, which only a threaded web export needs.
+  It serves `.ts`, `.js` and `.mjs` as `text/javascript`, and `.wasm` as `application/wasm`. It also sends the COOP and COEP headers, which only a threaded web export needs.
 
 - **A Content Security Policy needs `"unsafe-eval"`,** since Emscripten's dynamic linker evaluates the side module's glue. It also needs `"wasm-unsafe-eval"`, with the hashes from `csp-hashes.txt`:
 

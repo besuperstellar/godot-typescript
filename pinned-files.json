@@ -1,0 +1,96 @@
+{
+  "$schema": "./node_modules/@besuperstellar/stellar-build/schemas/pinned-files.schema.json",
+  "about": "External archives and binaries pinned by SHA-256 for builds and tests (docs/contributing.md, \"Upgrading a pin\").",
+  "files": [
+    {
+      "name": "godot-4.7.2-linux-x86_64",
+      "hosts": [
+        "linux-x86_64"
+      ],
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip",
+      "sha256": "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4",
+      "size": 77860424,
+      "unpack": {
+        "format": "zip",
+        "executable": "Godot_v4.7.2-stable_linux.x86_64"
+      }
+    },
+    {
+      "name": "godot-4.7.2-macos",
+      "hosts": [
+        "macos-arm64",
+        "macos-x86_64"
+      ],
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip",
+      "sha256": "c58a24e31d720be9d62f60cb5627c4e695fb72f21b0cfe1bc9ccaa9a3b3ba63e",
+      "size": 170622178,
+      "unpack": {
+        "format": "zip",
+        "executable": "Godot.app/Contents/MacOS/Godot"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-android_debug.apk",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/android_debug.apk",
+        "sha256": "59e0073f0fa59f552684a861d8f4266b0b34b488a140d6657eac7dd70d1a0a0d"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-linux_release.x86_64",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/linux_release.x86_64",
+        "sha256": "d9f79ab89b5ae369aeed11c6052d402e8218cd503bf85b4a235f9c30c46a7c63"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-macos.zip",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/macos.zip",
+        "sha256": "88df5e2e6fee99088699be66e6d42e4da4fb0c5619d054297d755a49558a4792"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-version.txt",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/version.txt",
+        "sha256": "38885c88f75abbc797a1db7559719800279a00cfb9fa8b2e2868a7f6f84bad2e"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-web_dlink_nothreads_release.zip",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/web_dlink_nothreads_release.zip",
+        "sha256": "555acaddcfde759a431f326a244cb7e20209ef534f7d221b3e2f10879821d8ee"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-web_dlink_release.zip",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/web_dlink_release.zip",
+        "sha256": "6e1a1d21032ec35d7c4bf9e3a5c9892ef6795ecc5b22f6fa92f50a820523544e"
+      }
+    },
+    {
+      "name": "godot-4.7.2-template-web_nothreads_release.zip",
+      "group": "export-templates",
+      "url": "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz",
+      "extract": {
+        "member": "templates/web_nothreads_release.zip",
+        "sha256": "d3ee2f08cef0cf3cf6678a6355a92a8db48ccdd35cbd2e8bfd5f0e8a0b4032a0"
+      }
+    }
+  ]
+}

@@ -267,16 +267,17 @@ def run_web(out: Path) -> tuple[dict[str, ExportedRun], ExportedRun, int]:
     shutil.rmtree(hello_export, ignore_errors=True)
     import_hello()
     export_hello(export_presets.PRESET_NAMES["web"], hello_export / "index.html")
-    server = subprocess.Popen([sys.executable, str(EXTENSION / "tools" / "serve_web.py"), str(hello_export), "0"],
+    # serve-web's first line is its address, http://127.0.0.1:<port>.
+    stellar_build = EXTENSION / "node_modules" / ".bin" / "stellar-build"
+    server = subprocess.Popen([str(stellar_build), "serve-web", str(hello_export), "--port", "0"],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         assert server.stdout is not None
-        served = server.stdout.readline()
-        port = served.split("http://127.0.0.1:")[1].split(" ")[0] if "http://127.0.0.1:" in served else ""
-        if not port:
-            sys.exit(f"run_export: serve_web.py did not start: {served!r}")
+        address = server.stdout.readline().strip()
+        if not address.startswith("http://127.0.0.1:"):
+            sys.exit(f"run_export: stellar-build serve-web did not start: {address!r}")
         subprocess.run(["node", str(PROJECT / "web" / "run_browser.mjs"), "chromium",
-                        f"http://127.0.0.1:{port}/index.html?scripted", str(hello_log)], stdout=subprocess.DEVNULL)
+                        f"{address}/index.html?scripted", str(hello_log)], stdout=subprocess.DEVNULL)
     finally:
         server.kill()
         server.wait()
