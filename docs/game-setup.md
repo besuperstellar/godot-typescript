@@ -26,7 +26,7 @@ When you choose a release, record the zip's SHA-256 from that release's `SHA256S
 | `bin/libtypescript.macos.arm64.dylib`, `bin/libtypescript.linux.x64.so`, `bin/libtypescript.android.arm64.so` | the library for each native platform |
 | `bin/libtypescript.web.wasm32.wasm`, `bin/web/` | the web's side module and the page's JavaScript |
 | `amaro/` | the type stripper the editor runs on `.ts` files, which no export holds |
-| `checks/` | the two export checks ([below](#check-every-export)) |
+| `checks/` | the two export checks ([below](#check-every-export)), and the licences of the npm packages they hold |
 | `types/godot.d.ts` | Godot's API and the extension's, for `tsc` |
 | `types/godot-editor.d.ts` | the editor's classes and singletons as values, for an editor plugin's `tsconfig.json` ([below](#type-check-an-editor-plugin)) |
 | `licenses/` | the licences to ship with the game |
@@ -277,7 +277,7 @@ typescript/pack/main_preset="macOS"
 Export it with the check, as every export ([Check every export](#check-every-export)):
 
 ```sh
-python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-pack "Level 2" build/packs/level-2.pck
+node addons/typescript/checks/godot-export.mjs godot --headless --path . --export-pack "Level 2" build/packs/level-2.pck
 ```
 
 - **A pack holds** its scenes' scripts, and every module they import that the main build lacks. A pack module may import a main module by a relative path, a `res://` path or a `typescript/imports` name.
@@ -353,7 +353,7 @@ A successful export holds these, beside `index.html`:
 - **Serve `.ts` files as `text/javascript`.** A browser refuses a module script of another type, and many servers send `.ts` as `video/mp2t`. For local testing, serve the export at `http://127.0.0.1:8060/` with stellar-build, which needs Node 24:
 
   ```sh
-  npx @besuperstellar/stellar-build@0.2.0 serve-web build/web --port 8060
+  npx @besuperstellar/stellar-build@0.2.1 serve-web build/web --port 8060
   ```
 
   It serves `.ts`, `.js` and `.mjs` as `text/javascript`, and `.wasm` as `application/wasm`. It also sends the COOP and COEP headers, which only a threaded web export needs.
@@ -370,7 +370,7 @@ A successful export holds these, beside `index.html`:
 A web export of a pack preset writes the `.pck` and, beside it, a `<pack>.scripts/` folder holding the pack's modules. Its preset's platform is Web, and its `typescript/pack/main_preset` names the Web preset ([Export a pack](#export-a-pack)). A browser can't run a module from inside a `.pck`, so the game imports them from that folder. The export leaves `index.html` alone, and the pack needs no `typescript.gdextension`.
 
 ```sh
-python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-pack "Level 2 web" build/web/level-2.pck
+node addons/typescript/checks/godot-export.mjs godot --headless --path . --export-pack "Level 2 web" build/web/level-2.pck
 ```
 
 - **Serve `<pack>.scripts/` with the `.pck`, from the page's origin.** The policy above allows its modules through `'self'`, so they need no new hash. Serve its `.ts` files as `text/javascript`, as the main build's.
@@ -384,34 +384,34 @@ python3 addons/typescript/checks/godot_export.py godot --headless --path . --exp
 
 ## Check every export
 
-An editor that can't load the extension still exports. It exits 0 and leaves every script out. To catch that, run each export through `checks/godot_export.py`. It runs the command, echoes its output, and fails such an export.
+An editor that can't load the extension still exports. It exits 0 and leaves every script out. To catch that, run each export through `checks/godot-export.mjs`. It runs the command, echoes its output, and fails such an export.
 
 Godot doesn't make the export folder, so make it first. Also put an empty `.gdignore` in the folder that holds your exports. Otherwise the editor imports the last export's images and packs them into the next.
 
 ```sh
 mkdir -p build/web build/macos && touch build/.gdignore
-python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-release "Web" build/web/index.html
-python3 addons/typescript/checks/godot_export.py godot --headless --path . --export-release "macOS" build/macos/my-game.zip
+node addons/typescript/checks/godot-export.mjs godot --headless --path . --export-release "Web" build/web/index.html
+node addons/typescript/checks/godot-export.mjs godot --headless --path . --export-release "macOS" build/macos/my-game.zip
 ```
 
 On a failure, it prints why after Godot's own output, and exits 1:
 
 ```text
-godot_export.py: the editor exporting this could not load the TypeScript script language (addons/typescript): Godot leaves every script out of such an export. …
-  Godot said: Error loading extension: 'res://addons/typescript/typescript.gdextension'.
+godot-export.mjs: the editor exporting this could not load the TypeScript script language (addons/typescript): Godot leaves every script out of such an export. …
+  Godot said: ERROR: Error loading extension: 'res://addons/typescript/typescript.gdextension'.
 ```
 
-It exits 2 when given no command, and otherwise with Godot's own exit code. It also fails a web export that left the extension out.
+It exits 2 when given no command, and otherwise with Godot's own exit code. It exits 126 or 127 when Godot can't start, and 128 plus the signal's number when a signal stops Godot. It also fails a web export that left the extension out.
 
 ### Check an Android export
 
-After an Android export, check the APK with `checks/apk_typescript.py`. Give it the APK's path and nothing else:
+After an Android export, check the APK with `checks/apk-typescript.mjs`. Give it the APK's path and nothing else:
 
 ```sh
-python3 addons/typescript/checks/apk_typescript.py build/android/game.apk
+node addons/typescript/checks/apk-typescript.mjs build/android/game.apk
 ```
 
-It prints `TypeScript: library present, extension listed, 5/5 modules, declarations present` and exits 0. Otherwise it prints a `FAIL:` line per problem and exits 1. It exits 2 when it can't read the APK, or when given an argument it doesn't take, such as `--preset`.
+It prints `TypeScript: library present, extension listed, 5/5 modules, declarations present` and exits 0. Otherwise it prints a `FAIL:` line per problem and exits 1. It exits 2 when it can't read the APK, or when given an argument it doesn't take, such as `--preset`. `--help` prints its usage and exits 0.
 
 The export adds one small file for each module it ships, under `assets/.godot/typescript/fingerprints/` in the APK, holding that module's fingerprint. The check reads these fingerprint files to learn which modules the APK should hold. So it needs no preset, and it doesn't count a module your preset's `exclude_filter` or `typescript/modules/exclude` leaves out as missing. These per-module files aren't the fingerprints file a pack export reads ([Keep each release's fingerprints file](#keep-each-releases-fingerprints-file)), which lists every module and stays outside the APK.
 
@@ -427,7 +427,7 @@ A missing declarations file means the exporting editor didn't load the extension
 
 Note that the check can't see a module the export never received. A preset that exports selected scenes leaves out a module only `import()` loads ([Export selected scenes and packs](#export-selected-scenes-and-packs)), and its APK passes the check without that module.
 
-Both checks use only Python 3's standard library, so they run wherever Godot exports.
+Each check is one JavaScript file that needs only Node 24, so you install no npm package to run it. `checks/LICENSES.md` holds the licences of the npm packages bundled into them. Godot's export leaves `checks/` out, so the checks don't ship with your game.
 
 ## Ship and upgrade
 

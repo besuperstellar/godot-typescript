@@ -37,19 +37,19 @@ GODOT="$godot" "$project/import.sh"
 
 rm -rf "$out"
 mkdir -p "$out" "$results"
-python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release Web "$out/index.html" \
+node "$addon/checks/godot-export.mjs" "$godot" --headless --path "$project" --export-release Web "$out/index.html" \
 	> "$results/export.log" 2>&1 || { cat "$results/export.log"; echo "run.sh: the web export failed" >&2; exit 1; }
 [ -f "$out/index.html" ] || { cat "$results/export.log"; echo "run.sh: the web export wrote no index.html" >&2; exit 1; }
 python3 "$web/check_export.py" "$out" "$project"
 cp "$out/index.html" "$results/index-before-pack.html"
-python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-pack "Web pack" "$out/pack.pck" \
+node "$addon/checks/godot-export.mjs" "$godot" --headless --path "$project" --export-pack "Web pack" "$out/pack.pck" \
 	> "$results/export-pack.log" 2>&1 || { cat "$results/export-pack.log"; echo "run.sh: the web pack's export failed" >&2; exit 1; }
 python3 "$web/check_export.py" "$out" "$project" --pack pack "$results/index-before-pack.html"
 
 # refused <what> <the error's words> <preset's name>: an export the guards must refuse, with nothing left at its path.
 refused() {
 	folder="$(mktemp -d)"
-	if python3 "$addon/checks/godot_export.py" "$godot" --headless --path "$project" --export-release "$3" "$folder/index.html" > "$folder/export.log" 2>&1; then
+	if node "$addon/checks/godot-export.mjs" "$godot" --headless --path "$project" --export-release "$3" "$folder/index.html" > "$folder/export.log" 2>&1; then
 		cat "$folder/export.log"; echo "run.sh: an export with $1 succeeded" >&2; exit 1
 	fi
 	# Godot checks its export templates before any export plugin runs: a missing template refuses the export first.

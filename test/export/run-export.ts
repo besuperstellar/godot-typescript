@@ -1,9 +1,9 @@
 // Exports and runs the test suite and examples/hello across targets, writing logs and screenshots
 // to build/test-results/<target>/.
 // Unlike test/ (which symlinks build/addon), examples/hello receives a real `make install` into
-// examples/hello/addons/typescript/ and runs its checks/ scripts just as an external game does.
-// On the web, the suite runs in Chromium, Firefox, and WebKit, while examples/hello runs in
-// Chromium for screenshot comparison.
+// examples/hello/addons/typescript/ and runs its bundled checks/*.mjs scripts just as an external
+// game does. On the web, the suite runs in Chromium, Firefox, and WebKit, while examples/hello runs
+// in Chromium for screenshot comparison.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -165,7 +165,7 @@ async function exportThroughGuard(
   await mkdir(dirname(exported), { recursive: true })
   const ran = await runGodot({
     command: [
-      'python3',
+      process.execPath,
       guard,
       godot(),
       '--headless',
@@ -190,7 +190,7 @@ async function exportHello(
 ): Promise<void> {
   console.log(`run-export: exporting ${fromExtension(exported)} (${preset})`)
   const status = await exportThroughGuard(
-    join(HELLO_ADDON, 'checks', 'godot_export.py'),
+    join(HELLO_ADDON, 'checks', 'godot-export.mjs'),
     HELLO,
     release ? '--export-release' : '--export-debug',
     preset,
@@ -233,7 +233,7 @@ async function exportTestProject(target: Desktop, exported: string): Promise<voi
   const preset = PRESET_NAMES[target]
   console.log(`run-export: exporting ${fromExtension(exported)} (${preset}, release)`)
   const status = await exportThroughGuard(
-    join(EXTENSION, 'build', 'addon', 'checks', 'godot_export.py'),
+    join(EXTENSION, 'build', 'addon', 'checks', 'godot-export.mjs'),
     PROJECT,
     '--export-release',
     preset,
@@ -289,7 +289,7 @@ async function checkHelloApk(apk: string): Promise<number> {
   const env = await prepareGodotExportEnvironment(godot(), process.env)
   await importHello(env)
   await exportHello(PRESET_NAMES.android, apk, false, env)
-  return runInheriting(['python3', join(HELLO_ADDON, 'checks', 'apk_typescript.py'), apk])
+  return runInheriting([process.execPath, join(HELLO_ADDON, 'checks', 'apk-typescript.mjs'), apk])
 }
 
 function checkTestProjectApk(): Promise<number> {

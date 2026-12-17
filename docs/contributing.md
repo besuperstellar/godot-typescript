@@ -22,7 +22,7 @@ export PYTHONDONTWRITEBYTECODE=1
 cmake --preset macos && cmake --build --preset macos
 ```
 
-Repository tools are TypeScript that Node 24 runs directly. Only godot-cpp's generator, the shipped export checks in `addon/checks/`, and a handful of test and release helpers still use Python 3's standard library.
+Repository tools and the export checks in `tools/checks/` are TypeScript that Node 24 runs directly (CMake bundles `tools/checks/` into standalone `.mjs` files for the addon's `checks/`). Only godot-cpp's generator and a handful of test and release helpers still use Python 3's standard library.
 
 ## Building and testing
 
@@ -46,10 +46,10 @@ Repository tools are TypeScript that Node 24 runs directly. Only godot-cpp's gen
 | `src/` | the runtime, in C++, with the JavaScript layer in `src/js/` ([design.md](design.md#where-each-part-lives)) |
 | `generator/` | the TypeScript generator that writes the bindings and `godot.d.ts` from Godot's `extension_api.json` |
 | `CMakeLists.txt`, `cmake/`, `CMakePresets.json` | the build, whose install rules declare every file of the addon |
-| `addon/` | the addon's hand-written files, `typescript.gdextension` and the export checks in `checks/` |
+| `addon/` | `typescript.gdextension`, the addon's one hand-written file |
 | `test/` | the test project, a Godot project of its own ([below](#the-tests)) |
 | `examples/hello/` | the hello game, set up as a game is |
-| `tools/` | build, export, and release tools |
+| `tools/` | build, export, and release tools, plus the export checks bundled into the addon (`checks/`) |
 
 ### The bindings
 
@@ -112,7 +112,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 `make test` runs these, in order:
 
 1. `tsc` over the generator, the tools, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
-2. Biome over the tools in `tools/`, `test/export/` and `test/android/`, then Vitest over the tests beside them. Then the Python unit tests in `tools/tests/`, of the shipped checks and the release's notes.
+2. Biome over the tools in `tools/`, `test/export/` and `test/android/`, then Vitest over the tests beside them. Then the Python unit test of the release's notes in `tools/tests/`.
 3. The host tests ([below](#the-host-tests)).
 4. `test/web/check_import_until_evaluated.mjs`, which checks with Node when the web page counts a module as evaluated. It plays each browser's sequence of import results, Safari's included, which no headless browser shows. It ends with `[import-until-evaluated] end passed=… failed=0`.
 5. The test project (`test/run.sh`), and the hello game headless.
@@ -159,7 +159,7 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 
 On the web, `test/web/run_browser.mjs` opens each page in a headless browser through Playwright. The suite runs in Chrome, Firefox and WebKit, which is Safari's engine. The hello game runs in Chrome only, so its screenshots are Chrome's. To run the suite in fewer browsers, name them in `BROWSERS=`, as in `BROWSERS=chromium`.
 
-Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports the hello game's APK and the test project's, and checks each with `addon/checks/apk_typescript.py`, with no device. The test project's APK leaves out `.ts` files with `typescript/modules/exclude` and an editor plugin with `exclude_filter`, as a game does.
+Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a check fails, or when it stops before its end line (180 s each). For Android, it exports the hello game's APK and the test project's, and checks each with the addon's `checks/apk-typescript.mjs`, with no device. The test project's APK leaves out `.ts` files with `typescript/modules/exclude` and an editor plugin with `exclude_filter`, as a game does.
 
 An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web.
 
@@ -241,8 +241,7 @@ Every version this repository depends on is pinned:
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
 | Emscripten 4.0.20 | `tools/install-emscripten.sh` |
-| `tsc` and `@types/node` | `package.json` and `package-lock.json` |
-| Playwright 1.65.2, whose version also fixes its Firefox and WebKit builds | `package.json` and `package-lock.json` |
+| Node toolchain packages (Playwright's version also pins its Firefox and WebKit browser builds) | `package.json` and `package-lock.json` |
 | vscode-js-debug 1.140.1 | the top of `test/debugger/editor-adapter-test.mjs` |
 
 ### Godot
