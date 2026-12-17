@@ -7,7 +7,7 @@ extends EditorPlugin
 # nothing unless the editor was started with the user argument --editor-check (test/run.sh); then it runs once the
 # first scan has ended, prints "[editor-check] ok|FAIL <name>" lines and an end line, opens LATE_USER_SCENE, and quits,
 # with status 0 only when nothing failed. The late user's "[ts-plugin]" lines, printed as the editor quits, are
-# checked by test/export/run_logs.py.
+# checked by test/export/run-logs-command.ts check-ts-plugin.
 
 const FOLDER := "res://addons/editor_check"
 const IMPORTS_MAPPED_NAME := [FOLDER + "/imports-mapped-name.ts", FOLDER + "/imports-unmapped-name.ts"]

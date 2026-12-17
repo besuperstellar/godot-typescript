@@ -22,6 +22,8 @@ export PYTHONDONTWRITEBYTECODE=1
 cmake --preset macos && cmake --build --preset macos
 ```
 
+Repository tools are TypeScript that Node 24 runs directly. Only godot-cpp's generator, the shipped export checks in `addon/checks/`, and a handful of test and release helpers still use Python 3's standard library.
+
 ## Building and testing
 
 | Command | What it does |
@@ -109,8 +111,8 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 
 `make test` runs these, in order:
 
-1. `tsc` over the generator, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
-2. The Python unit tests of `tools/`, `test/android/` and `test/export/`.
+1. `tsc` over the generator, the tools, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and the programs in `test/types/`. They check that a game file can't use an editor class or singleton as a value and a plugin file can, and `test/types/check.mjs` checks that game code importing plugin code fails.
+2. Biome over the tools in `tools/`, `test/export/` and `test/android/`, then Vitest over the tests beside them. Then the Python unit tests in `tools/tests/`, of the shipped checks and the release's notes.
 3. The host tests ([below](#the-host-tests)).
 4. `test/web/check_import_until_evaluated.mjs`, which checks with Node when the web page counts a module as evaluated. It plays each browser's sequence of import results, Safari's included, which no headless browser shows. It ends with `[import-until-evaluated] end passed=… failed=0`.
 5. The test project (`test/run.sh`), and the hello game headless.
@@ -130,8 +132,8 @@ A module's fingerprint needs amaro, which the extension runs in V8. So its compa
 ### The test project
 
 - **The suite** (`test/suite.tscn`, with its checks in `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after an `[expected error]` line comes from a check that causes an error, to show that the extension reports it.
-- **`test/run.sh`** deletes `test/.godot` and imports again on each run. Then it runs the suite, the code cache's check (`test/code_cache/check.py`), the threads runner (`test/threads/run.sh`), the editor check (`[editor-check] end passed=… failed=0`) and the export check (`test/export/check.py`).
-- **The editor check** ends by opening `test/addons/ts_plugin/exit-late-user.tscn` and quitting. The `[ts-plugin]` lines the plugin and that scene's tool script print must all be there (`test/export/run_logs.py check-ts-plugin`).
+- **`test/run.sh`** deletes `test/.godot` and imports again on each run. Then it runs the suite, the code cache's check (`test/code_cache/check.py`), the threads runner (`test/threads/run.sh`), the editor check (`[editor-check] end passed=… failed=0`) and the export check (`test/export/check-command.ts`).
+- **The editor check** ends by opening `test/addons/ts_plugin/exit-late-user.tscn` and quitting. The `[ts-plugin]` lines the plugin and that scene's tool script print must all be there (`test/export/run-logs-command.ts check-ts-plugin`).
 - **Every editor process** that `test/import.sh`, the editor check and the export check start must exit without `EditorSettings not instantiated`. The test project's Android preset is runnable, which makes that error appear whenever JavaScript still holds an editor object at exit.
 - **The scripts run as written.** Scenes attach the `.ts` files, and `make test` only type-checks them.
 - **A check that differs by design on the web** asserts each platform's own behaviour (`onTarget` in `test/src/check.ts`). On the web, a check tests what every browser guarantees, not one browser's error message or stack column.
@@ -153,7 +155,7 @@ Its scripted play presses keys and prints `[hello]` lines. They must equal `exam
 
 ### Exports
 
-`make test-export` exports the test project and the hello game for each platform (`test/export/run_export.py`), and runs them. It runs the suite, and the hello game, whose screenshots it compares across platforms, no channel more than 2 of 255 apart.
+`make test-export` exports the test project and the hello game for each platform (`test/export/run-export-command.ts`), and runs them. It runs the suite, and the hello game, whose screenshots it compares across platforms, no channel more than 2 of 255 apart.
 
 On the web, `test/web/run_browser.mjs` opens each page in a headless browser through Playwright. The suite runs in Chrome, Firefox and WebKit, which is Safari's engine. The hello game runs in Chrome only, so its screenshots are Chrome's. To run the suite in fewer browsers, name them in `BROWSERS=`, as in `BROWSERS=chromium`.
 
@@ -161,7 +163,7 @@ Logs and screenshots go to `build/test-results/<platform>/`. A run fails when a 
 
 An export template refuses a scene on its command line. So exports of the test project all start in `test/launch.tscn`, which changes to the scene named after `--` as `--scene=res://…`, or by `?scene=` on the web.
 
-The test project's presets are in `test/export_presets.cfg`, which is committed and generated from `test/export/export_presets.py`. After you change a preset there, run `python3 test/export/export_presets.py write`. `make test` fails while the two differ.
+The test project's presets are in `test/export_presets.cfg`, which is committed and generated from `test/export/export-presets.ts`. After you change a preset there, run `node test/export/export-presets-command.ts write`. `make test` fails while the two differ.
 
 ### On an Android device
 
@@ -174,12 +176,12 @@ You can run on an Android device attached by USB with USB debugging on, or on an
 | `make test-device RUN=debugger` | the debugger's protocol checks |
 | `make debug-device` | the debugger demo, waiting for a debugger on port 9229 |
 
-`DEVICE=emulator` or `DEVICE=<serial>` picks another device. An Android app has no command line. So the runner (`test/android/run_on_android.py --help`) exports the test project once, and gives each run a copy of the APK with its own arguments.
+`DEVICE=emulator` or `DEVICE=<serial>` picks another device. An Android app has no command line. So the runner (`node test/android/run-on-android-command.ts --help`) exports the test project once, and gives each run a copy of the APK with its own arguments.
 
 To export the test project's APK and check it without a device, run:
 
 ```sh
-python3 test/android/run_on_android.py --export-only
+GODOT="$(make -s godot-path)" node test/android/run-on-android-command.ts --export-only
 ```
 
 It exports again only when the project or a library changed since the last export. `make test-export PLATFORMS=android` runs it for the test project.
@@ -288,12 +290,8 @@ Running the workflow by hand builds the same files as an artifact, and publishes
 
 ### Godot 4.7.2's first-import crash
 
-Godot 4.7.2 crashes with exit code 134 as it exits from the first `--import` (or export) that finds an extension.
+Godot 4.7.2 crashes with exit code 134 as it exits from the first `--import` (or export) that finds an extension. Listing the extension in `.godot/extension_list.cfg` first avoids the crash. stellar-build's [docs/godot.md, "Extension list and Godot 4.7.2's exit crash"](https://github.com/besuperstellar/stellar-build/blob/main/docs/godot.md#extension-list-and-godot-472s-exit-crash) explains it.
 
-Here's why. Without `.godot/extension_list.cfg`, the editor finds the `.gdextension` during its first scan and loads it there. That defers a call that adds the extension's classes to the docs. The import quits right after the scan, which frees the docs. The deferred call then runs on docs that are gone.
-
-A second import loads the extension at startup from `extension_list.cfg`, so nothing is deferred. `test/import.sh` and `test/export/run_export.py` write that file before importing. `test/run.sh` deletes `test/.godot` first, so every suite run checks a first import.
-
-The extension can't avoid the crash itself. Hiding its classes from `ClassDB` would change what the editor shows, and another extension would still set it off.
+`test/import.sh` and `test/export/run-export.ts` write that list through stellar-build before each import. `test/run.sh` deletes `test/.godot` first, so every suite run checks a first import.
 
 Godot 4.8 doesn't crash here (4.8-rc1, checked 2 December 2026). When the extension moves to 4.8, the workaround can go from these scripts, the README and [game-setup.md](game-setup.md).

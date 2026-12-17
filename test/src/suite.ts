@@ -332,7 +332,7 @@ export default class Suite extends Node {
 			unicodeTests();
 			await seamTests(tree);
 			// Last, since the pack stays mounted. Natively the export check's exported run mounts a pack
-			// (test/export/check.py, check_mounted_pack).
+			// (test/export/check.ts, checkMountedPack).
 			if (onWeb()) await checkPackOnWeb(tree, this);
 		} catch (error) {
 			check('the suite ran without an uncaught exception', false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));

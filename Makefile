@@ -35,7 +35,7 @@ HELLO_ADDON := examples/hello/addons/typescript
 DEVICE ?= usb
 RUN ?= suite
 SCENE ?= res://debugger/demo.tscn
-ANDROID_RUNNER = $(with_godot) python3 test/android/run_on_android.py --device $(DEVICE)
+ANDROID_RUNNER = $(with_godot) node test/android/run-on-android-command.ts --device $(DEVICE)
 
 # Resolves GODOT inside the recipe because node_modules may not exist when make parses this file.
 # Assigning before && aborts on a godot-path failure instead of running the command with an empty GODOT.
@@ -53,7 +53,7 @@ build: node_modules
 	    $(HOST)|web) ;; \
 	    macos) echo "make: macos is built on a Mac" >&2; exit 1 ;; \
 	    linux) echo "make: linux is built on a Linux computer" >&2; exit 1 ;; \
-	    android) python3 tools/godot_android_settings.py check ANDROID_NDK_ROOT || exit 1 ;; \
+	    android) node tools/android-environment-command.ts check ANDROID_NDK_ROOT || exit 1 ;; \
 	    *) echo "make: PLATFORMS names $$platform, which is none of macos, linux, android, web" >&2; exit 1 ;; \
 	  esac; \
 	done
@@ -140,22 +140,23 @@ check-libraries: node_modules
 test: node_modules godot-path
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS=$(HOST) > /dev/null
 	node_modules/.bin/tsc -p generator/tsconfig.json
+	node_modules/.bin/tsc -p tools/tsconfig.json
 	node_modules/.bin/tsc -p test/tsconfig.json
 	node_modules/.bin/tsc -p examples/hello
 	node_modules/.bin/tsc -p test/types/game
 	node_modules/.bin/tsc -p test/types/plugin
 	node_modules/.bin/tsc -p test/addons/ts_plugin
 	node test/types/check.mjs
+	node_modules/.bin/biome check
+	node_modules/.bin/vitest run
 	python3 -m unittest discover -s tools/tests
-	python3 -m unittest discover -s test/android
-	python3 -m unittest discover -s test/export
 	$(NATIVE_TESTS)
 	node test/native/compare_patterns.mjs $(NATIVE_TESTS)
 	node --experimental-vm-modules --no-warnings test/native/compare_imports.mjs $(NATIVE_TESTS)
 	$(with_godot) node --no-warnings test/native/compare_fingerprints.mjs
 	node test/web/check_import_until_evaluated.mjs
 	$(with_godot) test/run.sh
-	$(with_godot) python3 test/export/run_export.py --target headless
+	$(with_godot) node test/export/run-export-command.ts --target headless
 	@echo "make test: passed; the hello game's run in build/test-results/headless/"
 
 # The hello game's addon holds this computer's files too: its editor exports every platform. `playwright install`
@@ -163,7 +164,7 @@ test: node_modules godot-path
 test-export: node_modules godot-path export-templates
 	@$(MAKE) --no-print-directory install ADDON_DIR=$(HELLO_ADDON) PLATFORMS="$(BUILDS)" > /dev/null
 	$(if $(filter web,$(PLATFORMS)),node_modules/.bin/playwright install firefox webkit)
-	$(with_godot) python3 test/export/run_export.py $(foreach platform,$(PLATFORMS),--target $(platform))
+	$(with_godot) node test/export/run-export-command.ts $(foreach platform,$(PLATFORMS),--target $(platform))
 	@echo "make test-export: passed; the exports in $(foreach platform,$(PLATFORMS),build/hello/$(platform)/), \
 	the logs and screenshots in $(foreach platform,$(PLATFORMS),build/test-results/$(platform)/)"
 

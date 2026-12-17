@@ -1,7 +1,7 @@
 #!/bin/sh
 # BunnyMark on an Android device (DEVICE=usb, emulator or a serial number), one run per language and mode through
-# android/run_on_android.py, which pulls each run's JSON and screenshot into OUT; report.py reads them. V8_FLAGS= passes
-# V8 flags as the runtime's --v8-flags= argument, without exporting the app again.
+# android/run-on-android-command.ts, which pulls each run's JSON and screenshot into OUT; report.py reads them.
+# V8_FLAGS= passes V8 flags as the runtime's --v8-flags= argument, without exporting the app again.
 set -e
 cd "$(dirname "$0")/.."
 ROOT="$(cd .. && pwd)"
@@ -20,7 +20,7 @@ mkdir -p "$OUT"
 for mode in $MODES; do
 	for language in $LANGUAGES; do
 		rm -f "$OUT/$language-$mode.json" "$OUT/$language-$mode.png"
-		python3 android/run_on_android.py --device "$DEVICE" --scene res://bunnymark/bunnymark.tscn \
+		node android/run-on-android-command.ts --device "$DEVICE" --scene res://bunnymark/bunnymark.tscn \
 			--pull "bunnymark/$language-$mode.json" --pull "bunnymark/$language-$mode.png" --pull-to "$OUT" -- \
 			--language="$language" --mode="$mode" --count="$COUNT" --duration="$DURATION" --warmup="$WARMUP" \
 			--animations="$ANIMATIONS" --screenshot="$SCREENSHOT" --hud="$HUD" --out=user://bunnymark \

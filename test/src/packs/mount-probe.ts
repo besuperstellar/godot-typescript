@@ -2,10 +2,10 @@ import { add_pack_modules, evaluate_ahead, FileAccess, GodotObject, HTTPRequest,
 import { captureLog, check, equal, summary } from '../check.ts';
 import { token } from './shared.ts';
 
-// The test project's pack (res://pack/) mounted into a main build, as test/export/check.py's exported run starts it:
+// The test project's pack (res://pack/) mounted into a main build, as test/export/check.ts's exported run starts it:
 //   godot --main-pack <main build> res://src/packs/mount-probe.tscn -- --pack=<pack> [--refused-by=<res:// path>]
-// --refused-by names the main module the main build has another copy of than the pack was exported against. The pack
-// is the one check.py exports with pieces renamed mounted_pieces (test/pack/thing-data.ts), so only its own
+// --refused-by names the main module the main build has another copy of than the pack was exported against.
+// check.ts exports this pack with pieces renamed to mounted_pieces (test/pack/thing-data.ts), so only the pack's
 // declarations entry, not the main build's, declares the name its scene sets.
 // On the web the suite runs checkPackOnWeb, with the pack test/web/run.sh exports beside index.html.
 
