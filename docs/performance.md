@@ -10,16 +10,16 @@ Unless noted, each number here is from a Galaxy Tab S10 FE, an Android tablet, a
 - **[A game frame](#a-game-frame)** is 24% faster with one manager script for 10,000 nodes, and 4% slower with a script on every node.
 - **[Garbage collection](#garbage-collection)** makes a frame with a collection about 5 ms longer. A few frames in 5 minutes took over 100 ms.
 - **[Startup](#startup)** takes 159 ms at the first script of a run.
-- **[Memory](#memory)** is 127 MB more, and the APK's **[size](#size)** is 50 MB more.
+- **[Memory](#memory)** is 127 MB more, and the APK's **[size](#size)** is about 50 MB more.
 - **Some things are slower than in GDScript.** `create_tween()` takes 1.8 µs against 1.0 µs, GDScript calling a TypeScript method 222 ns against 186 ns, and `emit_signal` 153 ns against 102 ns.
 
 ## TypeScript against GDScript
 
 ### Single operations
 
-A call from TypeScript reaches the engine with no `Variant` and no lookup by name, so it's faster than GDScript's. V8 also compiles plain arithmetic to machine code. What goes through `Variant`s is slower. That's GDScript calling a TypeScript method, `emit_signal`, `call`, and a `PackedInt64Array` round trip.
+Typed calls reach Godot with no `Variant` boxing and no lookup by name, and V8 compiles plain arithmetic to machine code. Operations that cross through `Variant`s (GDScript calling TypeScript, `emit_signal`, `call` and `PackedInt64Array` round trips) run slower.
 
-On the Tab, each number is the median of five runs (2026-11-19, battery full):
+Medians of five runs on the Tab (2026-11-19, battery full):
 
 | Per operation | GDScript | TypeScript |
 | --- | --- | --- |
@@ -41,15 +41,13 @@ On the Tab, each number is the median of five runs (2026-11-19, battery full):
 
 ### A game frame
 
-BunnyMark ([below](#bunnymark)) moves 10,000 bunnies for 5 minutes. Each landing starts a Tween, an AnimationPlayer, a timer, a signal and a shader.
+[BunnyMark](#bunnymark) moves 10,000 bunnies for 5 minutes. Each landing starts a Tween, an AnimationPlayer, a timer, a signal and a shader.
 
-- **With one manager script,** TypeScript's loop takes 7.5 ms a frame, against GDScript's 9.9 ms.
+- **With one manager script,** TypeScript's loop takes 7.5 ms a frame against GDScript's 9.9 ms.
 - **With a script on every bunny,** the process step takes 1.3 ms more (33.3 against 32.0 ms).
-- **The render dominates.** A material per bunny makes 10,001 draw calls, about 22 ms of render time a frame. So no run reaches 20 FPS, and the frame rates barely differ.
+- **Rendering dominates.** One material per bunny issues 10,001 draw calls (~22 ms a frame), keeping both languages below 20 FPS.
 
-In the table, `per-node` puts a script on every bunny, and `manager` moves the 10,000 `Sprite2D`s from one script. `process_ms` is every `_process`, the timers and the Tweens, without the render.
-
-There's one 300 s run per language and mode, with `ANIMATIONS=all` (2026-11-19, battery full, 21.6–22.2 °C). Every run reproduced GDScript's checksum and bounce count.
+`per-node` attaches a script to every bunny, `manager` updates all 10,000 `Sprite2D`s from one script, and `process_ms` sums `_process`, timers and Tweens without rendering. One 300 s `ANIMATIONS=all` run per language and mode (2026-11-19, battery full, 21.6–22.2 °C), each matching GDScript's checksum and bounce count:
 
 | 10,000 bunnies, 300 s | GDScript | TypeScript |
 | --- | --- | --- |
@@ -57,12 +55,12 @@ There's one 300 s run per language and mode, with `ANIMATIONS=all` (2026-11-19, 
 | per-node: `process_ms` | 32.0 | 33.3 |
 | per-node: frames over 100 ms | 0 | 1 |
 | per-node: frames with a collection, mean / worst ms (without, mean) | none | 369, 67.4 / 116 (62.2) |
-| per-node: engine objects, first → most | 39k → 44k | 47k → 184k |
+| per-node: engine objects, first to peak | 39k to 44k | 47k to 184k |
 | manager: FPS, frame p50 / p99 / p99.9 / worst ms | 18.2, 55.0 / 57.1 / 62.8 / 64 | 18.3, 54.2 / 60.2 / 64.6 / 106 |
-| manager: `process_ms` (the manager's own loop) | 27.7 (9.9) | 25.8 (7.5) |
+| manager: `process_ms` (the manager loop) | 27.7 (9.9) | 25.8 (7.5) |
 | manager: frames over 100 ms | 0 | 2 |
 | manager: frames with a collection, mean / worst ms (without, mean) | none | 319, 59.5 / 106 (54.2) |
-| manager: engine objects, first → most | 45k → 45k | 55k → 207k |
+| manager: engine objects, first to peak | 45k to 45k | 55k to 207k |
 | `position` setter, ns per call (manager) | 168 | 85 |
 | `create_tween()` and `kill()`, ns per call (manager) | 966 | 1,802 |
 
@@ -89,17 +87,17 @@ Measured in headless Chrome 158 on an Apple M5 Max (`test/web/run.sh --bench`, t
 
 ### Garbage collection
 
-GDScript frees each object as soon as its last reference goes. V8 frees memory in collection pauses instead. In BunnyMark, a frame with a collection took about 5 ms more than one without, and each TypeScript frame over 100 ms held a full collection.
+GDScript frees objects immediately when their last reference drops, whereas V8 collects memory in pauses. In BunnyMark, a frame with a collection took about 5 ms longer, and every TypeScript frame over 100 ms included a full collection.
 
-- **Quick collections** (scavenges, of V8's young generation, where new objects start) took 2.4–2.6 ms on average. That's 0.94–1.03 s in all over each 5-minute run.
-- **Full collections** (mark-sweep-compact, of the whole heap) happened twice a run, at 24–30 ms each.
-- **Engine objects that only JavaScript holds wait for a collection.** A Tween's wrapper that survives two scavenges waits for a full collection. So TypeScript's object count climbed to 184k–207k, where GDScript's stayed at 44k–45k. V8's own heap stayed under 45 MB.
+- **Quick collections** (young-generation scavenges) averaged 2.4–2.6 ms, totaling 0.94–1.03 s per 5-minute run.
+- **Full collections** (mark-sweep-compact across the heap) ran twice per 5-minute run at 24–30 ms each.
+- **Engine objects held only by JavaScript wait for GC.** A `Tween` wrapper surviving two scavenges waits for a full collection, pushing live engine objects to 184k–207k against GDScript's 44k–45k while V8's JavaScript heap stayed under 45 MB.
 
 ### Startup
 
 The first use of JavaScript in a run starts V8 and builds the `godot` module. That takes 159 ms on the Tab once the code cache is written, 216–223 ms without it, and 33 ms on the M5 Max. Each later script loads in about 1.0–1.3 ms on the Tab, and 0.3 ms on the M5 Max. `make bench` prints these.
 
-- **The code cache** is V8's compiled form of the `godot` module. It's written on the first run that lasts 30 frames, so a run's first start is the slower one.
+- **The code cache** is V8's compiled form of the `godot` module. The runtime writes it on the first run that lasts 30 frames, so the first start is the slower one.
 - **On the M5 Max without the cache,** about 10 ms starts V8, 13 ms compiles the JavaScript layer, and 27 ms evaluates the `godot` module.
 - **Modules evaluated at start** cost about 0.33 ms each. The test project's 49 modules took its first use of JavaScript from 41.1 to 57.4 ms on the M5 Max.
 
@@ -113,20 +111,20 @@ About half of each library is ICU's data, which gives scripts Unicode regular ex
 
 | Library                                   | Size    | `gzip -9` |
 | ----------------------------------------- | ------- | --------- |
-| macOS, `libtypescript.macos.arm64.dylib`  | 46.7 MB | 17.6 MB   |
-| Linux, `libtypescript.linux.x64.so`       | 56.9 MB | 21.9 MB   |
-| Android, `libtypescript.android.arm64.so` | 50.1 MB | 18.2 MB   |
-| The web, `libtypescript.web.wasm32.wasm`  | 1.31 MB | 0.33 MB   |
+| macOS, `libtypescript.macos.arm64.dylib`  | 44.9 MB | 17.1 MB   |
+| Linux, `libtypescript.linux.x64.so`       | 55.6 MB | 21.6 MB   |
+| Android, `libtypescript.android.arm64.so` | 51.1 MB | 18.5 MB   |
+| The web, `libtypescript.web.wasm32.wasm`  | 1.41 MB | 0.36 MB   |
 
-Godot stores the Android library uncompressed in the APK, so Android maps it in place. The test project's APK is 78.4 MB with it, and 28.3 MB without.
+Godot stores the Android library uncompressed in the APK, so Android maps it in place. The test project's APK is 79.4 MB with it, and 28.3 MB without.
 
 ### The web's download
 
-The extension adds about 0.82 MB gzipped to a page. That's the side module at 0.33 MB, `typescript/godot.js` at 0.48 MB and `typescript/page.js` at 0.01 MB. Godot's dlink template, which extensions need, adds about 1.25 MB more over its threaded template.
+The extension adds about 0.88 MB gzipped to a page. That's the side module at 0.36 MB, `typescript/godot.js` at 0.51 MB and `typescript/page.js` at 0.01 MB. Godot's dlink template, which extensions need, adds about 1.25 MB more over its threaded template.
 
 A game measured both ways (2026-12-01) downloaded 12.24 MB gzipped against 10.17 MB. It took about 160 ms longer from page load to its first line.
 
-At start, the page fetches the start modules at once through `modulepreload` links, while Godot's own wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. A method's binding is looked up on its first call, since looking up every bind at start would take about 130 ms.
+At start, the page fetches the start modules at once through `modulepreload` links, while Godot's wasm downloads. The test project's 54 start modules evaluate in 71–72 ms. The page looks up each method's binding on its first call, since looking up every bind at start would take about 130 ms.
 
 ### Threads
 
@@ -145,33 +143,29 @@ On the Apple Silicon Mac (amaro 1.1.9, 2026-11-26):
 
 - **Once a run,** loading amaro takes 2.9 ms, and the first strip 5.2 ms.
 - **Each file after that** takes about 0.1 ms. The test project's 56.7 KB `suite.ts` takes 1.45 ms.
-- **Memory** is 10 MiB to load amaro, and about 26 MiB once a session's files are stripped.
+- **Memory** is 10.5 MB to load amaro, and about 27 MB once a session's files are stripped.
 
 ### Fingerprints at export
 
-Every export runs amaro a second time on each module, in its `transform` mode, to fingerprint it, and adds one small file per module. A game pays this even with no packs, since a pack may come later.
-
-On the M5 Max (amaro 1.1.9, 2026-12-07), from `godot --headless --verbose --export-pack` (the line `TypeScript: stripped … and fingerprinted them in …`), the median of three exports:
+Every export runs amaro's `transform` mode to fingerprint each module and pack a small fingerprint file, even when the project exports no packs yet. Medians of three `godot --headless --verbose --export-pack` runs on the M5 Max (amaro 1.1.9, 2026-12-07):
 
 | Export | Modules | Stripping | Fingerprinting |
 | --- | --- | --- | --- |
 | the test project's Android preset | 76 | 9.6 ms | 25.8 ms |
-| a project of copies of every `.ts` in `test/`, `examples/` and `generator/` | 600 | 108.9 ms | 120.4 ms |
+| copies of every `.ts` in `test/`, `examples/` and `generator/` | 600 | 108.9 ms | 120.4 ms |
 
-So fingerprints add about 0.2 ms a module to a large export.
+Fingerprinting adds roughly 0.2 ms per module on large exports.
 
 ### Properties added to some objects
 
-A property your script adds to some engine objects of a class, and not to the others, slows every engine property access on that class. The class's objects then come in two shapes, and the layer's accessors, which every object of the class shares, see both.
-
-On the M5 Max, four property changes by hand to a `Node2D` and a `Sprite2D` took 148.1 ns with an unrelated symbol property on some objects of those classes, against 139.6 ns with none. Add such a property to every object of the class, or keep the value in a field of your script.
+Adding a custom JavaScript property to only *some* instances of an engine class gives that class two V8 shapes, turning shared property accessors polymorphic across every instance of the class. On the M5 Max, four manual property updates on `Node2D` and `Sprite2D` rose from 139.6 ns to 148.1 ns when some instances carried an extra symbol property. Define extra properties on every instance or store the state on your script subclass.
 
 ## Tuning
 
-Three `[typescript]` settings trade one cost for another. The defaults were chosen on the Tab. Change one only when `TypeScript.runtime_statistics()` shows the problem it fixes.
+Three `[typescript]` settings trade one cost for another. The defaults come from measurements on the Tab. Change one only when `TypeScript.runtime_statistics()` shows the problem it fixes.
 
 - **`release_budget_ms`** (2 ms) is how long each frame may spend releasing the engine objects of collected wrappers, at about 1 µs an object. The budget must empty the queue before the next collection. On the Tab, 2 ms was the smallest that did, and at 0.5 ms the queue grew all run. Raise it when `release.queue` keeps growing.
-- **`v8/young_generation_mb`** (8 MB) is the size of each of V8's two young-generation halves. Smaller makes each quick collection shorter and more frequent. Larger lets collectable Tweens wait longer, so engine objects peak higher. On the Tab, 8 MB halved each scavenge against V8's default, and 64 or 128 MB made each frame with one 160–280 ms long. V8 rounds up to a power of two, and 0 keeps V8's default.
+- **`v8/young_generation_mb`** (8 MB) sets each of V8's two young-generation halves. A smaller value makes quick collections shorter and more frequent, while a larger value lets collectable Tweens wait longer so engine objects peak higher. On the Tab, 8 MB halved each scavenge against V8's default, and 64 or 128 MB stretched collection frames to 160–280 ms. V8 rounds up to a power of two, and 0 keeps V8's default.
 - **`v8/flags`** passes options to V8 as it starts. `--trace-gc-nvp` prints a line per collection.
 
 ### V8's flags
@@ -187,7 +181,7 @@ A flag V8 doesn't know stops it reading the rest of that place's flags, with `Er
 
 ## Measuring again
 
-`make bench` runs BunnyMark and the single operations on this computer. `make test-device RUN=bench` runs them on an Android device ([contributing.md](contributing.md#the-tests)). Each set of numbers above is dated. A change that affects them measures again, and replaces them.
+`make bench` runs BunnyMark and the single operations on a checkout of this repository. `make test-device RUN=bench` runs them on an Android device ([contributing.md](contributing.md#benchmarks)). Each measurement set is dated, and a change that shifts the numbers replaces them.
 
 ### Devices
 
@@ -195,7 +189,7 @@ A flag V8 doesn't know stops it reading the rest of that place's flags, with `Er
 - **Galaxy Tab S10 FE** (SM-X520, Exynos 1580, Android 16), with a 2304×1440 display at 90 Hz. Godot's Compatibility renderer runs there through ANGLE on Vulkan. The battery was full and on USB, with power saving off.
 - **The arm64 emulator** renders in software, so only its APK's size counts.
 
-A frame on the Tab never takes less than one display refresh, 11.1 ms, even with `--disable-vsync --max-fps 0`. So frame times can't show work below that. That's why BunnyMark also reads `process_ms` and the manager's own loop.
+A frame on the Tab never takes less than one display refresh, 11.1 ms, even with `--disable-vsync --max-fps 0`. Frame times can't show work below that floor, so BunnyMark also reads `process_ms` and the manager loop.
 
 ### BunnyMark
 
@@ -207,10 +201,8 @@ A frame on the Tab never takes less than one display refresh, 11.1 ms, even with
 | `DURATION=30 MODES=manager ANIMATIONS=tween make bench` | one mode and animation, for 30 s |
 | `make test-device RUN=bench DEVICE=usb` | the same on an Android device |
 
-- **The variables** are at the top of `test/bunnymark/run.sh`. They're `DURATION`, `WARMUP`, `COUNT`, `MODES`, `LANGUAGES`, `ANIMATIONS` (`tween`, `player`, `timer`, `signal`, `shader`, `all` or `none`), `HUD`, `SCREENSHOT` (the frame to capture, -1 for none) and `OUT`. On this computer there's also `HEADLESS=1`, which draws nothing, so `process_ms` reads 0. `V8_FLAGS=` passes flags to V8.
 - **Parity.** Every run must reproduce GDScript's position checksum and bounce count at frame 600. `report.py` exits 1 when one differs.
-- **The report** goes to `build/test-results/bunnymark/report.md` (`bunnymark-android/` from a device).
-- **The emulator** proves the path with `COUNT=500 DURATION=10`, in minutes.
+- **Options and output.** `report.py` writes `build/test-results/bunnymark/report.md` (`bunnymark-android/` from a device). For all `test/bunnymark/run.sh` environment variables and emulator runs, see [contributing.md](contributing.md#benchmarks).
 
 ### Runtime statistics
 
@@ -231,14 +223,13 @@ for (const [type, start_usec, duration_usec] of statistics.collections
 }
 ```
 
-- **`release`** holds `released` and `release_usec`, the objects released and the time spent since V8 started. It also holds `queue`, the objects waiting now, and `queue_max`, the longest the queue was since the last drain.
-- **`function_callables`** counts the JavaScript functions the engine holds as Callables now. A count that keeps growing is a connection that never goes away.
-- **`heap`** holds `used`, `total` and `limit` in bytes, where the engine reports them.
-- **`collections`** (V8 only) holds counts and times since V8 started, per type in `by_type`. Its `events` are each pause since the last drain, timed with the clock GDScript's `Time.get_ticks_usec` reads.
-- **Draining** clears `collections.events` and resets `release.queue_max`.
+- **`release`** reports cumulative `released` count and `release_usec`, current `queue` length, and `queue_max` since the last drain.
+- **`function_callables`** counts JavaScript callbacks currently retained by the engine as `Callable`s (steady growth indicates an undisconnected signal).
+- **`heap`** reports `used`, `total` and `limit` in bytes where available, and **`collections`** (V8 only) reports cumulative `by_type` totals plus per-pause `events` timed on `Time.get_ticks_usec`'s clock.
+- **`drain = true`** clears `collections.events` and resets `release.queue_max`.
 
-`TypeScript.collect_garbage()` forces a full collection, about 4 ms on the M5 Max. It's for tests and measurements, not every frame.
+`TypeScript.collect_garbage()` forces a full GC (~4 ms on the M5 Max) for tests and benchmarks.
 
 ### Run-to-run variance
 
-The single operations vary by up to 20% between runs, as V8 compiles the benchmark function differently. `make bench` runs each side once. So run each side at least three times, and compare medians.
+Single-operation timings vary by up to 20% across runs depending on V8 JIT compilation layout. Because `make bench` runs each benchmark once, run at least three times and compare medians.
