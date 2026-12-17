@@ -36,8 +36,8 @@ void terminate_worker(const v8::FunctionCallbackInfo<v8::Value>& info);
 void deliver_worker_events(Runtime& runtime);
 // Stops and joins every running worker during Runtime::shut_down before tearing down bindings and the main isolate.
 void terminate_all_workers();
-// Returns runtime_statistics().workers: current `active` and `pending_events`, plus cumulative `started`, `terminated`,
-// and `errors`.
+// Returns runtime_statistics().workers: current `active`, `active_sockets`, and `pending_events`, plus cumulative
+// `started`, `terminated`, `errors`, and `socket_polls`.
 godot::Dictionary worker_statistics();
 
 // Populates `import.meta.url` and `import.meta.resolve` for module `path` on either the main isolate or a worker isolate.

@@ -229,6 +229,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 | godot-cpp, a master commit for API 4.7 after 10.0.0-stable, adding fixes for Variant self-assignment memory corruption (#2073) and hidden `libstdc++` symbols on Linux (#2066) | `godot-cpp-*` in `pinned-files.json`, named in `GODOT_CPP_ENTRY` in `CMakeLists.txt` |
 | V8 13.6 with ICU, from libnode 24.21.0 | `V8_LIBNODE_VERSION`, `V8_LIBNODE_SHA256` and `V8_LIBNODE_LICENSE_SHA256` in `CMakeLists.txt` |
 | amaro 1.1.9, the type stripper | `AMARO_VERSION` and `AMARO_SHA512` in `cmake/engine_v8.cmake` |
+| wslay, the RFC 6455 framing library for worker `WebSocket`s, pinned to the commit Godot 4.7.2 vendors (`thirdparty/README.md`) | `wslay-*` in `pinned-files.json`, named in `WSLAY_ENTRY` in `cmake/engine_v8.cmake` |
 | Emscripten 4.0.20 | `tools/install-emscripten.sh` |
 | Node toolchain packages (Playwright's version also pins its Firefox and WebKit browser builds) | `package.json` and `package-lock.json` |
 | vscode-js-debug 1.140.1 | `test/debugger/editor-adapter-test.mjs` |

@@ -101,6 +101,16 @@
         "format": "zip",
         "stripSingleTopFolder": true
       }
+    },
+    {
+      "name": "wslay-0e7d106f",
+      "url": "https://github.com/tatsuhiro-t/wslay/archive/0e7d106ff89ad6638090fd811a9b2e4c5dda8d40.zip",
+      "sha256": "8794ff1ea12070a97f86aff26f0309b8fb84890884e1aa9b9f5ffc5dbce5e9d7",
+      "size": 113534,
+      "unpack": {
+        "format": "zip",
+        "stripSingleTopFolder": true
+      }
     }
   ]
 }

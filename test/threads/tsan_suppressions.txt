@@ -1,8 +1,19 @@
-# The engine's own races (Godot 4.7.2), each with no access in the extension. Matched on the top frame only
-# (race_top), so a race whose access is in the extension is never hidden by an engine frame further down its stack.
+# Upstream data races inside Godot 4.7.2 (including engine functions called from worker threads). Every rule uses
+# `race_top` so it matches only when the racing memory access itself is inside that Godot function, never hiding a race
+# on memory accessed by libtypescript.
 # GDVIRTUAL_CALL caches a script's or script language's method pointer lazily: two loader threads write it at once
 # (Object::_gdvirtual_init_method_ptr) while another reads it (ScriptExtension::can_instantiate, instance_create).
 # Harmless: both write the same pointer, and every ScriptExtension language hits it.
 race_top:Object::_gdvirtual_init_method_ptr
 # ObjectDB::add_instance reads slot_max without its lock, by design.
 race_top:ObjectDB::add_instance
+# Godot's MbedTLS build leaves MBEDTLS_SELF_TEST defined, so every elliptic-curve handshake (a worker's wss:) adds to
+# static counters (mul_count, dbl_count, add_count) without a lock; only mbedtls_ecp_self_test, which Godot never
+# calls, reads them (thirdparty/mbedtls/library/ecp.c:89-91, 1041).
+race_top:mbedtls_mpi_mul_mod
+race_top:ecp_double_jac
+race_top:ecp_add_mixed
+# Godot's file logger (RotatedFileLogger::logv) writes from whichever thread prints, a worker's console included, without
+# a lock. fwrite locks the FILE itself; the race is on FileAccessUnix::last_error, which store_buffer sets after each
+# write (drivers/unix/file_access_unix.cpp, check_errors) and the logger never reads.
+race_top:FileAccessUnix::store_buffer

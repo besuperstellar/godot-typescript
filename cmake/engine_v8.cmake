@@ -72,6 +72,29 @@ add_custom_command(
 add_custom_target(amaro DEPENDS ${AMARO_FILES})
 install(FILES ${AMARO_FILES} DESTINATION amaro COMPONENT common)
 
+# wslay frames worker WebSocket messages (src/v8/worker_websocket.cpp), pinned to the commit Godot 4.7.2 vendors
+# (thirdparty/README.md, "wslay") and compiled with hidden visibility so its symbols never collide with Godot's copy.
+set(WSLAY_ENTRY "wslay-0e7d106f")
+stellar_build(WSLAY_FETCHED fetch ${WSLAY_ENTRY})
+message(STATUS "${WSLAY_ENTRY}: ${WSLAY_FETCHED}")
+stellar_build(WSLAY_SOURCE pinned-path ${WSLAY_ENTRY})
+set(WSLAY_GENERATED "${CMAKE_BINARY_DIR}/wslay")
+include(CheckIncludeFile)
+include(TestBigEndian)
+check_include_file("arpa/inet.h" HAVE_ARPA_INET_H)
+check_include_file("netinet/in.h" HAVE_NETINET_IN_H)
+test_big_endian(WORDS_BIGENDIAN)
+set(PACKAGE_VERSION "1.1.1")
+configure_file("${WSLAY_SOURCE}/lib/config.h.in" "${WSLAY_GENERATED}/config.h")
+configure_file("${WSLAY_SOURCE}/lib/includes/wslay/wslayver.h.in" "${WSLAY_GENERATED}/includes/wslay/wslayver.h" @ONLY)
+add_library(wslay STATIC "${WSLAY_SOURCE}/lib/wslay_event.c" "${WSLAY_SOURCE}/lib/wslay_frame.c" "${WSLAY_SOURCE}/lib/wslay_net.c"
+  "${WSLAY_SOURCE}/lib/wslay_queue.c")
+target_include_directories(wslay PUBLIC "${WSLAY_SOURCE}/lib/includes" "${WSLAY_GENERATED}/includes" PRIVATE "${WSLAY_GENERATED}")
+target_compile_definitions(wslay PRIVATE HAVE_CONFIG_H)
+set_target_properties(wslay PROPERTIES C_STANDARD 99 C_VISIBILITY_PRESET hidden)
+configure_file("${WSLAY_SOURCE}/COPYING" "${CMAKE_BINARY_DIR}/licenses/wslay-COPYING" COPYONLY)
+install(FILES "${CMAKE_BINARY_DIR}/licenses/wslay-COPYING" DESTINATION licenses COMPONENT common)
+
 # The shared sources as their own object library, whose include path holds only src/shared and godot-cpp: a shared
 # file that includes a file of src/v8/ or a V8 header fails to compile here.
 add_library(typescript_shared OBJECT ${TYPESCRIPT_SHARED_SOURCES})
@@ -82,7 +105,7 @@ file(GLOB TYPESCRIPT_V8_SOURCES CONFIGURE_DEPENDS src/v8/*.cpp)
 add_library(typescript SHARED $<TARGET_OBJECTS:typescript_shared> ${TYPESCRIPT_V8_SOURCES} ${TYPESCRIPT_GENERATED})
 add_dependencies(typescript amaro)
 target_include_directories(typescript PRIVATE src/shared src/v8 "${V8_INCLUDE_DIR}")
-target_link_libraries(typescript PRIVATE godot::cpp "${V8_LIBRARY}")
+target_link_libraries(typescript PRIVATE godot::cpp "${V8_LIBRARY}" wslay)
 # A module's fingerprint hashes amaro's version with its output (src/v8/pack_export.h, fingerprint_text).
 target_compile_definitions(typescript PRIVATE "TYPESCRIPT_AMARO_VERSION=\"${AMARO_VERSION}\"")
 if(V8_ICU)

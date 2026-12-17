@@ -123,7 +123,7 @@ def main(folder: Path, project: Path) -> None:
     check_workers(folder, "workers", workers, "../typescript/worker.js")
     sources = sorted("res://" + path.relative_to(project).as_posix() for path in project.rglob("*")
                      if path.suffix == ".ts" and not path.name.endswith(".d.ts") and path.is_file()
-                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native", "types", "pack")
+                     and path.relative_to(project).parts[0] not in (".godot", "web", "android", "debugger", "code_cache", "threads", "export", "native", "types", "pack", "websocket")
                      and "node_modules" not in path.parts and not path.relative_to(project).as_posix().startswith(("src/excluded/", TS_PLUGIN)))
     missing = [path for path in sources if path not in modules]
     expect("every module of the project is packed", not missing, f"missing {missing}")

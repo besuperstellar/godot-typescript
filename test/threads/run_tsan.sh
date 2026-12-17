@@ -1,7 +1,8 @@
 #!/bin/sh
 # run_tsan.sh [--positive-control]: the threads runner, then 10 stress rounds, then the suite's worker tests
-# (res://src/workers/worker-suite.tscn), under ThreadSanitizer; fails on any report with an access in the extension
-# (tsan_reports.py). Not a CI job: it needs Godot built from source.
+# (res://src/workers/worker-suite.tscn), then the worker WebSocket tests (../websocket/run-websocket-command.ts), under
+# ThreadSanitizer; fails on any report with an access in the extension (tsan_reports.py). Not a CI job: it needs Godot
+# built from source.
 #   TSAN_GODOT: Godot 4.7.2-stable built with ThreadSanitizer (macOS refuses an instrumented library inside the
 #     official Godot.app, whose hardened runtime blocks it):
 #     scons platform=macos arch=arm64 target=template_debug use_tsan=yes vulkan=no metal=no disable_path_overrides=no debug_symbols=yes
@@ -34,6 +35,10 @@ install_library() {
 	cmake --install "$extension/build/intermediate/cmake/$1" --prefix "$extension/build/addon" --component "$platform" > /dev/null
 }
 trap 'install_library "$platform"; rm -rf "$reports"' EXIT
+# Re-import test/ cleanly before TSan runs: make test's editor check leaves deleted scratch paths in declarations.json,
+# and TSAN_GODOT is a template binary that cannot run --import.
+rm -rf ../.godot
+GODOT="$(cd "$extension" && make --no-print-directory -s godot-path)" ../import.sh
 install_library "$preset"
 export TSAN_OPTIONS="suppressions=$(pwd)/tsan_suppressions.txt log_path=$reports/tsan halt_on_error=0 second_deadlock_stack=1"
 status=0
@@ -43,6 +48,8 @@ grep -q '^\[threads\] end passed=[0-9]* failed=0$' "$reports/stress.log" || { ec
 # Worker tests run concurrent V8 worker isolates alongside the main isolate.
 timeout 1800 "$TSAN_GODOT" --headless --path .. res://src/workers/worker-suite.tscn > "$reports/workers.log" 2>&1 || status=$?
 grep -q '^\[typescript-test\] end passed=[0-9]* failed=0$' "$reports/workers.log" || { echo "FAIL threads: the worker tests"; grep -E '^FAIL' "$reports/workers.log"; status=1; }
+# Four workers stream 4 MiB over wss: concurrently with main-thread GC and mid-handshake/mid-stream termination.
+GODOT="$TSAN_GODOT" node ../websocket/run-websocket-command.ts > "$reports/websocket.log" 2>&1 || { echo "FAIL threads: the worker WebSocket tests"; grep -E '^(websocket:|FAIL )' "$reports/websocket.log"; status=1; }
 if [ -n "$control" ]; then
 	# The control's runs may fail: without the lock its recorded values can be lost. Only its reports count.
 	python3 tsan_reports.py "$reports" --positive-control

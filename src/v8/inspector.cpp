@@ -9,13 +9,13 @@
 #include <godot_cpp/classes/crypto.hpp>
 #include <godot_cpp/classes/display_server.hpp>
 #include <godot_cpp/classes/json.hpp>
-#include <godot_cpp/classes/marshalls.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "script_files.h"
+#include "worker_websocket.h"
 
 using godot::String;
 
@@ -432,9 +432,7 @@ void Inspector::answer_http(Connection& connection) {
 	if (lowercased(headers["upgrade"]) == "websocket") {
 		if (path != "/" + target_id) return respond("404 Not Found", "text/plain", "Unknown target");
 		if (session != nullptr || session_ending) return respond("400 Bad Request", "text/plain", "A debugger is already attached");
-		String accept_source = String(headers["sec-websocket-key"].c_str()) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-		std::string accept = utf8_std_string(godot::Marshalls::get_singleton()->raw_to_base64(accept_source.sha1_buffer()));
-		send_bytes(**connection.peer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+		send_bytes(**connection.peer, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + websocket_accept_key(headers["sec-websocket-key"]) + "\r\n\r\n");
 		connection.upgraded = true;
 		session_connection = &connection;
 		session = inspector->connect(context_group_id, this, v8_inspector::StringView(), v8_inspector::V8Inspector::kFullyTrusted, v8_inspector::V8Inspector::kNotWaitingForDebugger);

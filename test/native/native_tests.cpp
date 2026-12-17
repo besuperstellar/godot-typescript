@@ -35,6 +35,7 @@
 #include "module_settings.h"
 #include "pack_export.h"
 #include "web_modules.h"
+#include "websocket_handshake.h"
 #include "worker_wake.h"
 
 namespace {
@@ -861,6 +862,105 @@ void check_worker_wake() {
 	jsb::release_wake_slot(wake);
 }
 
+std::string socket_url_text(const std::optional<jsb::SocketUrl>& url) {
+	if (!url) return "none";
+	return std::string(url->secure ? "wss " : "ws ") + (url->host_is_ipv6 ? "ipv6 " : "") + url->host + " " + std::to_string(url->port) + " " + url->path;
+}
+
+void check_socket_url(const std::string& name, const std::string& url, const std::string& expected) {
+	std::string parsed = socket_url_text(jsb::parse_socket_url(url));
+	check(name, parsed == expected, parsed);
+}
+
+void check_parse_socket_url() {
+	check_socket_url("a ws: URL defaults to port 80 and path /", "ws://example.com", "ws example.com 80 /");
+	check_socket_url("a wss: URL defaults to port 443", "wss://example.com/chat", "wss example.com 443 /chat");
+	check_socket_url("a URL's port and query are kept", "wss://localhost:4433/echo?token=a", "wss localhost 4433 /echo?token=a");
+	check_socket_url("a query with no path gets /", "ws://host?x=1", "ws host 80 /?x=1");
+	check_socket_url("an IPv6 host loses its brackets", "ws://[::1]:8080/a", "ws ipv6 ::1 8080 /a");
+	check_socket_url("an IPv6 host with no port", "wss://[2001:db8::1]", "wss ipv6 2001:db8::1 443 /");
+	check_socket_url("the scheme is read in any case", "WSS://Example.com/", "wss Example.com 443 /");
+	check_socket_url("an empty port is the default", "ws://host:/", "ws host 80 /");
+	check_socket_url("a space in the path is percent-encoded", "ws://host/a b", "ws host 80 /a%20b");
+	check_socket_url("an http: URL is refused", "http://host/", "none");
+	check_socket_url("a URL with no host is refused", "ws:///path", "none");
+	check_socket_url("a URL with a user name is refused", "ws://user@host/", "none");
+	check_socket_url("a URL with a fragment is refused", "ws://host/#part", "none");
+	check_socket_url("port 0 is refused", "ws://host:0/", "none");
+	check_socket_url("port 65536 is refused", "ws://host:65536/", "none");
+	check_socket_url("an unclosed IPv6 bracket is refused", "ws://[::1/", "none");
+}
+
+void check_host_header() {
+	auto header = [](const std::string& url) { return jsb::host_header(*jsb::parse_socket_url(url)); };
+	check("the Host header leaves out a default port", header("ws://example.com/") == "example.com" && header("wss://example.com:443/") == "example.com");
+	check("the Host header names any other port", header("ws://example.com:443/") == "example.com:443" && header("wss://localhost:4433/") == "localhost:4433");
+	check("the Host header brackets an IPv6 host", header("ws://[::1]:8080/") == "[::1]:8080" && header("wss://[::1]/") == "[::1]");
+	std::string request = jsb::upgrade_request(*jsb::parse_socket_url("wss://localhost:4433/echo"), "dGhlIHNhbXBsZSBub25jZQ==", {"chat", "json.v1"});
+	check("the upgrade request asks for the path, the key and the subprotocols",
+			request ==
+					"GET /echo HTTP/1.1\r\nHost: localhost:4433\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+					"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat, json.v1\r\n\r\n",
+			request);
+	check("an upgrade request with no subprotocols names none", jsb::upgrade_request(*jsb::parse_socket_url("ws://h/"), "k", {}).find("Protocol") == std::string::npos);
+}
+
+std::string verdict_text(const jsb::HandshakeVerdict& verdict) {
+	switch (verdict.outcome) {
+		case jsb::HandshakeOutcome::Incomplete:
+			return "incomplete";
+		case jsb::HandshakeOutcome::Upgraded:
+			return "upgraded " + verdict.selected_protocol + " " + std::to_string(verdict.head_length);
+		case jsb::HandshakeOutcome::Refused:
+			return "refused: " + verdict.failure;
+	}
+	return "";
+}
+
+void check_upgrade_response() {
+	// RFC 6455 section 1.3's example key and answer.
+	const std::string accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+	const std::string head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n";
+	auto verdict = [&](const std::string& received, const std::vector<std::string>& protocols = {}) { return verdict_text(jsb::check_upgrade_response(received, accept, protocols)); };
+	check("a response whose head is whole upgrades", verdict(head + "\r\n") == "upgraded  " + std::to_string(head.size() + 2), verdict(head + "\r\n"));
+	check("a head split across reads is incomplete until its blank line", verdict(head) == "incomplete" && verdict(head.substr(0, 20)) == "incomplete" && verdict(head + "\r") == "incomplete");
+	check("the bytes after the head are frame data", verdict(head + "\r\n\x81\x02hi") == "upgraded  " + std::to_string(head.size() + 2));
+	std::string lower_case = "HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\nCONNECTION: keep-alive, upgrade\r\nsec-websocket-accept: " + accept + "\r\n\r\n";
+	check("header names and the Upgrade and Connection values are read in any case", verdict(lower_case).rfind("upgraded", 0) == 0, verdict(lower_case));
+	check("a wrong accept key is refused", verdict("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong=\r\n\r\n").rfind("refused: Sec-WebSocket-Accept is 'wrong='", 0) == 0);
+	check("a status that only starts with 101 is refused", verdict("HTTP/1.1 1010 Odd\r\n\r\n").rfind("refused: the server answered", 0) == 0);
+	check("a status other than 101 is refused", verdict("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n") == "refused: the server answered 'HTTP/1.1 401 Unauthorized', not 101 Switching Protocols");
+	check("a response with no Upgrade header is refused", verdict("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").rfind("refused: the Upgrade header", 0) == 0);
+	check("the subprotocol the server chose from those offered is selected", verdict(head + "Sec-WebSocket-Protocol: json.v1\r\n\r\n", {"chat", "json.v1"}).rfind("upgraded json.v1 ", 0) == 0);
+	check("a subprotocol nobody offered is refused", verdict(head + "Sec-WebSocket-Protocol: other\r\n\r\n", {"chat"}) == "refused: the server chose the subprotocol 'other', which the client didn't offer");
+	check("a subprotocol when none was offered is refused", verdict(head + "Sec-WebSocket-Protocol: chat\r\n\r\n").rfind("refused:", 0) == 0);
+	check("no subprotocol when some were offered selects none", verdict(head + "\r\n", {"chat"}).rfind("upgraded  ", 0) == 0);
+	check("an extension nobody offered is refused", verdict(head + "Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n").rfind("refused: the server chose the extension", 0) == 0);
+	std::string endless = head + "X-Padding: " + std::string(jsb::UPGRADE_RESPONSE_LIMIT, 'x');
+	check("a head longer than 16 KiB is refused", verdict(endless) == "refused: the response's head is longer than 16 KiB");
+}
+
+std::string outcome_text(const jsb::CloseOutcome& outcome) {
+	return std::to_string(outcome.code) + " '" + outcome.reason + "' " + (outcome.was_clean ? "clean" : "unclean");
+}
+
+void check_close_outcome() {
+	auto outcome = [](bool opened, bool close_received, uint16_t received_code, const std::string& reason, uint16_t failed_with) {
+		jsb::CloseFacts facts;
+		facts.opened = opened;
+		facts.close_received = close_received;
+		facts.received_code = received_code;
+		facts.received_reason = reason;
+		facts.failed_with = failed_with;
+		return outcome_text(jsb::close_outcome(facts));
+	};
+	check("a close frame read is a clean close with its code and reason", outcome(true, true, 4001, "refused", 0) == "4001 'refused' clean");
+	check("a close frame with no code is a clean 1005", outcome(true, true, 0, "", 0) == "1005 '' clean");
+	check("a socket closed or failed before it opened gives an unclean 1006", outcome(false, false, 0, "", 0) == "1006 '' unclean");
+	check("a protocol error gives the code the client sent, unclean", outcome(true, false, 0, "", 1002) == "1002 '' unclean" && outcome(true, false, 0, "", 1009) == "1009 '' unclean");
+	check("a connection that ended with no close frame, or no answer to close(), gives an unclean 1006", outcome(true, false, 0, "", 0) == "1006 '' unclean");
+}
+
 std::string json_string(const std::string& text) {
 	std::string quoted = "\"";
 	for (unsigned char c : text) {
@@ -933,6 +1033,10 @@ int main(int argument_count, char** arguments) {
 	check_web_workers_plan();
 	check_dock_move_renames();
 	check_worker_wake();
+	check_parse_socket_url();
+	check_host_header();
+	check_upgrade_response();
+	check_close_outcome();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);
 	return failed == 0 ? 0 : 1;
 }
