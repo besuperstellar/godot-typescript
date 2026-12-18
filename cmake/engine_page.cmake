@@ -9,8 +9,7 @@ target_include_directories(typescript PRIVATE src/shared src/page)
 target_link_libraries(typescript PRIVATE godot::cpp)
 set_target_properties(typescript PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-# The page's files beside the library, as bin/web/page.js and bin/web/godot.js; the .gdignore keeps the editor from
-# scanning the folder. The web export copies them beside index.html.
-install(FILES src/page/js/page.js DESTINATION bin/web COMPONENT web)
+# The web export plugin copies bin/web/ into typescript/ beside index.html; .gdignore keeps Godot from scanning bin/web/.
+install(FILES src/page/js/page.js src/page/js/worker.js DESTINATION bin/web COMPONENT web)
 install(FILES "${TYPESCRIPT_GENERATED_DIR}/page/godot.gen.js" DESTINATION bin/web RENAME godot.js COMPONENT web)
 install(FILES "${CMAKE_BINARY_DIR}/folder.gdignore" DESTINATION bin/web RENAME .gdignore COMPONENT web)

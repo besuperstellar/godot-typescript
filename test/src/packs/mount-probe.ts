@@ -1,4 +1,4 @@
-import { add_pack_modules, evaluate_ahead, FileAccess, GodotObject, HTTPRequest, Node, OK, OS, type PackedScene, ProjectSettings, type Resource, ResourceLoader, type SceneTree, to_signal } from 'godot';
+import { add_pack_modules, evaluate_ahead, FileAccess, GodotObject, HTTPRequest, Node, OK, OS, type PackedScene, ProjectSettings, type Resource, ResourceLoader, type SceneTree, Time, to_signal, Worker } from 'godot';
 import { captureLog, check, equal, summary } from '../check.ts';
 import { token } from './shared.ts';
 
@@ -10,6 +10,7 @@ import { token } from './shared.ts';
 // On the web the suite runs checkPackOnWeb, with the pack test/web/run.sh exports beside index.html.
 
 const PACK = 'pack';
+// The pack's modules add_pack_modules evaluates: its worker module, res://pack/pack.worker.ts, runs only in a Worker.
 const PACK_MODULES = ['res://pack/sibling.ts', 'res://pack/thing-data.ts', 'res://pack/thing.ts'];
 const SCENE = 'res://pack/thing.tscn';
 const BLIND_WARNING = 'Loaded off the main thread, its objects keep every value set on them';
@@ -64,9 +65,22 @@ export async function checkMountedPack(tree: SceneTree, pack: MountedPack): Prom
 	equal('and applies its script\'s declared default', data.get('label'), 'declared');
 	const blind = log.filter((line) => line.includes(BLIND_WARNING));
 	check('no script of the pack is blind off the main thread', blind.length === 0, blind.join(' | '));
-	const thing = (ResourceLoader.load(SCENE) as PackedScene).instantiate() as Node & { reached: { token: unknown } };
+	const thing = (ResourceLoader.load(SCENE) as PackedScene).instantiate() as Node & { reached: { token: unknown }; worker_url: string };
 	check('the pack\'s scene loads on the main thread too, and the main module it imports is the main build\'s instance', thing.reached.token === token);
+	const worker = new Worker(thing.worker_url);
 	thing.free();
+	const replies: unknown[] = [];
+	const errors: string[] = [];
+	worker.onmessage = (event) => replies.push(event.data);
+	worker.onerror = (event) => {
+		event.preventDefault();
+		errors.push(`${event.message}\n${event.stack}`);
+	};
+	worker.postMessage('start');
+	const deadline = Time.get_ticks_msec() + 20_000;
+	while (replies.length === 0 && errors.length === 0 && Time.get_ticks_msec() < deadline) await frame(tree);
+	worker.terminate();
+	equal('the pack\'s worker module runs in a Worker, importing a main module of the main build', { replies, errors }, { replies: [{ base: 'main build' }], errors: [] });
 }
 
 type Page = { readonly location: { readonly href: string } };

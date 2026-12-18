@@ -31,7 +31,9 @@ bunnymark_now={
 [typescript]
 
 imports={
-"#test/imported-statically": "res://imported/imported-statically.ts"
+"#test/echo-worker": "res://src/workers/single.worker.ts",
+"#test/imported-statically": "res://imported/imported-statically.ts",
+"#test/worker-helper": "res://src/workers/worker-helper.ts"
 }
 modules/evaluate_at_start=PackedStringArray("res://src/")
 modules/exclude=PackedStringArray("**/*.test.ts", "**/__fixtures__/")

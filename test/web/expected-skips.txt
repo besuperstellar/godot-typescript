@@ -12,7 +12,19 @@ a module the module list lacks warns that the list is out of date: on the web: t
 a script lists the scripts it imports statically as its dependencies: on the web: the pck's .ts files are empty, since the page runs each module from scripts/
 edit() allocates no more than the same change by hand: on the web: the browser reports no heap
 edit() leaves an object's hidden class as it was: on the web: the browser's engine has no %HaveSameMap
-typescript/modules/exclude equals tsconfig.json's exclude: an export holds no tsconfig.json
+tsconfig.json's exclude is typescript/modules/exclude's and the worker modules: an export holds no tsconfig.json
+a Worker of a worker module that isn't there throws a TypeError: on the web: the browser fetches a worker's module after new Worker() returns, and reports a missing one with an error event
+runtime_statistics counts a started worker: on the web: the browser reports no worker statistics
+runtime_statistics counts a terminated worker: on the web: the browser reports no worker statistics
+a transfer list naming a SharedArrayBuffer throws a DataCloneError: on the web: a page without cross-origin isolation has no SharedArrayBuffer, and a Godot object is a plain JavaScript object
+import() in a worker is refused, naming static imports: on the web: the browser's worker has import(), and the export's workers/ holds the modules its worker modules import statically
+runtime_statistics counts a worker's errors: on the web: the browser reports no worker statistics
+an error its Worker doesn't prevent is pushed as an engine error, naming the worker's module: on the web: the page logs it to the browser's console
+runtime_statistics counts a worker that closed itself: on the web: the browser reports no worker statistics
+runtime_statistics counts a worker terminated in its loop: on the web: the browser reports no worker statistics
+a timed Atomics.waitAsync in an idle worker resolves "timed-out": on the web: a page without cross-origin isolation has no SharedArrayBuffer
+runtime_statistics counts the events workers sent that the main thread hasn't delivered: on the web: the browser reports no worker statistics
+a Worker whose modules import godot is refused, naming the imports that reach it: on the web: the export refuses such a worker module
 [needs gc] 1,000 dropped RefCounteds are released: this engine can't force a garbage collection
 [needs gc] a RefCounted nobody holds is freed a frame after its wrapper is collected: this engine can't force a garbage collection
 [needs gc] a RefCounted only JS held is freed after collection: this engine can't force a garbage collection

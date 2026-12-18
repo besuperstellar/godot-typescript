@@ -21,6 +21,8 @@
 #include "placeholders.h"
 #include "script_engine.h"
 #include "threads.h"
+#include "waking_platform.h"
+#include "worker_runtime.h"
 #include <godot_cpp/core/memory.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -32,7 +34,8 @@ namespace jsb {
 
 namespace {
 
-std::unique_ptr<v8::Platform> platform;
+// Intentionally leaked: V8 is never disposed, and its background threads call platform methods past static destruction.
+WakingPlatform* platform = nullptr;
 v8::ArrayBuffer::Allocator* allocator = nullptr;
 Runtime* instance = nullptr;
 bool shut = false;
@@ -346,6 +349,18 @@ Runtime* Runtime::on_owning_thread() {
 	return nullptr;
 }
 
+v8::Platform* Runtime::current_platform() {
+	return platform == nullptr ? nullptr : platform->inner();
+}
+
+WakingPlatform* Runtime::waking_platform() {
+	return platform;
+}
+
+v8::ArrayBuffer::Allocator* Runtime::current_allocator() {
+	return allocator;
+}
+
 // Every entry point Godot calls off the main thread answers before reaching this, so a refusal here is a bug the
 // threads runner counts; built on a loader thread's small stack, the runtime crashed the process.
 Runtime* Runtime::get() {
@@ -365,8 +380,9 @@ void Runtime::frame() {
 	run_releases_on_main_thread();
 	free_retired_names();
 	v8::HandleScope scope(runtime->isolate);
-	while (v8::platform::PumpMessageLoop(platform.get(), runtime->isolate)) {
+	while (v8::platform::PumpMessageLoop(platform->inner(), runtime->isolate)) {
 	}
+	deliver_worker_events(*runtime);
 	runtime->isolate->PerformMicrotaskCheckpoint();
 	if (runtime->layer_code_cache_frames_left > 0 && --runtime->layer_code_cache_frames_left == 0) runtime->write_layer_code_cache();
 	runtime->report_unhandled_rejections();
@@ -406,12 +422,15 @@ void Runtime::run_prelude() {
 }
 
 void Runtime::shut_down() {
+	// Join worker threads before tearing down bindings and the shared ArrayBuffer allocator.
+	terminate_all_workers();
 	if (instance != nullptr) {
 		run_releases_on_main_thread();
 		instance->loaded_scripts.clear();
 		instance->module_paths.clear();
 		instance->godot_module.Reset();
 		instance->type_stripper.reset(); // its v8::Globals must go before the isolate does
+		instance->stripped_worker_modules.clear();
 		v8::HandleScope scope(instance->isolate);
 		shut_down_bindings();
 		delete instance->inspector;
@@ -459,6 +478,7 @@ void collection_finished(v8::Isolate*, v8::GCType type, v8::GCCallbackFlags, voi
 void Runtime::add_engine_statistics(godot::Dictionary& result, bool drain) {
 	result["engine"] = "v8";
 	result["function_callables"] = function_callable_count();
+	result["workers"] = worker_statistics();
 	v8::HeapStatistics statistics;
 	isolate->GetHeapStatistics(&statistics);
 	godot::Dictionary heap;
@@ -502,9 +522,9 @@ void Runtime::add_engine_statistics(godot::Dictionary& result, bool drain) {
 Runtime::Runtime() {
 	set_configured_v8_flags();
 	start_bindings();
-	platform = v8::platform::NewDefaultPlatform();
+	platform = new WakingPlatform(v8::platform::NewDefaultPlatform());
 	initialize_unicode();
-	v8::V8::InitializePlatform(platform.get());
+	v8::V8::InitializePlatform(platform);
 	v8::V8::Initialize();
 	allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
 	v8::Isolate::CreateParams params;
@@ -728,6 +748,9 @@ void Runtime::install_layer() {
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$default_resource"), v8::Function::New(local, default_resource).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$module_manifest"), v8::Function::New(local, module_manifest).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$add_pack_modules"), v8::Function::New(local, add_pack_modules).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$worker_start"), v8::Function::New(local, start_worker).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$worker_post"), v8::Function::New(local, post_to_worker).ToLocalChecked()).Check();
+	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$worker_terminate"), v8::Function::New(local, terminate_worker).ToLocalChecked()).Check();
 	namespace_local->Set(local, v8::String::NewFromUtf8Literal(isolate, "$editable"), editable_key.Get(isolate)).Check();
 	v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 16 * sizeof(double));
 	v8::Local<v8::Float64Array> scratch_local = v8::Float64Array::New(buffer, 0, 16);
@@ -972,6 +995,18 @@ bool Runtime::strip_types(const String& source, const String& path, StripMode mo
 	return type_stripper->strip(source, path, mode, stripped, error);
 }
 
+bool Runtime::strip_worker_module(const String& source, const String& path, String& stripped, String& error) {
+	String source_sha256 = source.sha256_text();
+	const StrippedWorkerModule* kept = stripped_worker_modules.getptr(path);
+	if (kept != nullptr && kept->source_sha256 == source_sha256) {
+		stripped = kept->stripped;
+		return true;
+	}
+	if (!strip_types(source, path, StripMode::StripOnly, stripped, error)) return false;
+	stripped_worker_modules.insert(path, StrippedWorkerModule{source_sha256, stripped});
+	return true;
+}
+
 v8::MaybeLocal<v8::Module> Runtime::module_at(const String& path, String& error) {
 	godot::Ref<godot::TypeScript> script = godot::ResourceLoader::get_singleton()->load(path);
 	if (script.is_null()) {
@@ -1156,17 +1191,20 @@ void module_manifest(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	info.GetReturnValue().Set(to_js(manifest));
 }
 
-// G.$add_pack_modules(pack): merges a mounted pack's declarations and modules (merge_pack_declarations), and returns
-// its modules for add_pack_modules (src/js/modules.js) to evaluate; throws, merging nothing, when the pack doesn't fit.
+// G.$add_pack_modules(pack): merges a mounted pack's declarations (merge_pack_declarations) and returns
+// { modules, workers }, or throws without merging when the pack is unmounted or incompatible.
 void add_pack_modules(const v8::FunctionCallbackInfo<v8::Value>& info) {
 	v8::Isolate* isolate = info.GetIsolate();
 	String error;
-	godot::PackedStringArray modules = godot::merge_pack_declarations(string_from_js(isolate, info[0]), error);
+	godot::MergedPack merged = godot::merge_pack_declarations(string_from_js(isolate, info[0]), error);
 	if (!error.is_empty()) {
 		isolate->ThrowException(v8::Exception::Error(string_to_js(isolate, error)));
 		return;
 	}
-	info.GetReturnValue().Set(to_js(modules));
+	godot::Dictionary result;
+	result["modules"] = merged.modules;
+	result["workers"] = merged.workers;
+	info.GetReturnValue().Set(to_js(result));
 }
 
 void free_callback(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -1288,8 +1326,7 @@ v8::MaybeLocal<v8::Promise> import_dynamically(v8::Local<v8::Context> context, v
 }
 
 void initialize_import_meta(v8::Local<v8::Context> context, v8::Local<v8::Module> module, v8::Local<v8::Object> meta) {
-	Runtime* runtime = Runtime::existing();
-	meta->CreateDataProperty(context, v8::String::NewFromUtf8Literal(runtime->isolate, "url"), string_to_js(runtime->isolate, runtime->path_of_module(module))).Check();
+	initialize_module_meta(context, meta, Runtime::existing()->path_of_module(module));
 }
 
 }

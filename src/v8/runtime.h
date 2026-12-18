@@ -23,6 +23,7 @@ class TypeScript;
 namespace jsb {
 
 class Inspector;
+class WakingPlatform;
 
 // The shared Binding with V8's wrapper. A script instance attached to an object already wrapped makes the script's
 // object the wrapper; the old one, which may still be reachable, is kept in `replaced` so freeing the object clears
@@ -84,8 +85,15 @@ public:
 	// The last checkpoint, at quit (TypeScriptLanguage::_finish, after the scene tree is deleted), so callbacks
 	// queued while the tree finalized still run.
 	static void finish();
-	// The runtime on the main thread, the only one JavaScript runs on (src/shared/threads.h); off it, null, with an error.
+	// Returns the main-thread runtime (src/shared/threads.h), or logs an error and returns null on any other thread.
 	static Runtime* on_owning_thread();
+	// Returns libplatform's unwrapped default platform (required by PumpMessageLoop and NotifyIsolateShutdown), or null
+	// before startup.
+	static v8::Platform* current_platform();
+	// Shared across the main isolate and all worker isolates so transferred ArrayBuffer backing stores move zero-copy.
+	static v8::ArrayBuffer::Allocator* current_allocator();
+	// Wrapper platform passed to V8::InitializePlatform (src/v8/waking_platform.h) so V8 foreground tasks wake workers.
+	static WakingPlatform* waking_platform();
 
 	v8::Isolate* isolate = nullptr;
 	v8::Global<v8::Context> context;
@@ -128,6 +136,11 @@ public:
 	GarbageCollectionTotals collection_totals[5];
 	std::vector<std::unique_ptr<ScriptClass>> script_classes; // indexed by ClassRef; null: free
 	std::vector<int> free_script_classes;
+	struct StrippedWorkerModule {
+		godot::String source_sha256;
+		godot::String stripped;
+	};
+	godot::HashMap<godot::String, StrippedWorkerModule> stripped_worker_modules; // by res:// path
 	// Paths whose module a run evaluated when Godot first needed it, warned about once each.
 	godot::HashSet<godot::String> warned_evaluated_on_demand;
 	// Internalized keys for the property names the engine reads and writes on scripted objects. Eternal handles live
@@ -163,6 +176,9 @@ public:
 	v8::Local<v8::Module> godot_module_local();
 	void write_layer_code_cache();
 	bool strip_types(const godot::String& source, const godot::String& path, StripMode mode, godot::String& stripped, godot::String& error);
+	// Caches StripOnly output by res:// path and source SHA-256 so repeated `new Worker` calls in editor/dev runs do not
+	// re-strip unchanged import closures on the main thread.
+	bool strip_worker_module(const godot::String& source, const godot::String& path, godot::String& stripped, godot::String& error);
 	// error is "<path>:<line>:<column>: SyntaxError: ..." for a file V8 cannot parse.
 	v8::MaybeLocal<v8::Module> compile_module(const godot::String& source, const godot::String& path, godot::String& error);
 	v8::MaybeLocal<v8::Module> module_at(const godot::String& path, godot::String& error);

@@ -16,5 +16,5 @@
     "paths": { "#test/imported-statically": ["./imported/imported-statically.ts"], "res://*": ["./*"] }
   },
   "include": ["src/**/*.ts", "ahead/**/*.ts", "imported/**/*.ts", "broken-imports/**/*.ts", "pack/**/*.ts", "addons/typescript/types/godot.d.ts"],
-  "exclude": ["**/*.test.ts", "**/__fixtures__/"]
+  "exclude": ["**/*.test.ts", "**/__fixtures__/", "**/*.worker.ts"]
 }

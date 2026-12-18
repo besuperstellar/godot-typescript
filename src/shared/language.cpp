@@ -1119,7 +1119,7 @@ Dictionary TypeScriptLanguage::_get_global_class_name(const String&) const { ret
 
 PackedStringArray TypeScriptLoader::_get_recognized_extensions() const { return script_extensions(); }
 
-// Godot's own rule reads the extension, and a .d.ts's is ts. The type hint is kept as the base class keeps it.
+// ResourceFormatLoader's default check matches by file extension, which is "ts" for .d.ts and .worker.ts too.
 bool TypeScriptLoader::_recognize_path(const String& path, const StringName& type) const {
 	return jsb::is_script_path(path, *jsb::current_module_settings()) && (type == StringName() || _handles_type(type));
 }
@@ -1145,15 +1145,18 @@ Variant TypeScriptLoader::_load(const String& path, const String&, bool, int32_t
 	return script;
 }
 
-// The scripts the file imports statically (jsb::imported_scripts), so an export of the file's scene holds them and
-// the editor's views of dependencies see them. Godot keeps a file's dependencies cached while its time is unchanged:
-// TypeScriptEditorPlugin has it ask again for every .ts when dependency_sources_hash changes.
+// Reports static script imports and import.meta.resolve worker modules so scene exports pack them and editor dependency
+// views list them (omitting "::TypeScript" on worker modules, which are not Script resources). Godot caches
+// dependencies by mtime; TypeScriptEditorPlugin invalidates them when dependency_sources_hash changes.
 PackedStringArray TypeScriptLoader::_get_dependencies(const String& path, bool add_types) const {
 	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
 	std::string_view text(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size()));
+	std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
 	PackedStringArray dependencies;
-	for (const String& imported : jsb::imported_scripts(text, path, *jsb::current_module_settings()))
-		dependencies.push_back(add_types ? imported + String("::TypeScript") : imported);
+	for (const String& dependency : jsb::module_dependencies(text, path, *settings)) {
+		bool script = jsb::is_script_path(dependency, *settings);
+		dependencies.push_back(add_types && script ? dependency + String("::TypeScript") : dependency);
+	}
 	return dependencies;
 }
 

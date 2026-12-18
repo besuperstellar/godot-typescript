@@ -49,6 +49,7 @@ struct Scanner {
 	const char* s;
 	size_t n;
 	std::vector<ScannedImport> found;
+	std::vector<ScannedImport> references;
 
 	bool word_is(size_t begin, size_t end, const char* word) const {
 		size_t length = std::strlen(word);
@@ -307,6 +308,38 @@ struct Scanner {
 		else bindings_then_from(next, true);
 	}
 
+	size_t word_after(size_t at, const char* word) const {
+		at = skip_trivia(at);
+		size_t end = identifier_end(at);
+		return word_is(at, end, word) ? end : not_found;
+	}
+
+	size_t character_after(size_t at, char c) const {
+		at = skip_trivia(at);
+		return at < n && s[at] == c ? at + 1 : not_found;
+	}
+
+	// Parses `.meta.resolve('<literal>')` starting immediately after an `import` keyword.
+	void reference_at(size_t at) {
+		for (const char* word : {"meta", "resolve"}) {
+			at = character_after(at, '.');
+			if (at == not_found) return;
+			at = word_after(at, word);
+			if (at == not_found) return;
+		}
+		at = character_after(at, '(');
+		if (at == not_found) return;
+		size_t literal = skip_trivia(at);
+		if (literal >= n || !is_quote(s[literal])) return;
+		bool terminated = false;
+		size_t end = string_end(literal, terminated);
+		if (!terminated) return;
+		size_t after = skip_trivia(end);
+		if (after < n && s[after] == ',') after = skip_trivia(after + 1);
+		if (after >= n || s[after] != ')') return;
+		references.push_back(ScannedImport{decoded(literal + 1, end - 1), literal, end, false});
+	}
+
 	void export_at(size_t at) {
 		at = skip_trivia(at);
 		if (at >= n) return;
@@ -366,6 +399,7 @@ struct Scanner {
 			} else if (is_identifier_byte(c) || c == '#') {
 				size_t end = identifier_end(at + 1);
 				bool top_level = depth == 0 && templates.empty() && previous != Previous::dot;
+				if (previous != Previous::dot && word_is(at, end, "import")) reference_at(end);
 				if (top_level && word_is(at, end, "import")) import_at(end);
 				else if (top_level && word_is(at, end, "export")) export_at(end);
 				previous = precedes_expression(s + at, end - at) ? Previous::operation : Previous::value;
@@ -423,9 +457,15 @@ struct Scanner {
 }
 
 std::vector<ScannedImport> scan_static_imports(std::string_view text) {
-	Scanner scanner{text.data(), text.size(), {}};
+	Scanner scanner{text.data(), text.size(), {}, {}};
 	scanner.run();
 	return std::move(scanner.found);
+}
+
+std::vector<ScannedImport> scan_module_references(std::string_view text) {
+	Scanner scanner{text.data(), text.size(), {}, {}};
+	scanner.run();
+	return std::move(scanner.references);
 }
 
 }

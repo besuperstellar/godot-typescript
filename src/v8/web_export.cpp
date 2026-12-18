@@ -1,6 +1,7 @@
 #include "web_export.h"
 
 #include <algorithm>
+#include <map>
 
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/classes/marshalls.hpp>
@@ -43,6 +44,9 @@ try {
 )";
 
 constexpr const char* SCRIPTS_FOLDER = "scripts";
+constexpr const char* WORKERS_FOLDER = "workers";
+// Path under the export root for the worker error-reporting hook (src/page/js/worker.js).
+constexpr const char* WORKER_HOOK = "typescript/worker.js";
 
 String script_file(const String& res_path) {
 	return jsb::string_from_utf8(web_module_file(SCRIPTS_FOLDER, jsb::utf8_std_string(res_path)));
@@ -52,27 +56,38 @@ String script_url(const String& res_path) {
 	return String("./") + script_file(res_path);
 }
 
-// A main build's module registers itself by its res:// path, which the import map names.
-PackedByteArray registering_main_module(const String& path, const PackedByteArray& javascript) {
-	std::string module = jsb::utf8_std_string(path);
-	std::string registering = registering_module(module, module, std::string(reinterpret_cast<const char*>(javascript.ptr()), static_cast<size_t>(javascript.size())));
+std::string text_of(const PackedByteArray& bytes) {
+	return std::string(reinterpret_cast<const char*>(bytes.ptr()), static_cast<size_t>(bytes.size()));
+}
+
+PackedByteArray bytes_of(const std::string& text) {
 	PackedByteArray bytes;
-	bytes.resize(static_cast<int64_t>(registering.size()));
-	std::copy(registering.begin(), registering.end(), bytes.ptrw());
+	bytes.resize(static_cast<int64_t>(text.size()));
+	std::copy(text.begin(), text.end(), bytes.ptrw());
 	return bytes;
 }
 
-bool has_module(const WebExportGathered& gathered, const String& path) {
-	for (const std::pair<String, PackedByteArray>& module : gathered.modules)
+// A main build's module registers itself by its res:// path, which the import map names.
+PackedByteArray registering_main_module(const String& path, const PackedByteArray& javascript) {
+	std::string module = jsb::utf8_std_string(path);
+	return bytes_of(registering_module(module, module, text_of(javascript)));
+}
+
+bool has_module(const std::vector<std::pair<String, PackedByteArray>>& modules, const String& path) {
+	for (const std::pair<String, PackedByteArray>& module : modules)
 		if (module.first == path) return true;
 	return false;
 }
 
-PackedStringArray sorted_module_paths(const WebExportGathered& gathered) {
+PackedStringArray sorted_paths(const std::vector<std::pair<String, PackedByteArray>>& modules) {
 	PackedStringArray paths;
-	for (const std::pair<String, PackedByteArray>& module : gathered.modules) paths.push_back(module.first);
+	for (const std::pair<String, PackedByteArray>& module : modules) paths.push_back(module.first);
 	paths.sort();
 	return paths;
+}
+
+PackedStringArray sorted_module_paths(const WebExportGathered& gathered) {
+	return sorted_paths(gathered.modules);
 }
 
 Array array_of(const PackedStringArray& strings) {
@@ -129,15 +144,34 @@ bool web_export_applies(const ExportKind& kind, const PackedStringArray& feature
 	return std::holds_alternative<MainBuildExport>(kind) && features.has("web") && (packed_module || packed_extension);
 }
 
+WebPackModule web_module(const String& path, const std::string& javascript, const jsb::ModuleSettings& settings, bool references) {
+	WebPackModule module{jsb::utf8_std_string(path), javascript, {}};
+	std::vector<jsb::ResolvedImport> named = jsb::resolved_imports(module.javascript, path, settings);
+	if (references) {
+		std::vector<jsb::ResolvedImport> referenced = jsb::resolved_module_references(module.javascript, path, settings);
+		named.insert(named.end(), referenced.begin(), referenced.end());
+	}
+	for (const jsb::ResolvedImport& imported : named) {
+		jsb::ImportOutcome outcome = imported.resolution.outcome;
+		bool names_module = outcome == jsb::ImportOutcome::Script || outcome == jsb::ImportOutcome::WorkerScript;
+		module.imports.push_back(jsb::PackModuleImport{imported.literal_begin, imported.literal_end, jsb::utf8_std_string(imported.specifier),
+				names_module ? jsb::utf8_std_string(imported.resolution.path) : std::string()});
+	}
+	return module;
+}
+
 String web_import_map(const WebExportGathered& gathered) {
 	Dictionary imports;
 	imports["godot"] = "./typescript/godot.js";
 	PackedStringArray paths = sorted_module_paths(gathered);
+	paths.append_array(sorted_paths(gathered.workers));
 	for (const String& path : paths) imports[path] = script_url(path);
 	for (const std::pair<const std::string, std::string>& mapped : gathered.module_settings.imports) {
 		String name = jsb::string_from_utf8(mapped.first);
 		jsb::ImportResolution resolution = jsb::resolve_import(name, "res://", gathered.module_settings);
-		if (resolution.outcome == jsb::ImportOutcome::Script && has_module(gathered, resolution.path)) imports[name] = script_url(resolution.path);
+		bool script = resolution.outcome == jsb::ImportOutcome::Script && has_module(gathered.modules, resolution.path);
+		bool worker = resolution.outcome == jsb::ImportOutcome::WorkerScript && has_module(gathered.workers, resolution.path);
+		if (script || worker) imports[name] = script_url(resolution.path);
 	}
 	Dictionary map;
 	map["imports"] = imports;
@@ -146,7 +180,7 @@ String web_import_map(const WebExportGathered& gathered) {
 
 PackedStringArray web_start_manifest(const WebExportGathered& gathered) {
 	PackedStringArray start;
-	if (!gathered.prelude.is_empty() && has_module(gathered, gathered.prelude)) start.push_back(gathered.prelude);
+	if (!gathered.prelude.is_empty() && has_module(gathered.modules, gathered.prelude)) start.push_back(gathered.prelude);
 	for (const String& path : sorted_module_paths(gathered)) {
 		if (path == gathered.prelude) continue;
 		if (jsb::folders_and_files_name(gathered.module_settings.evaluate_at_start, jsb::utf8_std_string(path))) start.push_back(path);
@@ -186,12 +220,19 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 	if (gathered.packed_extension && !gathered.wasm_library_exists)
 		plan.errors.push_back(String(PREFIX) + (gathered.wasm_library.is_empty() ? String("typescript.gdextension names no web.nothreads.wasm32 library") : gathered.wasm_library + String(" is missing")) + ": install the extension's web files");
 	if (gathered.packed_extension && gathered.wasm_library_exists && !gathered.page_files_exist)
-		plan.errors.push_back(String(PREFIX) + "web/page.js and web/godot.js are missing beside " + gathered.wasm_library + ": install the extension's web files");
-	if (!gathered.modules.empty() && !gathered.packed_extension) {
+		plan.errors.push_back(String(PREFIX) + "web/page.js, web/godot.js and web/worker.js are missing beside " + gathered.wasm_library + ": install the extension's web files");
+	if ((!gathered.modules.empty() || !gathered.workers.empty()) && !gathered.packed_extension) {
 		PackedStringArray paths = sorted_module_paths(gathered);
+		paths.append_array(sorted_paths(gathered.workers));
 		String named = String(", ").join(paths.slice(0, 3)) + (paths.size() > 3 ? String(" and ") + String::num_int64(paths.size() - 3) + " more" : String());
 		plan.errors.push_back(String(PREFIX) + "the export packs scripts (" + named + ") and leaves typescript.gdextension out: scripts need the extension: stop excluding it, or exclude those files if they are not scripts");
 	}
+	std::vector<WebPackModule> workers;
+	for (const std::pair<String, PackedByteArray>& worker : gathered.workers) workers.push_back(web_module(worker.first, text_of(worker.second), gathered.module_settings, false));
+	std::map<std::string, WebPackModule> modules;
+	for (const std::pair<String, PackedByteArray>& module : gathered.modules) modules.emplace(jsb::utf8_std_string(module.first), web_module(module.first, text_of(module.second), gathered.module_settings, false));
+	WebWorkersPlan workers_plan = web_workers_plan(WORKERS_FOLDER, WORKER_HOOK, workers, modules);
+	for (const std::string& error : workers_plan.errors) plan.errors.push_back(jsb::string_from_utf8(error));
 	if (!plan.errors.is_empty()) return plan;
 	String error;
 	plan.html = page_with_scripts(html, web_import_map(gathered), web_start_manifest(gathered), error);
@@ -202,8 +243,11 @@ WebExportPlan web_export_plan(const WebExportGathered& gathered, const String& h
 	}
 	for (const std::pair<String, PackedByteArray>& module : gathered.modules)
 		plan.files.emplace_back(script_file(module.first), registering_main_module(module.first, module.second));
+	for (const std::pair<String, PackedByteArray>& worker : gathered.workers)
+		plan.files.emplace_back(script_file(worker.first), bytes_of(worker_module_stub(jsb::utf8_std_string(worker.first))));
 	// The modules are .ts files: in an export folder inside the project, Godot would take them for the project's scripts.
 	plan.files.emplace_back("scripts/.gdignore", PackedByteArray());
+	for (const std::pair<std::string, std::string>& file : workers_plan.files) plan.files.emplace_back(jsb::string_from_utf8(file.first), bytes_of(file.second));
 	Dictionary manifest;
 	manifest["modules"] = array_of(sorted_module_paths(gathered));
 	Array expected_to_fail;

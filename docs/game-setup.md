@@ -266,7 +266,7 @@ Note that `tsc` still checks an excluded file if an included file imports it. Pa
 
 ### Delete leftover `.uid` files
 
-If Godot generated a `.ts.uid` file before you excluded its `.ts` file, Godot keeps that UID registered and ships it in exported UID caches. On startup, the editor warns once (`TypeScript: 3 .uid files belong to a .ts typescript/modules/include or exclude leaves out: …`) without deleting them automatically, since a typo in a pattern could otherwise wipe every script's `.uid`. Delete the listed `.uid` files and remove them from version control.
+If Godot generated a `.ts.uid` file before you excluded its `.ts` file, Godot keeps that UID registered and ships it in exported UID caches. On startup, the editor warns once (`TypeScript: 3 .uid files belong to a .ts that is no script, a worker's .worker.ts or one typescript/modules/include or exclude leaves out: …`) without deleting them automatically, since a typo in a pattern could otherwise wipe every script's `.uid`. Delete the listed `.uid` files and remove them from version control.
 
 ## Set up an editor plugin
 

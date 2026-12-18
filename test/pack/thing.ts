@@ -1,6 +1,6 @@
-// The test project's pack: the export check's "Pack" preset exports this scene against the Android main build, whose
-// exclude filter leaves res://pack/ out. Its imports reach the main build each way a module can name one, and modules
-// of its own pack, relatively and by res:// path: test/web/check_export.py checks how a web pack export edits each.
+// Pack test scene exported by the "Pack" preset against the Android main build (which excludes res://pack/).
+// Exercises every import form to main-build and intra-pack modules plus import.meta.resolve of pack.worker.ts;
+// test/web/check_export.py verifies the rewritten web pack output.
 import ImportedStatically from '#test/imported-statically';
 import { Node } from 'godot';
 import { relative } from '../src/packs/relative.ts';
@@ -10,4 +10,5 @@ import { sibling } from './sibling.ts';
 
 export default class PackThing extends Node {
 	readonly reached = { ImportedStatically, relative, token, sibling, PackThingData };
+	readonly worker_url = import.meta.resolve('res://pack/pack.worker.ts');
 }

@@ -625,6 +625,119 @@ export async function importUntilEvaluated(load, evaluated, nextFrame, attempts)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Browser Worker backend for src/js/workers.js. Browser Workers ignore the page's import map, so web exports run
+// relative-import copies from workers/ (or <pack>.workers/ for packs) ending with an import of typescript/worker.js.
+
+const WORKER_REPORT = '$typescriptWorkerReport'; // must match REPORT in src/page/js/worker.js
+const exportFolder = new URL('../', import.meta.url).href;
+const scriptsFolder = `${exportFolder}scripts/`;
+const workersFolder = `${exportFolder}workers/`;
+const browserWorkers = new Map();
+let nextWorkerId = 1;
+const packWorkerFolders = []; // { pack, scripts, workers }: mounted pack folder URLs; workers is null when omitted
+const packWorkerUrls = new Map(); // pack worker res:// path -> resolved workers/ URL
+
+function addPackWorkers(pack, scripts, workers, paths) {
+	packWorkerFolders.push({ pack, scripts: scripts.href, workers: workers?.href ?? null });
+	if (workers !== null) for (const path of paths) packWorkerUrls.set(path, new URL(path.slice('res://'.length), workers).href);
+}
+
+// Maps a worker's res:// path or scripts/ stub URL (from import.meta.resolve) to its runnable URL in workers/ or
+// <pack>.workers/.
+function workerUrl(url) {
+	const refuse = (why) => {
+		throw new TypeError(`new Worker('${url}'): ${why}`);
+	};
+	let resolved = url;
+	if (url.startsWith('res://')) {
+		const packed = packWorkerUrls.get(url);
+		if (packed !== undefined) return packed;
+		// The main build's import map maps each worker module's res:// path to its stub in scripts/.
+		resolved = import.meta.resolve(url);
+	}
+	if (!/\.worker\.ts$/i.test(new URL(resolved, exportFolder).pathname)) refuse("a worker runs a .worker.ts module, named by its res:// path: new Worker(import.meta.resolve('./name.worker.ts'))");
+	if (resolved.startsWith(scriptsFolder)) return workersFolder + resolved.slice(scriptsFolder.length);
+	for (const pack of packWorkerFolders) {
+		if (!resolved.startsWith(pack.scripts)) continue;
+		if (pack.workers === null) refuse(`the URL of the ${pack.pack}.workers/ folder isn't known: give add_pack_modules({ scripts_url, workers_url })`);
+		return pack.workers + resolved.slice(pack.scripts.length);
+	}
+	refuse("no export this page mounted holds it");
+}
+
+function resPaths(text) {
+	let replaced = String(text).replaceAll(workersFolder, 'res://');
+	for (const pack of packWorkerFolders) if (pack.workers !== null) replaced = replaced.replaceAll(pack.workers, 'res://');
+	return replaced;
+}
+
+// Firefox fires Worker 'error' on stack overflow without running error listeners inside the worker, so the hook never
+// posts a stack report. Hold browser ErrorEvents for 1 s awaiting a matching hook report before delivering without a
+// stack; a hook report delayed past 1 s by a long worker task delivers the error a second time.
+const WORKER_REPORT_WAIT_MS = 1000;
+
+function workerErrorKey(init) {
+	return JSON.stringify([init.message, init.filename, init.lineno, init.colno]);
+}
+
+function countUp(counts, key) {
+	counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+function countDown(counts, key) {
+	const count = counts.get(key) ?? 0;
+	if (count <= 1) counts.delete(key);
+	else counts.set(key, count - 1);
+	return count > 0;
+}
+
+function deliverWorkerError(id, path, init) {
+	const event = { message: resPaths(init.message ?? ''), filename: resPaths(init.filename ?? ''), lineno: init.lineno ?? 0, colno: init.colno ?? 0, stack: resPaths(init.stack ?? '') };
+	if (natives.G.$worker_error(id, event)) return;
+	console.error(`TypeScript: the worker of ${path}: ${event.message}${event.stack === '' ? '' : `\n${event.stack}`}`);
+}
+
+function startWorker(url) {
+	const path = String(url);
+	const worker = new globalThis.Worker(workerUrl(path), { type: 'module' });
+	const id = nextWorkerId++;
+	let hooked = false;
+	// Keyed by workerErrorKey: hook reports and browser ErrorEvents can arrive in either order.
+	const reportsUnmatched = new Map();
+	const eventsWaiting = new Map();
+	browserWorkers.set(id, worker);
+	worker.addEventListener('message', (event) => {
+		const report = event.data !== null && typeof event.data === 'object' && Object.hasOwn(event.data, WORKER_REPORT) ? event.data[WORKER_REPORT] : undefined;
+		if (report === 'ready') hooked = true;
+		else if (report !== undefined) {
+			deliverWorkerError(id, path, report);
+			const key = workerErrorKey(report);
+			if (countDown(eventsWaiting, key)) return;
+			// Unhandled rejections fire no browser ErrorEvent on Worker, so expire unmatched hook reports.
+			countUp(reportsUnmatched, key);
+			setTimeout(() => countDown(reportsUnmatched, key), WORKER_REPORT_WAIT_MS);
+		} else natives.G.$worker_message(id, event.data);
+	});
+	// Browsers fire ErrorEvent for uncaught exceptions (also reported with a stack by worker.js once hooked) and a plain
+	// Event when module loading fails. Defer by one task because worker.js's 'ready' message can arrive after 'error'.
+	worker.addEventListener('error', (event) => {
+		event.preventDefault();
+		setTimeout(() => {
+			const message = event instanceof ErrorEvent ? event.message : `${path}, or a module it imports, did not load`;
+			const init = { message, filename: event.filename ?? '', lineno: event.lineno ?? 0, colno: event.colno ?? 0, stack: '' };
+			if (!hooked || !(event instanceof ErrorEvent)) return deliverWorkerError(id, path, init);
+			const key = workerErrorKey(init);
+			if (countDown(reportsUnmatched, key)) return;
+			countUp(eventsWaiting, key);
+			setTimeout(() => {
+				if (countDown(eventsWaiting, key)) deliverWorkerError(id, path, init);
+			}, WORKER_REPORT_WAIT_MS);
+		}, 0);
+	});
+	return id;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // What the layer is called with (generator/layer-natives.ts): the engine classes, singletons, utilities and the
 // layer's natives, over the side module's generic exports.
 
@@ -780,12 +893,23 @@ export function pageNatives(tables) {
 	};
 	G.$module_manifest = () => ({ modules: manifest.modules, expected_to_fail: manifest.expected_to_fail });
 	// Merges the mounted pack as natively (src/v8/runtime.cpp add_pack_modules), and adds its modules to the manifest,
-	// which natively the merge does, so a later evaluate_ahead covers them.
+	// which natively the merge does, so a later evaluate_ahead covers them. Returns { modules, workers }.
 	G.$add_pack_modules = (pack) => {
 		X.addPackModules(argumentText(pack));
-		const modules = decodeResult();
-		manifest = { ...manifest, modules: [...new Set([...manifest.modules, ...modules])].sort() };
-		return modules;
+		const merged = decodeResult();
+		manifest = { ...manifest, modules: [...new Set([...manifest.modules, ...merged.modules])].sort() };
+		return merged;
+	};
+	G.$worker_start = startWorker;
+	G.$worker_post = (id, message, transfer) => {
+		const worker = browserWorkers.get(id);
+		if (worker === undefined) return;
+		if (transfer === undefined) worker.postMessage(message);
+		else worker.postMessage(message, transfer);
+	};
+	G.$worker_terminate = (id) => {
+		browserWorkers.get(id)?.terminate();
+		browserWorkers.delete(id);
 	};
 	G.$editable = EDITABLE;
 
@@ -842,9 +966,17 @@ export function pageNatives(tables) {
 				}
 				// Relative to the page, not to this file.
 				const folder = new URL(scriptsUrl.endsWith('/') ? scriptsUrl : `${scriptsUrl}/`, document.baseURI);
-				const modules = G.$add_pack_modules(pack);
-				for (const path of modules) packModuleUrls.set(path, new URL(path.slice('res://'.length), folder).href);
-				return G.$evaluate_modules(modules, (path) => path);
+				const workersUrl = options?.workers_url;
+				const workers =
+					typeof workersUrl === 'string' && workersUrl !== ''
+						? new URL(workersUrl.endsWith('/') ? workersUrl : `${workersUrl}/`, document.baseURI)
+						: folder.pathname.endsWith(`/${pack}.scripts/`)
+							? new URL(`../${pack}.workers/`, folder)
+							: null;
+				const merged = G.$add_pack_modules(pack);
+				for (const path of merged.modules) packModuleUrls.set(path, new URL(path.slice('res://'.length), folder).href);
+				addPackWorkers(pack, folder, workers, merged.workers);
+				return G.$evaluate_modules(merged.modules, (path) => path);
 			};
 			valueTypes = new Map();
 			for (const [type, name] of tables.structs) valueTypes.set(G[name].prototype, type);

@@ -114,6 +114,7 @@ import { announceExpectedError, check, inExport, onTarget, onWeb, equal, near, N
 import { moduleTests } from './module-tests.ts';
 import { checkPackOnWeb } from './packs/mount-probe.ts';
 import { typeStrippingTests } from './type-stripping-tests.ts';
+import { workerTests } from './worker-tests.ts';
 import { unicodeTests } from './unicode-tests.ts';
 import { sameValue, valueTypeMethodTests } from './value-type-tests.ts';
 
@@ -328,6 +329,7 @@ export default class Suite extends Node {
 			await this.signalLifetimes();
 			await this.timerLifetimes(tree);
 			await moduleTests();
+			await workerTests(tree);
 			await typeStrippingTests();
 			unicodeTests();
 			await seamTests(tree);

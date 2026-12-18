@@ -649,7 +649,9 @@ PackedStringArray module_manifest(String& problem) {
 		files_under(folder, files);
 		std::vector<std::string> fingerprint_files;
 		for (const String& file : files) fingerprint_files.push_back(jsb::utf8_std_string(file));
-		for (const std::string& module : jsb::main_build_modules(fingerprint_files)) main_build.push_back(jsb::string_from_utf8(module));
+		std::shared_ptr<const jsb::ModuleSettings> settings = jsb::current_module_settings();
+		for (const std::string& module : jsb::main_build_modules(fingerprint_files))
+			if (jsb::script_file_kind(module, *settings) != jsb::ScriptFileKind::WorkerTypeScript) main_build.push_back(jsb::string_from_utf8(module));
 		double milliseconds = static_cast<double>(Time::get_singleton()->get_ticks_usec() - started) / 1000.0;
 		UtilityFunctions::print_verbose("TypeScript: listed ", main_build.size(), " modules from ", folder, " in ", String::num(milliseconds, 2), " ms");
 	}
@@ -671,7 +673,7 @@ PackedStringArray module_manifest(String& problem) {
 	return modules;
 }
 
-PackedStringArray merge_pack_declarations(const String& pack, String& error) {
+MergedPack merge_pack_declarations(const String& pack, String& error) {
 	const String fix = ": export the pack again against this build";
 	String header_path = jsb::string_from_utf8(jsb::pack_header_path(jsb::utf8_std_string(pack)));
 	if (!FileAccess::file_exists(header_path)) {
@@ -682,12 +684,12 @@ PackedStringArray merge_pack_declarations(const String& pack, String& error) {
 		names.sort();
 		error = String("no pack named ") + pack + " is mounted: " + packs_folder +
 				(names.is_empty() ? String(" holds none, so mount it first with ProjectSettings.load_resource_pack") : String(" holds ") + String(", ").join(names));
-		return PackedStringArray();
+		return MergedPack();
 	}
 	Variant header = parsed_json_file(header_path);
 	if (header.get_type() != Variant::DICTIONARY) {
 		error = header_path + String(" is not JSON") + fix;
-		return PackedStringArray();
+		return MergedPack();
 	}
 	std::vector<jsb::PackEntryFile> entries;
 	HashMap<String, Dictionary> entry_data;
@@ -698,9 +700,9 @@ PackedStringArray merge_pack_declarations(const String& pack, String& error) {
 		Variant data = parsed_json_file(file);
 		if (data.get_type() != Variant::DICTIONARY) {
 			error = file + String(" is not JSON") + fix;
-			return PackedStringArray();
+			return MergedPack();
 		}
-		jsb::PackEntryFile entry{jsb::utf8_std_string(file), {}};
+		jsb::PackEntryFile entry{jsb::utf8_std_string(file), {}, bool(Dictionary(data).get("worker", false))};
 		Dictionary relies_on = Dictionary(data).get("relies_on", Dictionary());
 		Array modules = relies_on.keys();
 		for (int64_t at = 0; at < modules.size(); ++at) {
@@ -717,9 +719,10 @@ PackedStringArray merge_pack_declarations(const String& pack, String& error) {
 		PackedStringArray problems;
 		for (const std::string& problem : plan.problems) problems.push_back(jsb::string_from_utf8(problem));
 		error = String("\n").join(problems);
-		return PackedStringArray();
+		return MergedPack();
 	}
-	PackedStringArray modules;
+	MergedPack merged;
+	for (const std::string& worker : plan.workers) merged.workers.push_back(jsb::string_from_utf8(worker));
 	std::lock_guard<std::mutex> lock(table_mutex);
 	for (const std::string& planned : plan.modules) {
 		String module = jsb::string_from_utf8(planned);
@@ -730,9 +733,9 @@ PackedStringArray merge_pack_declarations(const String& pack, String& error) {
 		if (data.has("script")) table().pack_scripts[module] = data["script"];
 		else if (data.has("failed")) table().pack_failed[module] = data["failed"];
 		table().pack_modules.insert(module);
-		modules.push_back(module);
+		merged.modules.push_back(module);
 	}
-	return modules;
+	return merged;
 }
 
 bool is_expected_to_fail(const String& path) {

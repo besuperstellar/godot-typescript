@@ -87,8 +87,9 @@ std::optional<ModuleExclusion> module_exclusion(const std::string& path, const M
 
 ScriptFileKind script_file_kind(const std::string& path, const ModuleSettings& settings) {
 	if (ends_with_ignoring_case(path, ".d.ts")) return ScriptFileKind::TypeDeclaration;
-	if (ends_with_ignoring_case(path, ".ts")) return module_exclusion(path, settings) ? ScriptFileKind::ExcludedTypeScript : ScriptFileKind::TypeScript;
-	return ScriptFileKind::Other;
+	if (!ends_with_ignoring_case(path, ".ts")) return ScriptFileKind::Other;
+	if (module_exclusion(path, settings)) return ScriptFileKind::ExcludedTypeScript;
+	return ends_with_ignoring_case(path, ".worker.ts") ? ScriptFileKind::WorkerTypeScript : ScriptFileKind::TypeScript;
 }
 
 }

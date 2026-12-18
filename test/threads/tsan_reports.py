@@ -1,13 +1,14 @@
-"""Reads ThreadSanitizer's report files (run_tsan.sh's log_path) and prints how many reports there are and how many
-have an access in the extension: an access stack whose top frame is in the TypeScript library. With
---positive-control, exits 0 only when some report has an access in language.cpp or placeholders.cpp; otherwise exits
-0 only when no report has an access in the extension."""
+"""Parses ThreadSanitizer logs (run_tsan.sh's log_path) and counts total reports and reports with any stack frame in
+libtypescript (catching races inside Godot or V8 triggered from extension or worker threads). Exits 0 under
+--positive-control only when a report touches language.cpp or placeholders.cpp, and otherwise only when zero reports
+touch libtypescript."""
 
 import pathlib
 import re
 import sys
 
 ACCESS = re.compile(r"^\s+(Write|Read|Previous write|Previous read|Atomic write|Atomic read)\b")
+FRAME = re.compile(r"^\s+#\d+ ")
 folder = pathlib.Path(sys.argv[1])
 control = "--positive-control" in sys.argv[2:]
 reports = []
@@ -16,8 +17,15 @@ for path in sorted(folder.glob("tsan*")):
 in_extension = []
 for report in reports:
     lines = report.splitlines()
-    tops = [lines[at + 1] for at, line in enumerate(lines[:-1]) if ACCESS.match(line)]
-    if any("libtypescript" in top for top in tops):
+    frames = []
+    for at, line in enumerate(lines):
+        if not ACCESS.match(line):
+            continue
+        for frame in lines[at + 1:]:
+            if not FRAME.match(frame):
+                break
+            frames.append(frame)
+    if any("libtypescript" in frame for frame in frames):
         in_extension.append(report)
 in_recording = [report for report in in_extension if "language.cpp" in report or "placeholders.cpp" in report]
 print(f"ThreadSanitizer: {len(reports)} reports, {len(in_extension)} with an access in the extension, {len(in_recording)} in language.cpp or placeholders.cpp")

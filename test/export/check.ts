@@ -48,19 +48,43 @@ const FILESYSTEM_CACHE = join(PROJECT, '.godot', 'editor', 'filesystem_cache10')
 // Queue written by EditorFileSystem::update_file for re-scan on next editor startup.
 const FILESYSTEM_UPDATE = join(PROJECT, '.godot', 'editor', 'filesystem_update4')
 const DEPENDENCIES = 'src/dependencies/'
-// Static import closure of lists-its-imports.ts minus by-path.ts (excluded by the "Selected scene" preset).
+// Static import closure of lists-its-imports.ts and of the worker module it names, minus by-path.ts (excluded by the
+// "Selected scene" preset).
 const SELECTED_SCENE_MODULES = [
   'imported/imported-statically.ts',
-  ...['cycle-a.ts', 'cycle-b.ts', 'helper.ts', 'lists-its-imports.ts', 'reexported.ts'].map(
-    name => DEPENDENCIES + name,
-  ),
+  ...[
+    'cycle-a.ts',
+    'cycle-b.ts',
+    'helper.ts',
+    'lists-its-imports.ts',
+    'reexported.ts',
+    'started.worker.ts',
+  ].map(name => DEPENDENCIES + name),
 ]
 const TS_PLUGIN = 'addons/ts_plugin/'
 const TS_PLUGIN_EXPORT_BEGIN = '[ts-plugin] _export_begin preset "Android" custom features ""'
 const TYPESCRIPT_FILES = '.godot/typescript/'
 const MAIN_BUILD_FINGERPRINTS = join(PROJECT, '.godot', 'typescript', 'main-builds', 'Android.json')
 const MAIN_BUILD_FINGERPRINTS_FORMAT = 'godot-typescript-main-build-fingerprints/1'
-const PACK_MODULES = ['pack/sibling.ts', 'pack/thing-data.ts', 'pack/thing.ts']
+const PACK_MODULES = [
+  'pack/pack.worker.ts',
+  'pack/sibling.ts',
+  'pack/thing-data.ts',
+  'pack/thing.ts',
+]
+const PACK_WORKER = 'pack/pack.worker.ts'
+// Main-build modules transitively imported by pack/pack.worker.ts.
+const PACK_WORKER_RELIES_ON = ['res://src/packs/shared-base.ts']
+// Main-build worker module expected in full exports.
+const WORKER_MODULE = 'src/workers/probe.worker.ts'
+// Temporary invalid worker fixtures written into SOURCES and cleaned up by removeWritten.
+const REFUSED_WORKERS: Readonly<Record<string, string>> = {
+  'export-check-imports-godot.worker.ts':
+    "import { helper } from './export-check-imports-godot.ts';\n\npostMessage(helper);\n",
+  'export-check-imports-godot.ts':
+    "import { Node } from 'godot';\n\nexport const helper = String(Node);\n",
+  'export-check-imports-a-worker.worker.ts': "import './workers/single.worker.ts';\n",
+}
 // Main-build modules transitively imported by pack/thing.ts (via res://, relative path, and typescript/imports).
 const PACK_RELIES_ON = [
   'res://imported/imported-statically.ts',
@@ -95,6 +119,7 @@ const FingerprintsSchema = z.looseObject({
 const PackEntrySchema = z.looseObject({
   script: z.looseObject({}).optional(),
   relies_on: z.record(z.string(), z.string()),
+  worker: z.boolean().optional(),
 })
 
 /** Aborts checkExports after logging a FAIL line while letting try/finally blocks restore mutated project files. */
@@ -218,6 +243,11 @@ async function checkContents(pack: string): Promise<void> {
     !names.some(name => name.startsWith('src/') && name.endsWith('.js')),
   )
   expect('no .d.ts', !names.some(name => name.endsWith('.d.ts')))
+  expect(
+    `a worker module (${WORKER_MODULE}), with its fingerprint`,
+    zip.names.has(WORKER_MODULE) &&
+      zip.names.has(`${TYPESCRIPT_FILES}fingerprints/${WORKER_MODULE}`),
+  )
   expect('no tsconfig.json', !names.some(name => name.split('/').at(-1) === 'tsconfig.json'))
   expect('no amaro', !names.some(name => name.split('/').slice(0, -1).includes('amaro')))
   const plugin = names.filter(name => name.startsWith(TS_PLUGIN))
@@ -336,6 +366,40 @@ async function checkRefused(): Promise<void> {
       outputTail(exported),
     )
     expect('it leaves nothing at its path', !existsSync(refused))
+  } finally {
+    await removeWritten()
+  }
+}
+
+// Verifies that exports fail naming the import chain when a worker reaches 'godot' or another worker.
+async function checkRefusedWorkers(): Promise<void> {
+  try {
+    for (const [name, text] of Object.entries(REFUSED_WORKERS))
+      await writeFile(join(SOURCES, name), text)
+    const refused = join(OUTPUT, 'refused-workers.zip')
+    const exported = await exportPack(refused)
+    const output = exported.lines.join('\n')
+    expect(
+      'an export with a worker module reaching godot or another worker module exits non-zero, leaving nothing at its path',
+      exported.status !== 0 && !existsSync(refused),
+      outputTail(exported),
+    )
+    expect(
+      'it names the imports that reach godot',
+      output.includes(
+        'res://src/export-check-imports-godot.worker.ts imports res://src/export-check-imports-godot.ts, which ' +
+          "imports 'godot': a worker's modules can't import 'godot'",
+      ),
+      outputTail(exported),
+    )
+    expect(
+      'and the import of a worker module',
+      output.includes(
+        'res://src/export-check-imports-a-worker.worker.ts imports res://src/workers/single.worker.ts: ' +
+          "a worker's modules can't import a worker's module",
+      ),
+      outputTail(exported),
+    )
   } finally {
     await removeWritten()
   }
@@ -475,6 +539,21 @@ async function checkPacks(main: string, mainFingerprints: Record<string, string>
       PACK_MODULES.map(module => `${TYPESCRIPT_FILES}packs/pack/${module}.json`),
     ),
     entries.join('\n'),
+  )
+  const worker = await readJson(
+    zip,
+    `${TYPESCRIPT_FILES}packs/pack/${PACK_WORKER}.json`,
+    PackEntrySchema,
+  )
+  expect(
+    "a worker module's entry is marked worker, has no script, and holds the main modules it relies on",
+    worker.worker === true &&
+      worker.script === undefined &&
+      isDeepStrictEqual(
+        worker.relies_on,
+        Object.fromEntries(PACK_WORKER_RELIES_ON.map(module => [module, mainFingerprints[module]])),
+      ),
+    JSON.stringify(worker),
   )
   const thing = await readJson(
     zip,
@@ -766,6 +845,7 @@ async function checkDependencyRefresh(): Promise<void> {
         `${DEPENDENCIES}cycle-a.ts`,
         `${DEPENDENCIES}helper.ts`,
         `${DEPENDENCIES}reexported.ts`,
+        `${DEPENDENCIES}started.worker.ts`,
       ].map(module => `res://${module}`),
     ),
     JSON.stringify(dependencies),
@@ -792,6 +872,7 @@ export async function checkExports(): Promise<void> {
   const mainFingerprints = await checkFingerprints(pack)
   await checkExportedRun(pack)
   await checkRefused()
+  await checkRefusedWorkers()
   await checkScenePacks()
   await checkPacks(pack, mainFingerprints)
   await checkMountedPack(pack)

@@ -1,4 +1,4 @@
-// The host tests: the extension's std-only decisions, run without Godot or V8 (make test).
+// Host unit tests for std-only module/export rules and worker primitives, built without Godot or V8 (make test).
 //
 //   typescript-native-tests
 //     runs the cases below, printing "[native-test] ok|FAIL <name>" and an end line; exits 1 when one failed.
@@ -11,14 +11,18 @@
 //     compares the first with V8's module requests, and the second with TypeScript's parser.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -31,6 +35,7 @@
 #include "module_settings.h"
 #include "pack_export.h"
 #include "web_modules.h"
+#include "worker_wake.h"
 
 namespace {
 
@@ -99,6 +104,10 @@ void check_script_file_kind() {
 	check("a .d.ts is TypeDeclaration, whatever the settings", jsb::script_file_kind("res://a.d.ts", settings) == jsb::ScriptFileKind::TypeDeclaration);
 	check("the extension's case doesn't matter", jsb::script_file_kind("res://A.TS", settings) == jsb::ScriptFileKind::TypeScript && jsb::script_file_kind("res://a.D.Ts", settings) == jsb::ScriptFileKind::TypeDeclaration);
 	check("a .js is Other", jsb::script_file_kind("res://a.js", settings) == jsb::ScriptFileKind::Other);
+	check("a .worker.ts the settings keep is WorkerTypeScript, whatever its case",
+			jsb::script_file_kind("res://a.worker.ts", settings) == jsb::ScriptFileKind::WorkerTypeScript && jsb::script_file_kind("res://B.Worker.TS", settings) == jsb::ScriptFileKind::WorkerTypeScript);
+	check("a .worker.ts the settings leave out is ExcludedTypeScript", jsb::script_file_kind("res://a.worker.ts", settings_of({"res://src/"}, {})) == jsb::ScriptFileKind::ExcludedTypeScript);
+	check("a name only ending in worker.ts is TypeScript", jsb::script_file_kind("res://coworker.ts", settings) == jsb::ScriptFileKind::TypeScript);
 }
 
 void check_file_system_pass() {
@@ -110,15 +119,18 @@ void check_file_system_pass() {
 		{"res://excluded.test.ts", "", true},               // agrees, with a leftover .uid
 		{"res://excluded-clean.test.ts", "", false},        // agrees, no .uid
 		{"res://types.d.ts", "", false},                    // agrees
+		{"res://was-a-script.worker.ts", "TypeScript", true}, // cached as TypeScript before becoming .worker.ts, with leftover .uid
+		{"res://worker.worker.ts", "", false},              // agrees
 	};
 	godot::FileSystemPass pass = godot::plan_file_system_pass(files, settings, true, {});
 	check("the pass updates each .ts whose cached type disagrees, in both directions",
-			pass.to_update == std::vector<std::string>{"res://now-excluded.test.ts", "res://now-script.ts"}, joined(pass.to_update));
-	check("the pass finds each excluded .ts's leftover .uid",
-			pass.leftover_uid_files == std::vector<std::string>{"res://now-excluded.test.ts.uid", "res://excluded.test.ts.uid"}, joined(pass.leftover_uid_files));
+			pass.to_update == std::vector<std::string>{"res://now-excluded.test.ts", "res://now-script.ts", "res://was-a-script.worker.ts"}, joined(pass.to_update));
+	check("the pass finds each excluded .ts's and each .worker.ts's leftover .uid",
+			pass.leftover_uid_files == std::vector<std::string>{"res://now-excluded.test.ts.uid", "res://excluded.test.ts.uid", "res://was-a-script.worker.ts.uid"},
+			joined(pass.leftover_uid_files));
 	godot::FileSystemPass rescan = godot::plan_file_system_pass(files, settings, false, {});
 	check("a changed scan hash updates every .ts", rescan.to_update.size() == files.size(), joined(rescan.to_update));
-	check("a pass over agreeing types updates nothing", godot::plan_file_system_pass({files[0], files[3], files[5]}, settings, true, {}).to_update.empty());
+	check("a pass over agreeing types updates nothing", godot::plan_file_system_pass({files[0], files[3], files[5], files[7]}, settings, true, {}).to_update.empty());
 }
 
 void check_plugin_scripts_left_out() {
@@ -140,7 +152,7 @@ void check_plugin_scripts_left_out() {
 
 void check_leftover_uid_warning() {
 	std::string one = godot::leftover_uid_warning({"res://a.test.ts.uid"});
-	check("the warning names one .uid file", one == "TypeScript: 1 .uid file belongs to a .ts typescript/modules/include or exclude leaves out: res://a.test.ts.uid. "
+	check("the warning names one .uid file", one == "TypeScript: 1 .uid file belongs to a .ts that is no script, a worker's .worker.ts or one typescript/modules/include or exclude leaves out: res://a.test.ts.uid. "
 			"Godot keeps their uids registered and ships them in exports' uid caches. Delete these .uid files.", one);
 	std::vector<std::string> seven;
 	for (int at = 1; at <= 7; ++at) seven.push_back("res://" + std::to_string(at) + ".test.ts.uid");
@@ -193,6 +205,34 @@ void check_import_scanner() {
 	check("a literal's range is its bytes, quotes included",
 			scanned.size() == 2 && text.substr(scanned[0].literal_begin, scanned[0].literal_end - scanned[0].literal_begin) == "\"./x.ts\"" &&
 					text.substr(scanned[1].literal_begin, scanned[1].literal_end - scanned[1].literal_begin) == "'\xC3\xA9.ts'");
+}
+
+std::string references_text(const std::string& text) {
+	std::vector<std::string> found;
+	for (const jsb::ScannedImport& scanned : jsb::scan_module_references(text)) found.push_back(scanned.specifier);
+	return joined(found);
+}
+
+void check_module_references() {
+	check("import.meta.resolve's string literal is a reference, at any depth, in either quote kind",
+			references_text("const a = import.meta.resolve('./a.worker.ts');\nfunction f() { if (x) { return new Worker(import.meta.resolve(\"res://b.worker.ts\")); } }\n"
+							"class C { w = import.meta.resolve('#c'); }\n") == "[./a.worker.ts, res://b.worker.ts, #c]",
+			references_text("const a = import.meta.resolve('./a.worker.ts');"));
+	check("inside a template's substitution, after a trailing comma, and across trivia",
+			references_text("const t = `${import.meta.resolve('./t.ts')}`;\nimport.meta.resolve('./u.ts',);\nimport /* x */ . meta\n.resolve( './v.ts' );\n") == "[./t.ts, ./u.ts, ./v.ts]",
+			references_text("const t = `${import.meta.resolve('./t.ts')}`;"));
+	check("no other argument is a reference: a template, an expression, two arguments",
+			references_text("import.meta.resolve(`./a.ts`);\nimport.meta.resolve('./b' + '.ts');\nimport.meta.resolve('./c.ts', x);\nimport.meta.resolve(name);\n") == "[]",
+			references_text("import.meta.resolve(`./a.ts`);"));
+	check("a member named import, import.meta.url, and comments and strings are no reference",
+			references_text("o.import.meta.resolve('./a.ts');\nconst u = import.meta.url;\n// import.meta.resolve('./b.ts')\nconst s = \"import.meta.resolve('./c.ts')\";\n") == "[]",
+			references_text("o.import.meta.resolve('./a.ts');"));
+	std::string text = "import './s.ts';\nconst w = import.meta.resolve(\"./\\u0077.worker.ts\");\n";
+	std::vector<jsb::ScannedImport> references = jsb::scan_module_references(text);
+	check("a reference's literal range is its bytes, quotes included, and its specifier decoded, and it is no static import",
+			references.size() == 1 && text.substr(references[0].literal_begin, references[0].literal_end - references[0].literal_begin) == "\"./\\u0077.worker.ts\"" &&
+					references[0].specifier == "./w.worker.ts" && specifiers(text) == std::vector<std::string>{"./s.ts"},
+			references_text(text));
 }
 
 // A module graph for import_closure: each module's imports, and the modules missing from it.
@@ -271,6 +311,51 @@ void check_import_closure() {
 			[&filters](const std::string& path) { return std::find(filters.begin(), filters.end(), path) != filters.end(); }, {});
 	check("a main build's closure leaves out what its preset excludes, and still carries the rest",
 			paths_of(main.modules) == std::vector<std::string>{"res://main.ts", "res://b.ts", "res://shared.ts"}, joined(paths_of(main.modules)));
+}
+
+// Resolves mock worker graph edges for worker_closure, leaving `target` empty for "godot" and flagging .worker.ts.
+std::optional<std::vector<godot::WorkerModuleImport>> worker_imports(const std::map<std::string, std::vector<std::string>>& graph, const std::string& path) {
+	auto found = graph.find(path);
+	if (found == graph.end()) return std::nullopt;
+	std::vector<godot::WorkerModuleImport> imports;
+	for (const std::string& imported : found->second) {
+		if (imported == "godot") imports.push_back(godot::WorkerModuleImport{imported, std::string(), false});
+		else imports.push_back(godot::WorkerModuleImport{imported, imported, imported.ends_with(".worker.ts")});
+	}
+	return imports;
+}
+
+void check_worker_closure() {
+	std::map<std::string, std::vector<std::string>> graph = {
+		{"res://w.worker.ts", {"res://a.ts", "res://b.ts", "res://missing.ts"}},
+		{"res://a.ts", {"res://c.ts", "res://b.ts"}},
+		{"res://b.ts", {}},
+		{"res://c.ts", {"res://a.ts"}},
+		{"res://godot-by-chain.worker.ts", {"res://b.ts", "res://d.ts"}},
+		{"res://d.ts", {"res://b.ts", "res://e.ts"}},
+		{"res://e.ts", {"godot"}},
+		{"res://godot.worker.ts", {"godot"}},
+		{"res://nests.worker.ts", {"res://f.ts"}},
+		{"res://f.ts", {"res://w.worker.ts", "godot"}},
+	};
+	auto closure = [&graph](const std::string& worker) { return godot::worker_closure(worker, [&graph](const std::string& path) { return worker_imports(graph, path); }); };
+	godot::WorkerClosure pure = closure("res://w.worker.ts");
+	check("a worker's closure is its module, then each module it reaches once, through a cycle, leaving out a missing one",
+			pure.modules == std::vector<std::string>{"res://w.worker.ts", "res://a.ts", "res://b.ts", "res://c.ts"} && !pure.refused, joined(pure.modules));
+	godot::WorkerClosure chained = closure("res://godot-by-chain.worker.ts");
+	std::string chained_text = chained.refused ? godot::refused_worker_import_text(*chained.refused) : "none";
+	check("an import of godot through other modules is refused, naming each import of the chain",
+			chained_text == "res://godot-by-chain.worker.ts imports res://d.ts, which imports res://e.ts, which imports 'godot': a worker's modules can't import 'godot', "
+							"which only the main thread has; pass what the worker needs in its messages", chained_text);
+	godot::WorkerClosure direct = closure("res://godot.worker.ts");
+	std::string direct_text = direct.refused ? godot::refused_worker_import_text(*direct.refused) : "none";
+	check("so is the worker module's own import of godot", direct_text.starts_with("res://godot.worker.ts imports 'godot': "), direct_text);
+	godot::WorkerClosure nested = closure("res://nests.worker.ts");
+	std::string nested_text = nested.refused ? godot::refused_worker_import_text(*nested.refused) : "none";
+	check("an import of a worker module is refused, the first in the module's own order, naming new Worker",
+			nested_text == "res://nests.worker.ts imports res://f.ts, which imports res://w.worker.ts: a worker's modules can't import a worker's module; start it with "
+						   "new Worker(import.meta.resolve(\"./w.worker.ts\"))", nested_text);
+	check("a worker module that doesn't exist has no modules", closure("res://missing.worker.ts").modules.empty());
 }
 
 std::string choice_text(const godot::ExportKindChoice& choice) {
@@ -412,16 +497,31 @@ void check_plan_pack_merge() {
 	std::string second = merge_text(jsb::plan_pack_merge("levels2", current, current, both, changed));
 	check("each pack's merge takes only its own entries, and checks only what they rely on",
 			first == "modules [res://levels/one.ts, res://levels/two.ts]" && second == "modules [res://levels2/three.ts]", first + " / " + second);
+	std::vector<jsb::PackEntryFile> with_worker = levels;
+	with_worker.push_back({jsb::pack_entry_path("levels", "res://levels/w.worker.ts"), {{"res://kit/base.ts", "f-base"}}, true});
+	jsb::PackMergePlan workers = jsb::plan_pack_merge("levels", current, current, with_worker, running);
+	check("a pack's worker module merges apart from its modules, which the main thread evaluates",
+			workers.problems.empty() && workers.modules == std::vector<std::string>{"res://levels/one.ts", "res://levels/two.ts"} &&
+					workers.workers == std::vector<std::string>{"res://levels/w.worker.ts"},
+			merge_text(workers) + " workers " + joined(workers.workers));
+	with_worker.back().relies_on["res://kit/worker-only.ts"] = "f-worker-only";
+	jsb::PackMergePlan stale_worker = jsb::plan_pack_merge("levels", current, current, with_worker, running);
+	check("and what only a worker module relies on is checked too, refusing the whole pack",
+			stale_worker.modules.empty() && stale_worker.workers.empty() && stale_worker.problems ==
+					std::vector<std::string>{"the pack levels relies on res://kit/worker-only.ts, which this game doesn't have: export the pack again against this build"},
+			merge_text(stale_worker));
 	check("an entry's path gives its module back", jsb::pack_entry_module("levels", jsb::pack_entry_path("levels", "res://a/b.ts")) == "res://a/b.ts" &&
 			!jsb::pack_entry_module("levels", "res://.godot/typescript/packs/levels/.json") && !jsb::pack_entry_module("levels", "res://.godot/typescript/packs/levels/a.ts"));
 }
 
-// A module as the editor plugin hands it to plan_import_rewrites: its imports scanned, each resolved from old_path
-// as resolve_import resolves it, with a target only when it names a .ts. A ".." past res:// stays, as Godot's
-// simplify_path keeps it.
+// Builds plan_import_rewrites' input by scanning static imports and import.meta.resolve literals from `old_path`,
+// setting `target` only for .ts paths (preserving leading ".." past res:// like Godot's simplify_path).
 jsb::ModuleBeforeMove module_before_move(const std::string& path, const std::string& old_path, const std::string& text, const jsb::ModuleSettings& settings = {}) {
 	jsb::ModuleBeforeMove module{path, old_path, text, {}};
-	for (const jsb::ScannedImport& scanned : jsb::scan_static_imports(text)) {
+	std::vector<jsb::ScannedImport> named = jsb::scan_static_imports(text);
+	std::vector<jsb::ScannedImport> referenced = jsb::scan_module_references(text);
+	named.insert(named.end(), referenced.begin(), referenced.end());
+	for (const jsb::ScannedImport& scanned : named) {
 		std::string specifier = scanned.specifier;
 		std::string referrer = old_path;
 		auto mapped = settings.imports.find(specifier);
@@ -503,6 +603,10 @@ void check_import_rewrites() {
 			module_before_move("res://lib/a.test.ts", "res://lib/a.test.ts", "import { a } from './a.ts';\n"), "import { a } from './b.ts';\n");
 	check_rewrite("a .d.ts is rewritten", moved,
 			module_before_move("res://types/a.d.ts", "res://types/a.d.ts", "import type { A } from '../lib/a.ts';\n"), "import type { A } from '../other/deep/a.ts';\n");
+	std::map<std::string, std::string> worker_moved = {{"res://lib/a.worker.ts", "res://workers/a.worker.ts"}};
+	check_rewrite("an import.meta.resolve literal naming a moved worker module is rewritten, relative or res://", worker_moved,
+			module_before_move("res://lib/user.ts", "res://lib/user.ts", "const a = new Worker(import.meta.resolve('./a.worker.ts'));\nconst b = import.meta.resolve(\"res://lib/a.worker.ts\");\n"),
+			"const a = new Worker(import.meta.resolve('../workers/a.worker.ts'));\nconst b = import.meta.resolve(\"res://workers/a.worker.ts\");\n");
 	check_rewrite("an import of anything but a .ts is left alone", {{"res://lib/user.ts", "res://other/user.ts"}},
 			module_before_move("res://other/user.ts", "res://lib/user.ts", "import data from './data.json';\nimport 'pkg';\n"),
 			"import data from './data.json';\nimport 'pkg';\n");
@@ -610,7 +714,70 @@ void check_web_pack_plan() {
 	check("a web pack importing a module neither it nor its main build has is refused, with no file",
 			lacking.files.empty() && lacking.errors == std::vector<std::string>{"typescript web export: res://levels/one.ts imports res://kit/main.ts, which neither the pack nor its main build has: export the main build with it"},
 			joined(lacking.errors));
-	check("a web pack with no module has no folder", godot::web_pack_plan(godot::WebPackGathered{"levels", {}}, main_build).files.empty());
+	check("a web pack with no module has no folder", godot::web_pack_plan(godot::WebPackGathered{"levels", {}, {}}, main_build).files.empty());
+
+	std::string starts = "const url = import.meta.resolve('res://levels/w.worker.ts');\nconst other = import.meta.resolve('../kit/k.worker.ts');\n";
+	std::vector<jsb::PackModuleImport> references;
+	for (const jsb::ScannedImport& scanned : jsb::scan_module_references(starts)) {
+		std::string target = scanned.specifier.starts_with("res://") ? scanned.specifier : "res://kit/k.worker.ts";
+		references.push_back(jsb::PackModuleImport{scanned.literal_begin, scanned.literal_end, scanned.specifier, target});
+	}
+	godot::WebPackGathered with_worker{"levels", {{"res://levels/starts.ts", starts, references}}, {"res://levels/w.worker.ts"}};
+	godot::WebPackPlan worker_plan = godot::web_pack_plan(with_worker, {{"res://kit/k.worker.ts", "f-k"}});
+	std::string worker_files;
+	for (const auto& [path, text] : worker_plan.files) worker_files += "\n" + path + ":\n" + text;
+	check("a web pack's worker module gets a stub in <pack>.scripts/, and its import.meta.resolve literals are edited as imports are",
+			worker_plan.errors.empty() && worker_plan.files.size() == 3 && worker_plan.files[0].first == "levels.scripts/levels/w.worker.ts" &&
+					worker_plan.files[0].second == godot::worker_module_stub("res://levels/w.worker.ts") &&
+					worker_plan.files[1].second.starts_with("const url = import.meta.resolve('./w.worker.ts');\nconst other = import.meta.resolve('res://kit/k.worker.ts');\n"),
+			worker_files);
+	check("a worker module's stub throws the native import's TypeError", godot::worker_module_stub("res://a/w.worker.ts") ==
+			"throw new TypeError(\"res://a/w.worker.ts is a worker's module, which runs on a thread of its own and no module imports: start it with "
+			"new Worker(import.meta.resolve(\\\"./w.worker.ts\\\"))\");\n", godot::worker_module_stub("res://a/w.worker.ts"));
+}
+
+// Builds a WebPackModule with resolved static imports ("godot" has an empty target).
+godot::WebPackModule worker_tree_module(const std::string& path, const std::string& text, const jsb::ModuleSettings& settings = {}) {
+	return godot::WebPackModule{path, text, pack_module_imports(path, text, settings)};
+}
+
+void check_web_workers_plan() {
+	std::string worker = "import { helped } from '#helper';\nimport { base } from \"res://kit/base.ts\";\nimport './local.ts';\nself.onmessage = () => postMessage(helped + base);\n";
+	jsb::ModuleSettings settings;
+	settings.imports = {{"#helper", "res://kit/helper.ts"}};
+	std::vector<godot::WebPackModule> workers = {worker_tree_module("res://game/w.worker.ts", worker, settings)};
+	std::map<std::string, godot::WebPackModule> modules = {
+		{"res://kit/helper.ts", worker_tree_module("res://kit/helper.ts", "import { base } from './base.ts';\nexport const helped = base;\n")},
+		{"res://kit/base.ts", worker_tree_module("res://kit/base.ts", "export const base = 'b';\n")},
+		{"res://game/local.ts", worker_tree_module("res://game/local.ts", "export {};\n")},
+		{"res://game/unrelated.ts", worker_tree_module("res://game/unrelated.ts", "export {};\n")},
+	};
+	godot::WebWorkersPlan plan = godot::web_workers_plan("workers", "typescript/worker.js", workers, modules);
+	std::vector<std::pair<std::string, std::string>> expected = {
+		{"workers/game/w.worker.ts", "import { helped } from '../kit/helper.ts';\nimport { base } from \"../kit/base.ts\";\nimport './local.ts';\n"
+				"self.onmessage = () => postMessage(helped + base);\n\nimport \"../../typescript/worker.js\";\n"},
+		{"workers/kit/helper.ts", "import { base } from './base.ts';\nexport const helped = base;\n"},
+		{"workers/kit/base.ts", "export const base = 'b';\n"},
+		{"workers/game/local.ts", "export {};\n"},
+		{"workers/.gdignore", ""},
+	};
+	std::string files;
+	for (const auto& [path, text] : plan.files) files += "\n" + path + ":\n" + text;
+	check("a worker's tree is its module and every module it reaches, imports made relative, ending with the hook's import, and no other module",
+			plan.errors.empty() && plan.files == expected, files + " errors " + joined(plan.errors));
+	godot::WebWorkersPlan pack = godot::web_workers_plan("levels.workers", "levels.workers/worker.js", workers, modules);
+	check("a pack's worker imports the hook beside it", !pack.files.empty() && pack.files[0].first == "levels.workers/game/w.worker.ts" &&
+			pack.files[0].second.ends_with("\nimport \"../worker.js\";\n"), pack.files.empty() ? "no files" : pack.files[0].second);
+	modules.at("res://kit/base.ts") = worker_tree_module("res://kit/base.ts", "import { Node } from 'godot';\nexport const base = Node;\n");
+	godot::WebWorkersPlan godot_plan = godot::web_workers_plan("workers", "typescript/worker.js", workers, modules);
+	check("a worker reaching godot is refused, with no file", godot_plan.files.empty() && godot_plan.errors.size() == 1 &&
+			godot_plan.errors[0].starts_with("typescript web export: res://game/w.worker.ts imports res://kit/base.ts, which imports 'godot': "), joined(godot_plan.errors));
+	modules.erase("res://kit/base.ts");
+	godot::WebWorkersPlan missing = godot::web_workers_plan("workers", "typescript/worker.js", workers, modules);
+	check("a worker reaching a module the export doesn't hold is refused", missing.files.empty() && !missing.errors.empty() &&
+			missing.errors[0] == "typescript web export: res://game/w.worker.ts imports res://kit/base.ts, which a worker runs and the export doesn't hold: export it with res://game/w.worker.ts",
+			joined(missing.errors));
+	check("an export without a worker has no workers/ folder", godot::web_workers_plan("workers", "typescript/worker.js", {}, modules).files.empty());
 }
 
 // The FileSystem dock's own calls to _rename_dependencies for a move, which a windowed editor makes after
@@ -632,6 +799,66 @@ void check_dock_move_renames() {
 	check_rewrite("planned again from its old path, that import names a file above res://", folder_moved,
 			module_before_move("res://deeper/x/sub/m.ts", "res://a/sub/m.ts", planned),
 			"import { shared } from '../../../../shared.ts';\nimport { leaf } from './leaf.ts';\n");
+}
+
+// Stress-tests WorkerWakeSlot coalescing: four producer threads increment `sent` before signalling while one waiter
+// reads `sent` after each wake.
+void check_worker_wake() {
+	using Clock = std::chrono::steady_clock;
+	constexpr int SIGNALLERS = 4;
+	constexpr int SIGNALS = 20000;
+	// Heap-allocated so a timed-out test can detach `waiter` without destroying `shared` on stack unwind.
+	struct Shared {
+		jsb::WorkerWakeSlot* wake = jsb::acquire_wake_slot();
+		std::atomic<int> sent{0};
+		std::atomic<int> seen{0};
+		std::promise<void> drained;
+	};
+	auto* shared = new Shared();
+	jsb::WorkerWakeSlot* wake = shared->wake;
+	std::future<void> drained = shared->drained.get_future();
+	std::thread waiter([shared] {
+		while (shared->seen.load() < SIGNALLERS * SIGNALS) {
+			shared->wake->wait();
+			shared->seen.store(shared->sent.load(std::memory_order_acquire));
+		}
+		shared->drained.set_value();
+	});
+	std::vector<std::thread> signallers;
+	for (int at = 0; at < SIGNALLERS; ++at)
+		signallers.emplace_back([shared] {
+			for (int signal = 0; signal < SIGNALS; ++signal) {
+				shared->sent.fetch_add(1, std::memory_order_release);
+				shared->wake->signal();
+			}
+		});
+	for (std::thread& signaller : signallers) signaller.join();
+	bool woke_for_every_signal = drained.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	check("a waiter woken by several threads' signals sees every change they announced", woke_for_every_signal,
+			std::to_string(shared->seen.load()) + " of " + std::to_string(SIGNALLERS * SIGNALS));
+	if (!woke_for_every_signal) {
+		waiter.detach();
+		return;
+	}
+	waiter.join();
+	delete shared;
+	int left = 0;
+	while (left < 3 && wake->wait_until(Clock::now())) left += 1;
+	check("the slot's semaphore holds at most one signal once its waiter has drained it", left <= 1, std::to_string(left) + " left");
+
+	Clock::time_point started = Clock::now();
+	bool woken = wake->wait_until(started + std::chrono::milliseconds(20));
+	check("wait_until with no signal returns false at its deadline", !woken && Clock::now() - started >= std::chrono::milliseconds(19));
+	wake->signal();
+	wake->signal();
+	check("two signals before a wait wake it once", wake->wait_until(Clock::now()) && !wake->wait_until(Clock::now()));
+
+	jsb::WorkerWakeSlot* other = jsb::acquire_wake_slot();
+	check("a slot is found again by its index", other != wake && jsb::wake_slot_at(jsb::wake_slot_index(wake)) == wake && jsb::wake_slot_at(jsb::wake_slot_index(other)) == other);
+	jsb::release_wake_slot(other);
+	check("a released slot is given out again", jsb::acquire_wake_slot() == other);
+	jsb::release_wake_slot(other);
+	jsb::release_wake_slot(wake);
 }
 
 std::string json_string(const std::string& text) {
@@ -693,7 +920,9 @@ int main(int argument_count, char** arguments) {
 	check_plugin_scripts_left_out();
 	check_leftover_uid_warning();
 	check_import_scanner();
+	check_module_references();
 	check_import_closure();
+	check_worker_closure();
 	check_export_kind();
 	check_declarations_staleness();
 	check_main_modules_relied_on();
@@ -701,7 +930,9 @@ int main(int argument_count, char** arguments) {
 	check_import_rewrites();
 	check_pack_import_edits();
 	check_web_pack_plan();
+	check_web_workers_plan();
 	check_dock_move_renames();
+	check_worker_wake();
 	std::printf("[native-test] end passed=%d failed=%d\n", passed, failed);
 	return failed == 0 ? 0 : 1;
 }

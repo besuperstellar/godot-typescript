@@ -15,21 +15,19 @@
 
 namespace godot {
 
-// Strips each .ts with the editor's own type stripper as it is exported, adding the JavaScript under the .ts's own
-// path, so the export's paths, stacks and imports are the source's, and the module's fingerprint beside it
-// (src/shared/extension_files.h). Adds every script those import that isn't provided elsewhere (import_closure). Skips
-// .d.ts and tsconfig.json. A module that threw and is not listed in typescript/modules/expected_to_fail fails the
-// export, as a strip error does. What else it does depends on the export's kind (pack_export.h):
-// - A main build leaves out a module its preset's exclude filter names, and, with a warning, a .ts that doesn't exist.
-//   It ships the declarations file, completed first and marked stripped_at_export. When it succeeds, it writes its
-//   modules' fingerprints into the project and beside the export. On the web, when it packs a script or the
-//   extension, it also writes the page's part beside index.html (web_export.h), or refuses the export; there the
-//   pck's .ts are empty, since the page runs each script from scripts/.
-// - A pack leaves out every module its main build has, and fails on any other import it can't carry. It ships a
-//   header and an entry per module under res://.godot/typescript/packs/, never the declarations file, which would
-//   replace the main build's at the mount. A pack whose main modules changed since the main build fails. On the web, it
-//   writes its modules into <pack>.scripts/ beside the .pck (web_modules.h), whose .ts are empty, and leaves
-//   index.html alone.
+// Strips exported .ts files to JavaScript under their original res:// paths (preserving paths, stacks, and imports),
+// writes per-module fingerprints (src/shared/extension_files.h), and pulls in unprovided static imports and
+// import.meta.resolve worker modules (import_closure.h). Skips .d.ts and tsconfig.json. Fails the export on strip
+// errors, unexpected module evaluation throws (outside typescript/modules/expected_to_fail), or worker static import
+// closures that reach "godot" or another worker module. Behavior then splits by ExportKind (pack_export.h):
+// - Main builds honor the preset's exclude_filter, warn on missing .ts imports, ship a completed declarations.json
+//   marked stripped_at_export, and write whole-build fingerprints into the project and beside the artifact. Web main
+//   builds packing scripts or the extension write the page runtime, scripts/, and workers/ beside index.html
+//   (web_export.h), storing empty .ts placeholders inside the .pck.
+// - Packs omit modules present in the target main build, fail on any other missing import or changed main-module
+//   fingerprint, and write per-module entries under res://.godot/typescript/packs/ (marking worker modules with
+//   "worker": true) instead of declarations.json. Web packs write <pack>.scripts/ and <pack>.workers/ beside the
+//   empty-.ts .pck (web_modules.h) without touching index.html.
 class TypeScriptExportPlugin : public EditorExportPlugin {
 	GDCLASS(TypeScriptExportPlugin, EditorExportPlugin)
 

@@ -58,15 +58,16 @@ std::string fingerprints_beside_export(const std::string& export_path);
 struct PackEntryFile {
 	std::string path;             // under res://.godot/typescript/packs/
 	ModuleFingerprints relies_on; // each main module its module reaches, with the main build's fingerprint at export
+	bool worker = false;          // true when the entry has "worker": true; excluded from main-thread evaluation
 };
 // Whether a mounted pack fits the running build: either problems, each naming its fix, or the pack's modules.
 struct PackMergePlan {
 	std::vector<std::string> problems;
 	std::vector<std::string> modules; // res:// paths, sorted; empty when there are problems, so the pack merges nothing
+	std::vector<std::string> workers; // sorted res:// worker paths, kept separate from `modules`; cleared on problems
 };
-// A pack fits when its header, stamped `header`, is current for a reader expecting `expected`, and every main module
-// its entries rely on has the same fingerprint in the running build (running_fingerprints, which lacks a module the
-// build doesn't have). Entries that aren't `pack`'s are no part of it.
+// A pack fits when `header` matches `expected` and every main module relied on by `pack`'s entries (including worker
+// entries) has the same fingerprint in `running_fingerprints`. Entries for other packs are ignored.
 PackMergePlan plan_pack_merge(const std::string& pack, const ExtensionFileStamp& header, const ExtensionFileStamp& expected,
 		const std::vector<PackEntryFile>& entries, const ModuleFingerprints& running_fingerprints);
 

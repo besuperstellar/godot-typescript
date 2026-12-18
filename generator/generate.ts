@@ -58,6 +58,7 @@ const bindings = bindingsFromApi(api, {
   runtimeSource: readText('src/js/runtime.js'),
   declarationEntrySource: readText('src/js/declarations.js'),
   modulesSource: readText('src/js/modules.js'),
+  workersSource: readText('src/js/workers.js'),
   scriptSource: readText('src/js/script.js'),
   scriptDeclarations: readText('src/js/script.d.ts'),
 }, HAND_WRITTEN_MARSHALLERS.map(([className, methodName]) => [className, methodName] as const))

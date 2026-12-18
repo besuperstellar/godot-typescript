@@ -1,7 +1,7 @@
 @tool
 extends EditorPlugin
-# The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .js, tsconfig.json and a .ts
-# typescript/modules/exclude leaves out, what the attach-script dialog creates and refuses, that a changed
+# The TypeScript language in Godot's editor: how the file system types .ts, .d.ts, .worker.ts, .js, tsconfig.json and
+# a .ts typescript/modules/exclude leaves out, what the attach-script dialog creates and refuses, that a changed
 # typescript/imports or exclude takes effect without a restart, that a move in the FileSystem dock rewrites imports,
 # that saving a script keeps its text, and that an include leaving out an enabled plugin's .ts is warned about. Does
 # nothing unless the editor was started with the user argument --editor-check (test/run.sh); then it runs once the
@@ -16,6 +16,8 @@ const CREATED_NODE := "import { Node } from 'godot';\n\nexport default class Cre
 const DERIVED_NODE_START := "import CheckBase from 'res://addons/editor_check/check-base.ts';\n\nexport default class DerivedNode extends CheckBase {"
 const DERIVED_FROM_GDSCRIPT_START := "import { Node2D } from 'godot';\n\nexport default class DerivedFromGdscript extends Node2D {"
 const D_TS_MESSAGE := "A .d.ts file declares types; a script needs another name."
+const WORKER_MESSAGE := "A .worker.ts file is a worker's module, started with new Worker(); a script needs another name."
+const WORKER_MODULE := "res://src/workers/probe.worker.ts"
 const STRAY_JAVASCRIPT := "res://src/stray/not-a-script.js"
 const IMPORTS_SETTING := "typescript/imports"
 const MAPPED_NAME := "#editor-check/check-base"
@@ -62,16 +64,17 @@ const MOVED_TEXTS := {
 	FOLDER + "/move-importer.test.ts": "import { moved } from './moved/move-target.ts';\n",
 	FOLDER + "/move-types.d.ts": "import type { Moved } from './moved/move-target.ts';\n\nexport type Again = Moved;\n",
 }
-# The dock's own moves (_check_dock_move), in a folder written for the check and removed after it: a folder moved into
-# a deeper one, and a module moved with a file it imports. DOCK_MOVE_MODULES holds each module's text before the moves,
-# DOCK_MOVED_TEXTS each module's text after them.
+# FileSystem dock moves (_check_dock_move) in a temporary folder: moving a folder deeper, moving a worker module
+# together with its import.meta.resolve caller, and moving a module alongside a file it imports.
+# DOCK_MOVE_MODULES holds each module's text before the moves, DOCK_MOVED_TEXTS each module's text after them.
 const DOCK_MOVE_FOLDER := FOLDER + "/dock-move"
 const DOCK_MOVE_MODULES := {
 	DOCK_MOVE_FOLDER + "/shared.ts": "export const shared = 1;\n",
 	DOCK_MOVE_FOLDER + "/a/sub/leaf.ts": "export const leaf = 1;\n",
 	DOCK_MOVE_FOLDER + "/a/sub/m.ts": "import { shared } from '../../shared.ts';\nimport { leaf } from './leaf.ts';\n\nexport const m = shared + leaf;\n",
 	DOCK_MOVE_FOLDER + "/a/sub/n.ts": "import { m } from './m.ts';\n\nexport const n = m;\n",
-	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './a/sub/n.ts';\n\nexport const user = n;\n",
+	DOCK_MOVE_FOLDER + "/a/sub/w.worker.ts": "import { shared } from '../../shared.ts';\n\npostMessage(shared);\n",
+	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './a/sub/n.ts';\n\nexport const user = n;\nexport const worker = import.meta.resolve('./a/sub/w.worker.ts');\n",
 	DOCK_MOVE_FOLDER + "/p/imp.ts": "import { a } from '../w/n.ts';\nimport { b } from '../q/w/n.ts';\n\nexport const imp = a + b;\n",
 	DOCK_MOVE_FOLDER + "/w/n.ts": "export const a = 1;\n",
 	DOCK_MOVE_FOLDER + "/q/w/n.ts": "export const b = 2;\n",
@@ -82,7 +85,8 @@ const DOCK_MOVED_TEXTS := {
 	DOCK_MOVE_FOLDER + "/deeper/x/sub/leaf.ts": "export const leaf = 1;\n",
 	DOCK_MOVE_FOLDER + "/deeper/x/sub/m.ts": "import { shared } from '../../../shared.ts';\nimport { leaf } from './leaf.ts';\n\nexport const m = shared + leaf;\n",
 	DOCK_MOVE_FOLDER + "/deeper/x/sub/n.ts": "import { m } from './m.ts';\n\nexport const n = m;\n",
-	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './deeper/x/sub/n.ts';\n\nexport const user = n;\n",
+	DOCK_MOVE_FOLDER + "/deeper/x/sub/w.worker.ts": "import { shared } from '../../../shared.ts';\n\npostMessage(shared);\n",
+	DOCK_MOVE_FOLDER + "/user.ts": "import { n } from './deeper/x/sub/n.ts';\n\nexport const user = n;\nexport const worker = import.meta.resolve('./deeper/x/sub/w.worker.ts');\n",
 	DOCK_MOVE_FOLDER + "/q/r/imp.ts": "import { a } from './n.ts';\nimport { b } from '../w/n.ts';\n\nexport const imp = a + b;\n",
 	DOCK_MOVE_FOLDER + "/q/r/n.ts": "export const a = 1;\n",
 	DOCK_MOVE_FOLDER + "/q/w/n.ts": "export const b = 2;\n",
@@ -192,6 +196,9 @@ func _check_file_system() -> void:
 	_check("tsconfig.json is JSON", file_system.get_file_type("res://tsconfig.json") == "JSON", file_system.get_file_type("res://tsconfig.json"))
 	_check("a .js is not a script", file_system.get_file_type(STRAY_JAVASCRIPT) == "", file_system.get_file_type(STRAY_JAVASCRIPT))
 	_check("a .js has no .uid", not FileAccess.file_exists(STRAY_JAVASCRIPT + ".uid"))
+	_check("a .worker.ts has no type", file_system.get_file_type(WORKER_MODULE) == "", file_system.get_file_type(WORKER_MODULE))
+	_check("a .worker.ts has no .uid", not FileAccess.file_exists(WORKER_MODULE + ".uid"))
+	_check("a .worker.ts does not load as a script", not ResourceLoader.exists(WORKER_MODULE))
 	_check("a .ts typescript/modules/exclude leaves out has no type", file_system.get_file_type(EXCLUDED) == "", file_system.get_file_type(EXCLUDED))
 	_check("it has no .uid", not FileAccess.file_exists(EXCLUDED + ".uid"))
 	_check("it does not load", not ResourceLoader.exists(EXCLUDED))
@@ -552,6 +559,10 @@ func _check_dialog() -> void:
 	await _set_path(dialog, FOLDER + "/types.d.ts")
 	_check("a .d.ts name disables OK", dialog.get_ok_button().disabled)
 	_check("a .d.ts name shows why", _shows(dialog, D_TS_MESSAGE))
+
+	await _set_path(dialog, FOLDER + "/new-node.worker.ts")
+	_check("a .worker.ts name disables OK", dialog.get_ok_button().disabled)
+	_check("a .worker.ts name shows why", _shows(dialog, WORKER_MESSAGE))
 
 	var excluded_name := FOLDER + "/new-node.test.ts"
 	await _set_path(dialog, excluded_name)

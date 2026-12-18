@@ -126,6 +126,17 @@ function globalDeclarations(plan: BindingPlan): string[] {
   return [...enums, ...constants]
 }
 
+// Declares MessagePort with a subset of lib.dom.d.ts methods so projects with DOM types merge the two interfaces and
+// pass MessageChannel ports to postMessage without a type assertion.
+export const TRANSFERABLE_DECLARATION = [
+  "/** A MessageChannel's port. Transfers on the web only; native builds throw DataCloneError. */",
+  'interface MessagePort {',
+  '\tclose(): void;',
+  '\tstart(): void;',
+  '}',
+  'type WorkerTransferable = ArrayBuffer | MessagePort;',
+]
+
 const CONSOLE_DECLARATION = [
   'interface Console {',
   '\tlog(...values: unknown[]): void;',
@@ -140,8 +151,11 @@ const CONSOLE_DECLARATION = [
   '\tcount(label?: string): void;',
   '}',
   'declare var console: Console;',
+  // Omit readonly so ImportMeta merges cleanly with lib.dom.d.ts, which declares url mutable.
   'interface ImportMeta {',
-  '\treadonly url: string;',
+  '\turl: string;',
+  "\t/** Resolves `specifier` from this module to a `res://` path natively or a URL on the web, for `new Worker(url)`. */",
+  '\tresolve(specifier: string): string;',
   '}',
 ]
 
@@ -169,6 +183,9 @@ const RUNTIME_DECLARATION = [
   '\treadonly release: { readonly released: number; readonly release_usec: number; readonly queue: number; readonly queue_max: number };',
   '\treadonly function_callables: number; // JS functions the engine holds now as Callables: a growing count is a leak',
   '\treadonly heap?: { readonly used: number; readonly total: number; readonly limit: number }; // bytes, where the engine reports them',
+  '\t// V8 only. `active` is current; `started`, `terminated` (by terminate() or self.close()), and `errors` are cumulative.',
+  '\t// `pending_events` counts worker messages and errors waiting for end-of-frame delivery, which grow while frames are paused.',
+  '\treadonly workers?: { readonly active: number; readonly started: number; readonly terminated: number; readonly errors: number; readonly pending_events: number };',
   '\treadonly collections?: { // V8 only',
   '\t\treadonly count: number; readonly total_usec: number; readonly max_usec: number;',
   '\t\treadonly by_type: Readonly<Record<CollectionType, { readonly count: number; readonly total_usec: number; readonly max_usec: number }>>;',
@@ -215,6 +232,49 @@ const EDIT_DECLARATION = [
   ' * and assigns the property once if a field changed.',
   ' */',
   'export function edit<O extends GodotObject>(object: O): Editable<O>;',
+]
+
+// Main-thread Worker API implemented by src/js/workers.js; worker modules use godot-worker.d.ts.
+const WORKER_DECLARATION = [
+  '/** Holds a structured-cloned value posted by a worker. */',
+  'export class WorkerMessageEvent<T = unknown> {',
+  "\treadonly type: 'message';",
+  '\treadonly target: Worker;',
+  '\treadonly currentTarget: Worker;',
+  '\treadonly data: T;',
+  '}',
+  '/** Reports an uncaught exception or unhandled promise rejection from a worker. */',
+  'export class WorkerErrorEvent {',
+  "\treadonly type: 'error';",
+  '\treadonly target: Worker;',
+  '\treadonly currentTarget: Worker;',
+  '\treadonly message: string;',
+  '\t/** Module `res://` path where the error originated, or `""` when unavailable. */',
+  '\treadonly filename: string;',
+  '\treadonly lineno: number;',
+  '\treadonly colno: number;',
+  '\treadonly stack: string;',
+  '\treadonly defaultPrevented: boolean;',
+  '\t/** Suppresses pushing the error as a Godot engine error. */',
+  '\tpreventDefault(): void;',
+  '}',
+  '/**',
+  ' * Runs a `.worker.ts` module and its static imports on a background thread (a separate V8 isolate natively, or a',
+  " * browser `Worker` on the web). Start one with `new Worker(import.meta.resolve('./name.worker.ts'))`.",
+  ' */',
+  'export class Worker {',
+  '\tconstructor(url: string);',
+  '\tonmessage: ((this: Worker, event: WorkerMessageEvent) => void) | null;',
+  '\tonerror: ((this: Worker, event: WorkerErrorEvent) => void) | null;',
+  '\t/** Structured-clones `message` to the worker, detaching and moving each transferred `ArrayBuffer` (or `MessagePort` on the web). */',
+  '\tpostMessage(message: unknown, transfer?: readonly WorkerTransferable[] | { readonly transfer?: readonly WorkerTransferable[] }): void;',
+  '\t/** Stops the worker immediately and discards any undelivered messages from it. */',
+  '\tterminate(): void;',
+  "\taddEventListener(type: 'message', listener: (this: Worker, event: WorkerMessageEvent) => void): void;",
+  "\taddEventListener(type: 'error', listener: (this: Worker, event: WorkerErrorEvent) => void): void;",
+  "\tremoveEventListener(type: 'message', listener: (this: Worker, event: WorkerMessageEvent) => void): void;",
+  "\tremoveEventListener(type: 'error', listener: (this: Worker, event: WorkerErrorEvent) => void): void;",
+  '}',
 ]
 
 const VARIANT_DECLARATION =
@@ -292,6 +352,7 @@ export function declarationsSource(
     .flatMap(([name, className]) => singletonDeclarations(name, className, tsClassName(className, plan.index), plan))
   const lines = [
     ...CONSOLE_DECLARATION,
+    ...TRANSFERABLE_DECLARATION,
     "declare module 'godot' {",
     // Only what is marked export can be imported: FIELDS and the helper types stay inside the module.
     'export {};',
@@ -311,6 +372,7 @@ export function declarationsSource(
     'export function to_signal<A extends unknown[]>(signal: Signal<A>): Promise<A>;',
     'export function to_signal(source: GodotObject, signal: string): Promise<Variant[]>;',
     ...EDIT_DECLARATION,
+    ...WORKER_DECLARATION,
     'export interface EvaluatedModules {',
     '\treadonly evaluated: readonly string[]; // res:// paths, sorted (the manifest\'s order)',
     '\treadonly failed: { readonly [path: string]: string }; // each module that threw, with its message',
@@ -329,10 +391,12 @@ export function declarationsSource(
     ' * it was exported as, without the extension. Rejects, merging nothing, when no pack of that name is mounted, naming',
     ' * those that are, or when the pack doesn\'t fit this build: exported by another build of the extension, or against',
     ' * main modules that differ from this game\'s, naming each.',
-    ' * scripts_url is the URL of the <pack>.scripts/ folder its web export wrote, absolute or relative to the page. The',
-    ' * web needs it, and rejects without it; natively it goes unused.',
+    ' * scripts_url is the URL of the <pack>.scripts/ folder its web export wrote, absolute or relative to the page. Web',
+    ' * builds require it, while native builds ignore it. workers_url is the URL of <pack>.workers/ on the web (defaulting',
+    ' * to the sibling of a scripts_url ending in <pack>.scripts/, and ignored natively). Pack worker modules are not',
+    ' * evaluated here; each runs when started with `new Worker(...)`.',
     ' */',
-    'export function add_pack_modules(pack: string, options?: { readonly scripts_url?: string }): Promise<EvaluatedModules>;',
+    'export function add_pack_modules(pack: string, options?: { readonly scripts_url?: string; readonly workers_url?: string }): Promise<EvaluatedModules>;',
     '}',
   ]
   return `${lines.join('\n')}\n`
