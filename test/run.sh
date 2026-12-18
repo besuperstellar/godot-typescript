@@ -14,6 +14,7 @@ trap 'rm -f "$log"' EXIT
 grep -q '^\[typescript-test\] end passed=[0-9]* failed=0$' "$log"
 GODOT="${GODOT:-godot}" python3 code_cache/check.py
 GODOT="${GODOT:-godot}" threads/run.sh
+GODOT="${GODOT:-godot}" node websocket/run-websocket-command.ts
 "${GODOT:-godot}" --headless --editor --path . -- --editor-check 2>&1 | tee "$log"
 grep -q '^\[editor-check\] end passed=[0-9]* failed=0$' "$log"
 node export/run-logs-command.ts check-ts-plugin "$log"

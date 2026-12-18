@@ -154,7 +154,7 @@ set_target_properties(typescript PROPERTIES
 if(NOT CMAKE_CROSSCOMPILING)
   add_executable(typescript-native-tests test/native/native_tests.cpp src/shared/module_patterns.cpp src/shared/import_scanner.cpp
     src/shared/import_rewrites.cpp src/shared/extension_files.cpp src/v8/file_system_pass.cpp src/v8/import_closure.cpp
-    src/v8/pack_export.cpp src/v8/web_modules.cpp src/v8/worker_wake.cpp)
+    src/v8/pack_export.cpp src/v8/web_modules.cpp src/v8/websocket_handshake.cpp src/v8/worker_wake.cpp)
   target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
   find_package(Threads REQUIRED)
   target_link_libraries(typescript-native-tests PRIVATE Threads::Threads)

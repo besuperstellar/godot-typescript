@@ -18,6 +18,7 @@
 #include <pthread.h>
 
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "declarations.h"
@@ -29,6 +30,7 @@
 #include "utf8_codec.h"
 #include "waking_platform.h"
 #include "worker_wake.h"
+#include "worker_websocket.h"
 
 using godot::String;
 
@@ -39,7 +41,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // Installs pure-JS worker globals (`self`, events, timers, queueMicrotask, performance, console, atob/btoa, Blob,
-// TextEncoder/TextDecoder) over native callbacks `N`, returning event dispatchers for WorkerRuntime.
+// TextEncoder/TextDecoder, WebSocket) over native callbacks `N`, returning event dispatchers for WorkerRuntime.
 constexpr const char* WORKER_GLOBALS = R"((function (N) {
 	'use strict';
 	const scope = globalThis;
@@ -48,9 +50,9 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 
 	// self and its events. A listener that throws is reported as an uncaught error, and the others still run.
 	const listeners = new Map();
-	const call = (listener, event) => {
+	const call = (listener, event, target = scope) => {
 		try {
-			if (typeof listener === 'function') listener.call(scope, event);
+			if (typeof listener === 'function') listener.call(target, event);
 			else if (typeof listener?.handleEvent === 'function') listener.handleEvent(event);
 		} catch (error) {
 			N.reportError(error);
@@ -193,7 +195,18 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 		return /^[\x20-\x7e]*$/.test(text) ? text.toLowerCase() : '';
 	};
 	// Blobs share their bytes: a Blob is never changed once made.
+	let blobBytes;
+	let blobHolding;
 	class Blob {
+		static {
+			blobBytes = (blob) => blob.#bytes;
+			// A Blob of `bytes` themselves, which nothing else may change.
+			blobHolding = (bytes) => {
+				const blob = new Blob();
+				blob.#bytes = bytes;
+				return blob;
+			};
+		}
 		#bytes;
 		#type;
 		constructor(parts = [], options = undefined) {
@@ -325,6 +338,115 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 	}
 	define('TextDecoder', TextDecoder);
 
+	// The receiver of each socket the worker's loop still has events for, by id: an open socket is kept until its close
+	// event, referenced or not, as a browser keeps one.
+	const openSockets = new Map();
+	const SOCKET_STATES = ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'];
+	// RFC 6455's subprotocol names are RFC 2616's tokens.
+	const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+	class WebSocket {
+		#id;
+		#url;
+		#state = 0;
+		#protocol = '';
+		#binaryType = 'blob';
+		#listeners = new Map();
+		constructor(url, protocols = []) {
+			const text = String(url);
+			if (!/^wss?:\/\/[^/?#]/.test(text) || text.includes('#')) throw named('SyntaxError', `new WebSocket('${text}'): the URL is not a ws: or wss: URL, or has a fragment`);
+			const list = typeof protocols === 'string' ? [protocols] : [...protocols].map(String);
+			for (const protocol of list) {
+				if (!TOKEN.test(protocol)) throw named('SyntaxError', `new WebSocket('${text}'): the protocol '${protocol}' is not a token`);
+				if (list.indexOf(protocol) !== list.lastIndexOf(protocol)) throw named('SyntaxError', `new WebSocket('${text}'): the protocol '${protocol}' is named twice`);
+			}
+			this.#url = text;
+			this.#id = N.socketOpen(text, list);
+			openSockets.set(this.#id, (kind, first, second, third) => this.#receive(kind, first, second, third));
+			this.onopen = null;
+			this.onmessage = null;
+			this.onerror = null;
+			this.onclose = null;
+		}
+		get url() {
+			return this.#url;
+		}
+		get readyState() {
+			return this.#state;
+		}
+		get protocol() {
+			return this.#protocol;
+		}
+		get extensions() {
+			return '';
+		}
+		get bufferedAmount() {
+			return this.#state === 1 || this.#state === 2 ? N.socketBuffered(this.#id) : 0;
+		}
+		get binaryType() {
+			return this.#binaryType;
+		}
+		// Another value is ignored, as WebIDL ignores a value outside an enumeration.
+		set binaryType(type) {
+			if (type === 'blob' || type === 'arraybuffer') this.#binaryType = type;
+		}
+		send(data) {
+			if (arguments.length === 0) throw new TypeError('WebSocket.send needs the data to send');
+			if (this.#state === 0) throw named('InvalidStateError', 'WebSocket.send: the socket is still connecting');
+			// A browser drops what a closing or closed socket is sent.
+			if (this.#state !== 1) return;
+			N.socketSend(this.#id, data instanceof Blob ? blobBytes(data) : data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? data : String(data));
+		}
+		close(code = undefined, reason = undefined) {
+			const number = code === undefined ? 1000 : Math.round(Number(code));
+			if (code !== undefined && number !== 1000 && !(number >= 3000 && number <= 4999)) throw named('InvalidAccessError', `WebSocket.close: the code is 1000 or from 3000 to 4999, not ${code}`);
+			const text = reason === undefined ? '' : String(reason);
+			if (N.utf8Encode(text).byteLength > 123) throw named('SyntaxError', 'WebSocket.close: the reason is longer than 123 bytes of UTF-8');
+			if (this.#state >= 2) return;
+			this.#state = 2;
+			N.socketClose(this.#id, number, text);
+		}
+		addEventListener(type, listener) {
+			if (listener === null || listener === undefined) return;
+			const list = this.#listeners.get(String(type)) ?? [];
+			if (!list.includes(listener)) list.push(listener);
+			this.#listeners.set(String(type), list);
+		}
+		removeEventListener(type, listener) {
+			const list = this.#listeners.get(String(type)) ?? [];
+			const at = list.indexOf(listener);
+			if (at >= 0) list.splice(at, 1);
+		}
+		#fire(type, fields) {
+			const event = { type, target: this, currentTarget: this, ...fields };
+			const handler = this[`on${type}`];
+			if (typeof handler === 'function') call(handler, event, this);
+			for (const listener of [...(this.#listeners.get(type) ?? [])]) call(listener, event, this);
+		}
+		#receive(kind, first, second, third) {
+			if (kind === 'open') {
+				if (this.#state === 0) this.#state = 1;
+				this.#protocol = first;
+				this.#fire('open', {});
+			} else if (kind === 'message') {
+				const data = typeof first === 'string' || this.#binaryType === 'arraybuffer' ? first : blobHolding(new Uint8Array(first));
+				this.#fire('message', { data });
+			} else {
+				this.#state = 3;
+				openSockets.delete(this.#id);
+				if (!third) this.#fire('error', {});
+				this.#fire('close', { code: first, reason: second, wasClean: third });
+			}
+		}
+		get [Symbol.toStringTag]() {
+			return 'WebSocket';
+		}
+	}
+	SOCKET_STATES.forEach((name, value) => {
+		Object.defineProperty(WebSocket, name, { value, enumerable: true });
+		Object.defineProperty(WebSocket.prototype, name, { value, enumerable: true });
+	});
+	define('WebSocket', WebSocket);
+
 	return {
 		dispatchMessage(data) {
 			const event = { type: 'message', data, target: scope, currentTarget: scope };
@@ -342,6 +464,11 @@ constexpr const char* WORKER_GLOBALS = R"((function (N) {
 			}
 			return prevented || event.defaultPrevented;
 		},
+		// One of a socket's events (WorkerSockets::poll): 'open' with its protocol, 'message' with its data, or 'close'
+		// with its code, reason and wasClean.
+		dispatchSocket(id, kind, first, second, third) {
+			openSockets.get(id)?.(kind, first, second, third);
+		},
 	};
 }))";
 
@@ -351,6 +478,11 @@ constexpr int64_t LONGEST_TIMER_MS = 2147483647;
 constexpr size_t WORKER_STACK_BYTES = 4 * 1024 * 1024;
 // Headroom reserved below V8's JS stack limit for native C++ frames entered from JavaScript.
 constexpr size_t NATIVE_STACK_BYTES = 512 * 1024;
+// StreamPeerTCP does not expose its socket fd through godot-cpp, so workers cannot block in poll()/kevent() and must
+// poll at a fixed interval while any socket is active (~0.7% of one core for an idle wss: connection).
+constexpr std::chrono::milliseconds SOCKET_POLL_INTERVAL{5};
+// Grace period after self.close() to flush outgoing 1001 close frames and read peer close replies before teardown.
+constexpr std::chrono::milliseconds SOCKET_CLOSE_TIME{250};
 
 std::atomic<int64_t> workers_started{0};
 std::atomic<int64_t> workers_ended{0};
@@ -517,13 +649,16 @@ struct WorkerRuntime {
 	bool dispatching_error = false;
 	v8::Global<v8::Function> dispatch_message;
 	v8::Global<v8::Function> dispatch_error;
+	v8::Global<v8::Function> dispatch_socket;
+	WorkerSockets sockets;
 	std::map<std::string, v8::Global<v8::Module>> compiled;
 	std::unordered_multimap<int, std::pair<v8::Global<v8::Module>, std::string>> module_paths;
 	std::map<int32_t, WorkerTimer> timers;
 	int32_t next_timer_id = 1;
 	std::vector<std::pair<v8::Global<v8::Promise>, v8::Global<v8::Value>>> rejections;
 
-	WorkerRuntime(int64_t id, std::string entry, std::shared_ptr<const WorkerModules> modules) : id(id), entry(std::move(entry)), modules(std::move(modules)) {}
+	WorkerRuntime(int64_t id, std::string entry, std::shared_ptr<const WorkerModules> modules, std::string test_ca_pem) :
+			id(id), entry(std::move(entry)), modules(std::move(modules)), sockets(id, std::move(test_ca_pem)) {}
 	~WorkerRuntime() {
 		stop();
 		release_wake_slot(wake);
@@ -592,6 +727,8 @@ struct WorkerRuntime {
 	bool install_globals(v8::Local<v8::Context> local);
 	void evaluate_entry(v8::Local<v8::Context> local);
 	void loop(v8::Local<v8::Context> local, WorkerForegroundTasks& tasks);
+	void poll_sockets(v8::Local<v8::Context> local);
+	void finish_sockets();
 	void run_due_timers(v8::Local<v8::Context> local);
 	std::optional<Clock::time_point> next_timer_due() const;
 	void end_task(v8::Local<v8::Context> local);
@@ -742,6 +879,8 @@ void WorkerRuntime::run() {
 			end_task(local);
 			loop(local, *tasks);
 		}
+		if (!stopping) finish_sockets();
+		sockets.drop_all();
 		// Clear any pending termination flag in case terminate() raced with normal loop exit.
 		created->CancelTerminateExecution();
 		release_handles();
@@ -779,6 +918,7 @@ bool WorkerRuntime::install_globals(v8::Local<v8::Context> local) {
 	add("utf8Decode", utf8_decode);
 	add("utf8Encode", utf8_encode);
 	add("utf8EncodeInto", utf8_encode_into);
+	sockets.add_natives(local, natives);
 	v8::Local<v8::Script> script;
 	v8::Local<v8::Value> installer;
 	v8::Local<v8::Value> dispatchers;
@@ -790,6 +930,7 @@ bool WorkerRuntime::install_globals(v8::Local<v8::Context> local) {
 	}
 	dispatch_message.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchMessage").As<v8::Function>());
 	dispatch_error.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchError").As<v8::Function>());
+	dispatch_socket.Reset(current, property(local, dispatchers.As<v8::Object>(), "dispatchSocket").As<v8::Function>());
 	return true;
 }
 
@@ -818,8 +959,8 @@ void WorkerRuntime::evaluate_entry(v8::Local<v8::Context> local) {
 	report_error(local, promise->Result(), v8::Local<v8::Message>(), false);
 }
 
-// Drains posted messages, due timers, and V8 foreground tasks (each as a task with a microtask checkpoint), then
-// sleeps on `wake` until the next timer/V8 deadline or signal so an idle worker consumes zero CPU.
+// Drains posted messages, due timers, V8 foreground tasks, and WebSocket I/O, then sleeps on `wake` until the earliest
+// deadline (including 5 ms socket polling while a socket is active) or signal.
 void WorkerRuntime::loop(v8::Local<v8::Context> local, WorkerForegroundTasks& tasks) {
 	v8::Isolate* current = local->GetIsolate();
 	v8::Platform* default_platform = Runtime::current_platform();
@@ -844,14 +985,42 @@ void WorkerRuntime::loop(v8::Local<v8::Context> local, WorkerForegroundTasks& ta
 		while (!stopping && v8::platform::PumpMessageLoop(default_platform, current)) {
 		}
 		end_task(local);
+		poll_sockets(local);
 		if (stopping || closing) break;
+		// Re-poll immediately while outgoing bytes or capped incoming reads remain.
+		if (sockets.draining()) continue;
 		std::optional<Clock::time_point> due = next_timer_due();
 		if (std::optional<double> task_due = tasks.next_due(pumped_at)) {
 			Clock::time_point task_time = Clock::now() + std::chrono::ceil<std::chrono::microseconds>(std::chrono::duration<double>(*task_due - default_platform->MonotonicallyIncreasingTime()));
 			due = std::min(due.value_or(task_time), task_time);
 		}
+		if (sockets.active()) due = std::min(due.value_or(Clock::time_point::max()), Clock::now() + SOCKET_POLL_INTERVAL);
 		if (due) wake->wait_until(*due);
 		else wake->wait();
+	}
+}
+
+// Dispatches each socket event as an individual task with its microtask checkpoint.
+void WorkerRuntime::poll_sockets(v8::Local<v8::Context> local) {
+	if (stopping || closing) return;
+	v8::Isolate* current = local->GetIsolate();
+	sockets.poll(local, [&](std::span<v8::Local<v8::Value>> arguments) {
+		v8::TryCatch caught(current);
+		v8::Local<v8::Value> ignored;
+		(void)dispatch_socket.Get(current)->Call(local, local->Global(), static_cast<int>(arguments.size()), arguments.data()).ToLocal(&ignored);
+		report_caught(local, caught);
+		end_task(local);
+		return !stopping && !closing;
+	});
+}
+
+// Flushes closing handshakes briefly after self.close() without running further JS callbacks.
+void WorkerRuntime::finish_sockets() {
+	if (!sockets.active()) return;
+	sockets.close_all();
+	Clock::time_point deadline = Clock::now() + SOCKET_CLOSE_TIME;
+	while (!stopping && sockets.finish_closing() && Clock::now() < deadline) {
+		if (!stopping) wake->wait_until(std::min(deadline, Clock::now() + SOCKET_POLL_INTERVAL));
 	}
 }
 
@@ -994,6 +1163,7 @@ void WorkerRuntime::release_handles() {
 	module_paths.clear();
 	dispatch_message.Reset();
 	dispatch_error.Reset();
+	dispatch_socket.Reset();
 }
 
 // Worker module closure loaded on the main thread (stripped via amaro on the main isolate in dev/editor runs, or read
@@ -1120,11 +1290,15 @@ void start_worker(const v8::FunctionCallbackInfo<v8::Value>& info) {
 		isolate->ThrowException(v8::Exception::TypeError(string_to_js(isolate, String("new Worker('") + url + "'): " + sources.error)));
 		return;
 	}
-	auto worker = std::make_shared<WorkerRuntime>(next_worker_id, utf8_std_string(url), std::move(sources.modules));
+	godot::OS* os = godot::OS::get_singleton();
+	// Release builds ignore TYPESCRIPT_WORKER_TEST_CA_PEM and always verify against Godot's default CA bundle.
+	std::string test_ca_pem = os->is_debug_build() ? utf8_std_string(os->get_environment(WORKER_TEST_CA_VARIABLE)) : std::string();
+	auto worker = std::make_shared<WorkerRuntime>(next_worker_id, utf8_std_string(url), std::move(sources.modules), std::move(test_ca_pem));
 	if (worker->wake == nullptr) {
 		isolate->ThrowException(v8::Exception::Error(string_to_js(isolate, String("new Worker('") + url + "'): 65,536 workers are running already")));
 		return;
 	}
+	warm_tls_ciphersuites();
 	workers_active.fetch_add(1, std::memory_order_relaxed);
 	if (int error = worker->start(); error != 0) {
 		workers_active.fetch_sub(1, std::memory_order_relaxed);
@@ -1215,6 +1389,8 @@ godot::Dictionary worker_statistics() {
 	statistics["started"] = workers_started.load(std::memory_order_relaxed);
 	statistics["terminated"] = workers_ended.load(std::memory_order_relaxed);
 	statistics["errors"] = worker_errors.load(std::memory_order_relaxed);
+	statistics["active_sockets"] = active_worker_sockets();
+	statistics["socket_polls"] = worker_socket_polls();
 	int64_t pending_events = 0;
 	for (const auto& [id, worker] : running_workers) pending_events += worker->pending_events.load(std::memory_order_relaxed);
 	statistics["pending_events"] = pending_events;

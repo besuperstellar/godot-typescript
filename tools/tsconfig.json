@@ -7,5 +7,11 @@
     "noImplicitReturns": true,
     "noImplicitOverride": true
   },
-  "include": ["**/*.ts", "../test/export/**/*.ts", "../test/android/**/*.ts", "../vitest.config.ts"]
+  "include": [
+    "**/*.ts",
+    "../test/export/**/*.ts",
+    "../test/android/**/*.ts",
+    "../test/websocket/**/*.ts",
+    "../vitest.config.ts"
+  ]
 }

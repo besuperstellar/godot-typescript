@@ -12,6 +12,7 @@
       "tools/**/*.ts",
       "test/export/**/*.ts",
       "test/android/**/*.ts",
+      "test/websocket/**/*.ts",
       "*.ts",
       "*.json",
       "*.jsonc",
