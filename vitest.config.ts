@@ -7,6 +7,7 @@ export default defineConfig({
       'test/export/**/*.test.ts',
       'test/android/**/*.test.ts',
       'test/websocket/**/*.test.ts',
+      'test/native_bridge_peer/*.test.ts',
     ],
   },
 })

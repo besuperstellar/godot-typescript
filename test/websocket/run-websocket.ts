@@ -161,6 +161,16 @@ export async function createCertificate(folder: string, name: string): Promise<C
 // Checks a completed SCENE run for non-zero/signalled exit, missing or failing end summary,
 // unannounced ERROR: lines, or missing --verbose trace lines.
 export function runProblems(lines: readonly string[], exit: GodotExit): string[] {
+  return suiteProblems(lines, exit, TRACES)
+}
+
+// Checks a completed suite run for non-zero/signalled exit, missing or failing end summary,
+// unannounced ERROR: lines, or any trace pattern in `traces` absent from `lines`.
+export function suiteProblems(
+  lines: readonly string[],
+  exit: GodotExit,
+  traces: Readonly<Record<string, RegExp>>,
+): string[] {
   const problems: string[] = []
   if (exit.kind === 'signal') problems.push(`Godot was killed by ${exit.signal}`)
   else if (exit.code !== 0) problems.push(`Godot exited with ${exit.code}`)
@@ -178,7 +188,7 @@ export function runProblems(lines: readonly string[], exit: GodotExit): string[]
       announced = false
     }
   }
-  for (const [what, trace] of Object.entries(TRACES)) {
+  for (const [what, trace] of Object.entries(traces)) {
     if (!lines.some(line => trace.test(line))) problems.push(`no --verbose trace of ${what}`)
   }
   return problems

@@ -12,6 +12,7 @@
     "../test/export/**/*.ts",
     "../test/android/**/*.ts",
     "../test/websocket/**/*.ts",
+    "../test/native_bridge_peer/*.ts",
     "../vitest.config.ts"
   ]
 }

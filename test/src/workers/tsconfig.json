@@ -14,5 +14,5 @@
     "noUncheckedIndexedAccess": true,
     "paths": { "#test/worker-helper": ["./worker-helper.ts"], "res://*": ["../../*"] }
   },
-  "include": ["../**/*.worker.ts", "../../pack/**/*.worker.ts", "../../addons/typescript/types/godot-worker.d.ts"]
+  "include": ["../**/*.worker.ts", "../../pack/**/*.worker.ts", "../../native_bridge_peer/project/*.worker.ts", "../../addons/typescript/types/godot-worker.d.ts"]
 }

@@ -104,7 +104,7 @@ target_link_libraries(typescript_shared PRIVATE godot::cpp)
 file(GLOB TYPESCRIPT_V8_SOURCES CONFIGURE_DEPENDS src/v8/*.cpp)
 add_library(typescript SHARED $<TARGET_OBJECTS:typescript_shared> ${TYPESCRIPT_V8_SOURCES} ${TYPESCRIPT_GENERATED})
 add_dependencies(typescript amaro)
-target_include_directories(typescript PRIVATE src/shared src/v8 "${V8_INCLUDE_DIR}")
+target_include_directories(typescript PRIVATE src/shared src/v8 addon/include "${V8_INCLUDE_DIR}")
 target_link_libraries(typescript PRIVATE godot::cpp "${V8_LIBRARY}" wslay)
 # A module's fingerprint hashes amaro's version with its output (src/v8/pack_export.h, fingerprint_text).
 target_compile_definitions(typescript PRIVATE "TYPESCRIPT_AMARO_VERSION=\"${AMARO_VERSION}\"")

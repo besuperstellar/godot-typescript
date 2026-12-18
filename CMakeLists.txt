@@ -158,6 +158,12 @@ if(NOT CMAKE_CROSSCOMPILING)
   target_include_directories(typescript-native-tests PRIVATE src/shared src/v8)
   find_package(Threads REQUIRED)
   target_link_libraries(typescript-native-tests PRIVATE Threads::Threads)
+  # Companion test GDExtension loaded by test/native_bridge_peer/ to exercise addon/include/typescript_native_bridge.h.
+  # Built for host tests only and never installed into the addon.
+  add_library(native_bridge_peer SHARED test/native_bridge_peer/native_bridge_peer.cpp)
+  target_include_directories(native_bridge_peer PRIVATE addon/include)
+  target_link_libraries(native_bridge_peer PRIVATE godot::cpp)
+  set_target_properties(native_bridge_peer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 endif()
 
 # Bundle each game export check into a standalone file so games need only Node 24, with no node_modules.
@@ -211,9 +217,10 @@ if(NOT EMSCRIPTEN)
   install(FILES ${TYPESCRIPT_CHECKS} DESTINATION checks COMPONENT common)
   install(FILES "${TYPESCRIPT_GENERATED_DIR}/godot.d.ts" "${TYPESCRIPT_GENERATED_DIR}/godot-editor.d.ts"
     "${TYPESCRIPT_GENERATED_DIR}/godot-worker.d.ts" DESTINATION types COMPONENT common)
+  install(FILES addon/include/typescript_native_bridge.h DESTINATION include COMPONENT common)
   install(FILES LICENSE "${CMAKE_BINARY_DIR}/licenses/godot-cpp-LICENSE" DESTINATION licenses COMPONENT common)
   # Godot neither imports nor exports a folder holding a .gdignore.
-  foreach(folder amaro checks types licenses)
+  foreach(folder amaro checks types include licenses)
     install(FILES "${CMAKE_BINARY_DIR}/folder.gdignore" DESTINATION ${folder} RENAME .gdignore COMPONENT common)
   endforeach()
 endif()
