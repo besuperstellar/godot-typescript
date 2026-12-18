@@ -24,11 +24,13 @@ Record the zip's SHA-256 from that release's `SHA256SUMS` (one line, `<SHA-256> 
 | --- | --- |
 | `typescript.gdextension` | the manifest Godot reads to load the extension |
 | `bin/libtypescript.macos.arm64.dylib`, `bin/libtypescript.linux.x64.so`, `bin/libtypescript.android.arm64.so` | the native library for each platform |
-| `bin/libtypescript.web.wasm32.wasm`, `bin/web/` | the web side module and page runtime |
+| `bin/libtypescript.web.wasm32.wasm`, `bin/web/` | the web side module and page runtime (including `bin/web/worker.js` for workers) |
 | `amaro/` | the type stripper the editor runs on `.ts` files (left out of exports) |
 | `checks/` | the two export checks ([Check every export](#check-every-export)) and `LICENSES.md` for their bundled packages |
 | `types/godot.d.ts` | Godot's API and the extension's types for `tsc` |
 | `types/godot-editor.d.ts` | editor classes and singletons as values for an editor plugin ([Type-check an editor plugin](#type-check-an-editor-plugin)) |
+| `types/godot-worker.d.ts` | ambient globals for `*.worker.ts` modules ([Type-check worker modules](#type-check-worker-modules)) |
+| `include/typescript_native_bridge.h` | C header for sharing memory between another GDExtension and workers ([Share memory from another extension](#share-memory-from-another-extension)) |
 | `licenses/` | the licences to ship with your game |
 
 - **Keep `addons/typescript/` out of version control.** Commit the pinned release tag and SHA-256 instead, and install from a script so every checkout matches.
@@ -60,7 +62,7 @@ npx --yes --package typescript@6 tsc --listFilesOnly
 
 Run `npx --yes --package typescript@6 tsc` locally and in CI. `erasableSyntaxOnly`, `verbatimModuleSyntax` and `allowImportingTsExtensions` reject syntax the runtime can't strip ([scripting.md](scripting.md#check-types)). Godot ignores `tsconfig.json` and `.d.ts` files.
 
-If you leave test or config `.ts` files out of Godot with `typescript/modules/exclude`, copy the same patterns into `tsconfig.json`'s `exclude` ([Leave files out of Godot](#leave-files-out-of-godot)).
+If you leave test or config `.ts` files out of Godot with `typescript/modules/exclude`, copy the same patterns into `tsconfig.json`'s `exclude` ([Leave files out of Godot](#leave-files-out-of-godot)). If your game has workers, exclude `**/*.worker.ts` too ([Type-check worker modules](#type-check-worker-modules)).
 
 ## Export
 
@@ -147,6 +149,8 @@ Beside `index.html`, a web export writes:
 | `libtypescript.web.wasm32.wasm` | the extension's WebAssembly side module |
 | `scripts/` | every stripped module at its `res://` path (`res://scripts/ball.ts` becomes `scripts/scripts/ball.ts`), plus `.gdignore` |
 | `typescript/loader.js`, `typescript/page.js`, `typescript/godot.js` | startup scripts that preload modules and the `godot` module before the engine starts |
+| `workers/` | each worker module and its static imports, rewritten to relative paths, plus `.gdignore` |
+| `typescript/worker.js` | error-forwarding hook imported by each worker entry in `workers/` |
 | `typescript/csp-hashes.txt` | SHA-256 hashes of inline scripts and styles for a Content Security Policy |
 | `index.typescript-fingerprints.json` | lists the export's modules if you later [ship downloadable packs](#keep-each-releases-fingerprints-file). The page doesn't load it. |
 
@@ -165,6 +169,8 @@ Beside `index.html`, a web export writes:
   Content-Security-Policy: script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' 'sha256-…';
                            style-src 'self' 'sha256-…'
   ```
+
+- **Permit workers in `worker-src` and `connect-src` if you set them.** When `worker-src` is omitted, `script-src 'self'` already lets the page start workers from `workers/`. If you add `worker-src`, include `'self'`. If you set `connect-src`, include every `ws:` or `wss:` origin your workers connect to.
 
 ### Before you ship it
 
@@ -266,7 +272,7 @@ Note that `tsc` still checks an excluded file if an included file imports it. Pa
 
 ### Delete leftover `.uid` files
 
-If Godot generated a `.ts.uid` file before you excluded its `.ts` file, Godot keeps that UID registered and ships it in exported UID caches. On startup, the editor warns once (`TypeScript: 3 .uid files belong to a .ts that is no script, a worker's .worker.ts or one typescript/modules/include or exclude leaves out: …`) without deleting them automatically, since a typo in a pattern could otherwise wipe every script's `.uid`. Delete the listed `.uid` files and remove them from version control.
+If Godot generated a `.ts.uid` file before you excluded its `.ts` file or renamed it to `.worker.ts`, Godot keeps that UID registered and ships it in exported UID caches. On startup, the editor warns once (`TypeScript: 3 .uid files belong to a .ts that is no script, a worker's .worker.ts or one typescript/modules/include or exclude leaves out: …`) without deleting them automatically, since a typo in a pattern could otherwise wipe every script's `.uid`. Delete the listed `.uid` files and remove them from version control.
 
 ## Set up an editor plugin
 
@@ -307,6 +313,89 @@ modules/include=PackedStringArray("res://game/", "res://addons/my_plugin/")
 
 Like GDScript plugins, TypeScript editor plugins ship in exports unless excluded. Add `addons/<plugin>/*` to each preset's `exclude_filter`, such as `addons/typescript/bin/*.so, addons/typescript/bin/*.wasm, addons/my_plugin/*`. Make sure no game script imports from that folder.
 
+## Set up workers
+
+Workers run `*.worker.ts` modules on background threads ([scripting.md](scripting.md#run-code-in-a-worker)). Because a worker sees worker globals rather than `"godot"` or the browser DOM, give your worker folder a separate `tsconfig.json`.
+
+### Type-check worker modules
+
+Put your worker entry files in a folder such as `game/workers/`, and exclude `**/*.worker.ts` from your root `tsconfig.json`:
+
+```jsonc
+// tsconfig.json
+{
+  // compilerOptions as in the README
+  "include": ["*.ts", "game/**/*.ts", "addons/typescript/types/godot.d.ts"],
+  "exclude": ["**/*.worker.ts"]
+}
+```
+
+Then add `game/workers/tsconfig.json` with `godot-worker.d.ts` instead of `godot.d.ts`:
+
+```jsonc
+// game/workers/tsconfig.json
+{
+  "extends": "../../tsconfig.json", // inherits the README's compilerOptions ("types": [])
+  "compilerOptions": { "lib": ["ES2024"] }, // omit "DOM" so godot-worker.d.ts defines the exact globals
+  "include": ["*.worker.ts", "../../addons/typescript/types/godot-worker.d.ts"],
+  "exclude": [] // clears the root config's "**/*.worker.ts" exclusion
+}
+```
+
+Run both type checks locally and in CI:
+
+```sh
+npx --yes --package typescript@6 tsc
+npx --yes --package typescript@6 tsc -p game/workers
+```
+
+- **`godot-worker.d.ts` matches what workers provide** on both native platforms and the web, whereas `godot.d.ts` and `"DOM"` would allow APIs workers lack.
+- **VS Code and Zed pick the nearest `tsconfig.json`,** so files in `game/workers/` complete worker globals while scene scripts complete Godot's API.
+- **Shared vs worker-only `.ts` helpers.** Pure TypeScript modules imported by both scene scripts and workers get checked by both programs (and therefore can't import `"godot"` or use worker-only globals). If `game/workers/` also contains non-`.worker.ts` helpers that call `WebSocket` or `postMessage`, exclude `"game/workers/**"` in your root `tsconfig.json` and include `"**/*.ts"` in `game/workers/tsconfig.json`.
+
+### Share memory from another extension
+
+A companion C or C++ GDExtension (such as real-time audio capture and playback) can share memory regions directly with native workers as `SharedArrayBuffer`s, with no copy and no main-thread hop ([scripting.md](scripting.md#share-memory-with-another-extension)). Add `addons/typescript/include/` to your extension's include path:
+
+```cpp
+#include "typescript_native_bridge.h"
+
+// Call on the main thread when starting audio, never inside your SCENE initializer.
+const TypeScriptNativeBridge* find_bridge() {
+  godot::Engine* engine = godot::Engine::get_singleton();
+  if (!engine->has_meta(TYPESCRIPT_NATIVE_BRIDGE_META)) return nullptr;
+  int64_t address = engine->get_meta(TYPESCRIPT_NATIVE_BRIDGE_META);
+  auto* bridge = reinterpret_cast<const TypeScriptNativeBridge*>(static_cast<intptr_t>(address));
+  bool fits = bridge->version == TYPESCRIPT_NATIVE_BRIDGE_VERSION &&
+              bridge->struct_size >= sizeof(TypeScriptNativeBridge);
+  return fits ? bridge : nullptr;
+}
+
+// Runs synchronously on the worker thread whenever JS calls region.notify().
+void on_worker_notify(void* user_data) {}
+
+void start_audio(const TypeScriptNativeBridge* bridge, void* user_data) {
+  void* data = nullptr;
+  int32_t region = bridge->create_shared_region("speech-audio", 330240, on_worker_notify,
+                                                user_data, &data);
+  if (region == 0) return; // Godot's log explains why
+  // On the audio thread, after writing frames into data:
+  bridge->notify_shared_region(region);
+  // On teardown, when audio stops:
+  bridge->close_shared_region(region);
+}
+```
+
+- **Look up the table on the main thread when streaming starts.** Godot initializes GDExtensions in `.godot/extension_list.cfg` order, so TypeScript may not have published its metadata yet during your extension's `SCENE` initializer. Never read `Engine` metadata off the main thread, because `Object` metadata has no lock.
+- **Verify `version` and `struct_size`** before calling into the table. `libtypescript` exports no extra dynamic symbols and publishes only this pointer on `Engine`.
+- **`create_shared_region` returns `0` on failure** (such as a duplicate open name or capacity limit) and logs the reason to Godot's error output.
+- **`libtypescript` allocates and frees the memory.** `data` is 64-byte aligned, zeroed, and valid for native reads and writes until `close_shared_region` returns. Never free `data` yourself; `libtypescript` keeps the backing memory alive until the region is closed and every worker `SharedArrayBuffer` referencing it is collected.
+- **`close_shared_region` waits for any running `on_worker_notify` call to finish,** so you can free `user_data` as soon as `close_shared_region` returns. `on_worker_notify` must return promptly and must never call `close_shared_region` (which would deadlock).
+- **`notify_shared_region` is lock-free and allocation-free,** making it safe to call from real-time audio threads. Once `close_shared_region` returns, further `notify_shared_region` calls wake no workers.
+- **Capacity is 64 regions and 16 mappings per region.** A region occupies one of the 64 slots while open, and continues holding its slot if closed while mapped until every worker calls `region.close()` or exits. A 65th region causes `create_shared_region` to log an error and return `0`, and a 17th concurrent mapping of one region causes `self.openSharedMemory` to throw a `TypeError`.
+- **Region IDs never repeat** within a process (up to 16,777,215 created regions), so a stale ID from a closed region never notifies a newly created one.
+- **Bridge audio on the web with `AudioWorkletNode` and `MessagePort`.** Web exports use Godot's single-threaded template without cross-origin isolation headers, so `SharedArrayBuffer` and `self.openSharedMemory` (`undefined`) aren't used there. Instead, create an `AudioWorkletNode` in page JavaScript and transfer its port to your worker with `worker.postMessage({ audio: node.port }, [node.port])`.
+
 ## Export selected scenes and downloadable packs
 
 ### Export selected scenes
@@ -330,6 +419,7 @@ export default class Forest extends script(Node2D, {}) {
 
 - **`exclude_filter` still wins** and omits any matching module.
 - **`import()` and `evaluate_ahead` aren't traced.** Use `export_filter="all_resources"` (or list the files explicitly) if modules load only dynamically.
+- **Workers are traced.** `new Worker(import.meta.resolve("./workers/listener.worker.ts"))` pulls in the `.worker.ts` file and its static imports whenever `import.meta.resolve` receives a single string literal.
 - **Missing static imports** are omitted with a warning (`TypeScript: res://game/missing.ts doesn't exist, and res://game/level.ts imports it: the export leaves it out`).
 
 ### Export a pack
@@ -375,6 +465,7 @@ node addons/typescript/checks/godot-export.mjs \
 
 - **Serve `<pack>.scripts/` from the page's origin** alongside the `.pck`, with `.ts` served as `text/javascript`. The Content Security Policy in [Serve it](#serve-it) already permits same-origin modules via `'self'`.
 - **Pass `<pack>.scripts/`'s URL as `scripts_url`** to `add_pack_modules` ([scripting.md](scripting.md#add-a-packs-modules)).
+- **A pack with worker modules also writes `<pack>.workers/`.** Serve it beside `<pack>.scripts/`, where `add_pack_modules` looks by default, or pass its URL as `workers_url`.
 
 #### Keep each release's fingerprints file
 

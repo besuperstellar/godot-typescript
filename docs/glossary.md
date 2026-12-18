@@ -4,11 +4,11 @@ These definitions cover the terms the docs and code use across scripts, exports 
 
 ## Scripts and modules
 
-- **Script.** A `.ts` file Godot loads, named by `typescript/modules/include` and not excluded by `typescript/modules/exclude`. Its default export is a script class. Game developers call every `.ts` file a script, so [scripting.md](scripting.md) and [game-setup.md](game-setup.md) say which `.ts` files Godot loads instead.
-- **Module.** Any script, or a `.ts` file a script imports.
+- **Script.** A `.ts` file Godot loads, named by `typescript/modules/include` and not excluded by `typescript/modules/exclude`. Its default export is a script class. Game developers call every `.ts` file a script, so [scripting.md](scripting.md) and [game-setup.md](game-setup.md) say which `.ts` files Godot loads instead. A `.worker.ts` file isn't a script; it runs in a worker isolate instead.
+- **Module.** Any script, a `.worker.ts` entry file, or a `.ts` file either one imports.
 - **Tool script.** A script with `tool: true` in its `script()` flags. It runs in the editor and in the game, and reaches the editor through `this.editor_interface`.
 - **Stand-in.** The object the `godot` module holds for a singleton the run lacks, such as `EditorInterface` in a game. Using it throws a `TypeError` that explains why.
-- **Module list.** The modules `evaluate_ahead` and `typescript/modules/evaluate_at_start` can evaluate before Godot loads their scripts. Outside an export, it is the declarations file's `modules` array of every project script. In an export, it lists every shipped module (scripts and their imports), read from a native export's fingerprint files or written into a web export's `typescript/loader.js`. Each pack mounted and registered with `add_pack_modules` adds its modules to the list.
+- **Module list.** The non-worker modules `evaluate_ahead` and `typescript/modules/evaluate_at_start` can evaluate before Godot loads their scripts. Outside an export, it is the declarations file's `modules` array of every project script. In an export, it lists every shipped non-worker module (scripts and their imports), read from a native export's fingerprint files or written into a web export's `typescript/loader.js`. Each pack mounted and registered with `add_pack_modules` adds its non-worker modules to the list.
 - **Declarations file.** `res://.godot/typescript/declarations.json`. It holds each script's declared properties, signals and methods so Godot can query a script off the main thread. Outside an export, it also holds the module list.
 
 ## Exports and packs
@@ -30,7 +30,10 @@ These definitions cover the terms the docs and code use across scripts, exports 
 - **`MethodBind`.** Godot's handle for one engine method.
 - **`ptrcall`.** A call through a `MethodBind`, passing each argument as a pointer to its native type.
 - **Value types.** `Vector2`, `Color`, `Transform3D` and Godot's other built-in structs, which copy on read rather than sharing a reference.
-- **Isolate.** One V8 instance with a separate heap. The extension runs one isolate on the main thread.
+- **Isolate.** One V8 instance with a separate heap. The extension runs one isolate on the main thread and one per active worker.
+- **Worker isolate.** The V8 isolate a `Worker` runs on a dedicated thread, executing its `.worker.ts` entry file and static imports. It shares no objects with the main isolate, communicating only through messages and shared regions (on the web, a browser `Worker` takes its place).
+- **Shared region.** Memory created by another GDExtension via `create_shared_region` (`addons/typescript/include/typescript_native_bridge.h`) and mapped by a native worker via `self.openSharedMemory(name)` as a `SharedArrayBuffer`. `libtypescript` allocates and refcounts the memory, freeing it once the region is closed and no worker holds a reference.
+- **Wake slot.** A coalescing binary semaphore (`WorkerWakeSlot`, `src/v8/worker_wake.h`) that a sleeping worker thread blocks on, signaled lock-free by messages, shared-region notifications, V8 foreground tasks, and `terminate()`.
 - **Scavenge.** V8's quick garbage collection of its young generation. A full collection (mark-sweep-compact) covers the whole heap.
 - **The seam.** `src/shared/script_engine.h`, the interface the shared C++ code calls to reach a JavaScript engine. V8 and the web page implement it.
 - **Placeholder.** A C++-only script instance created off the main thread. It answers Godot's queries from the declarations and records property writes until the main thread sets up the JavaScript object. It is separate from Godot's editor placeholder.

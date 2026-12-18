@@ -145,7 +145,7 @@ For a whole small game set up the same way, with export presets for every platfo
 
 - **Vectors and colors are values, like numbers.** `this.position.x += 1` is a type error, because `position` gives you a copy. To change a field, use `edit()`: `edit(this).position((p) => { p.x += 1; })` reads `position`, lets you change the copy's fields, and writes it back.
 - **There's no top-level `await`** in a script or anything it imports. Await inside a method, such as `override async _ready()`.
-- **JavaScript runs on the main thread only.** A `WorkerThreadPool` task that calls a JavaScript function prints an error instead. Use GDScript for work on other threads.
+- **Scene scripts run on the main thread,** and so do calls into Godot. Calling a JavaScript function from a `WorkerThreadPool` task prints an error instead, so use GDScript for `WorkerThreadPool` jobs. To run TypeScript on a background thread without stalling frames, start a `Worker` with a `*.worker.ts` file ([scripting.md](docs/scripting.md#run-code-in-a-worker)).
 
 The rest are in [scripting.md](docs/scripting.md#know-what-works-differently).
 

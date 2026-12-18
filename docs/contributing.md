@@ -65,7 +65,7 @@ make install ADDON_DIR=../my-game/addons/typescript PLATFORMS="macos web android
 | `src/` | the C++ runtime, with the JavaScript layer in `src/js/` ([design.md](design.md#where-each-part-lives)) |
 | `generator/` | the TypeScript generator that writes the bindings and `godot.d.ts` from `extension_api.json` |
 | `CMakeLists.txt`, `cmake/`, `CMakePresets.json` | the build and the install rules that declare every file of the addon |
-| `addon/` | `typescript.gdextension` |
+| `addon/` | `typescript.gdextension` and `include/typescript_native_bridge.h` (the C shared-memory bridge header for companion GDExtensions) |
 | `test/` | the Godot test project and its native, web and Android harnesses ([The tests](#the-tests)) |
 | `examples/hello/` | the hello game, set up like an external game |
 | `tools/` | build, export and release tools, plus the export checks bundled into the addon (`checks/`) |
@@ -78,6 +78,7 @@ Node 24 runs the generator (`generator/`) directly as erasable TypeScript (`gene
 - **`layer.gen.cpp`** holds the JavaScript layer that builds the `godot` module.
 - **`page/`** holds the web build's tables, typed exports and `godot` module.
 - **`godot.d.ts`** and **`godot-editor.d.ts`** hold the type declarations installed in the addon's `types/`, with the second adding editor classes and singletons as values for an editor plugin's `tsconfig.json`.
+- **`godot-worker.d.ts`** holds ambient worker globals for `*.worker.ts` modules (`generator/emit-worker-declarations.ts`).
 
 Never edit files in `build/intermediate/generated/`. Change `generator/` instead.
 
@@ -107,8 +108,8 @@ Changing an external contract breaks every game: the export checks' command line
 
 `make test` runs five stages in order:
 
-1. `tsc` over the generator, the tools, the test project and its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and `test/types/`. `test/types/check.mjs` verifies that game code can't use editor values or import plugin code.
-2. Biome and Vitest over `tools/`, `test/export/` and `test/android/`, followed by the Python release-notes unit test in `tools/tests/`.
+1. `tsc` over the generator, the tools, the test project (`test/tsconfig.json` and `test/src/workers/tsconfig.json`), its TypeScript editor plugin (`test/addons/ts_plugin/`), the hello game, and `test/types/` (`game`, `plugin`, `worker`, and `dom`). `test/types/check.mjs` verifies that game code can't use editor values or import plugin code, and that worker modules can't import `"godot"` or call bare `openSharedMemory`.
+2. Biome and Vitest over `tools/`, `test/export/`, `test/android/`, `test/websocket/` and `test/native_bridge_peer/`, followed by the Python release-notes unit test in `tools/tests/`.
 3. The C++ host tests ([The host tests](#the-host-tests)).
 4. `test/web/check_import_until_evaluated.mjs`, replaying browser module-evaluation sequences (including Safari's) in Node and ending with `[import-until-evaluated] end passed=… failed=0`.
 5. The test project (`test/run.sh`) and the headless hello game.
@@ -117,7 +118,7 @@ Changing an external contract breaks every game: the export checks' command line
 
 The module rules that need neither Godot nor V8 (include and exclude patterns, static import scanning, file-system passes, import closures, move rewrites, and pack decisions) are plain C++ tested against the tools they match.
 
-- **`typescript-native-tests`** builds from `test/native/native_tests.cpp` beside the host library (skipped when cross-compiling) and ends with `[native-test] end passed=… failed=0`.
+- **`typescript-native-tests`** builds from `test/native/native_tests.cpp` beside the host library (skipped when cross-compiling) and ends with `[native-test] end passed=… failed=0`. Beyond module and pack planners, it tests `WorkerWakeSlot` (`src/v8/worker_wake.h`), WebSocket URL/handshake/close logic (`src/v8/websocket_handshake.h`), and shared-region ID packing (`src/v8/shared_region_ids.h`).
 - **`test/native/compare_patterns.mjs`** compares the pattern matcher against TypeScript's `tsconfig.json` `exclude` matcher over a package-shaped tree.
 - **`test/native/compare_imports.mjs`** compares the import scanner with V8's module requests on Node-stripped text and TypeScript's `import type` parser across `test/`, `examples/`, `generator/` and `test/native/scanner/` (`test/native/.gdignore` hides those fixtures from Godot, and `known-gap.ts` is the only allowed difference).
 - **`test/native/compare_fingerprints.mjs`** runs Godot to export a scratch copy of those `.ts` files, checking that every written fingerprint matches the pinned amaro package's `transform` output in Node, ignores comments, whitespace and types, and changes when an expression changes.
@@ -125,11 +126,25 @@ The module rules that need neither Godot nor V8 (include and exclude patterns, s
 ### The test project
 
 - **The suite** (`test/suite.tscn`, `test/src/`) passes only when it ends with `[typescript-test] end passed=… failed=0`. An `ERROR` line after `[expected error]` comes from an intentional negative check.
-- **`test/run.sh`** deletes `test/.godot`, re-imports, and runs the suite, `test/code_cache/check.py`, `test/threads/run.sh`, the editor check (`[editor-check] end passed=… failed=0`) and `test/export/check-command.ts`.
+- **`test/run.sh`** deletes `test/.godot`, re-imports, and runs the suite, `test/code_cache/check.py`, `test/threads/run.sh`, the two worker runners below, the editor check (`[editor-check] end passed=… failed=0`) and `test/export/check-command.ts`.
+- **`test/websocket/run-websocket-command.ts`** runs `test/src/workers/websocket-suite.tscn` against two local `wss:` servers (`test/websocket/wss-server.ts`), generating self-signed certificates with `openssl` and passing the trusted CA to debug Godot builds via `TYPESCRIPT_WORKER_TEST_CA_PEM` (~2.3 s normally, ~1 minute under TSan). `test/websocket/wss-server.test.ts` runs Node 24's built-in `WebSocket` against the same server endpoints as the parity reference.
+- **`test/native_bridge_peer/run-native-bridge-command.ts [--build <preset>]`** runs the shared-memory suite in a temporary project loading `libnative_bridge_peer` ahead of `typescript.gdextension` (~1 s normally, ~5 s under TSan). CMake builds `libnative_bridge_peer` only for host builds and never installs it.
+- **Both worker runners fail fast,** killing Godot immediately if the suite logs `did not evaluate`, emits an `ERROR:` line before the first test result, or prints no result line within 60 s, and always cleaning up child processes and scratch directories on `SIGINT`, `SIGTERM` or failure.
 - **The editor check** finishes by opening `test/addons/ts_plugin/exit-late-user.tscn` and quitting, verifying every `[ts-plugin]` line (`test/export/run-logs-command.ts check-ts-plugin`).
 - **Every editor process** started by `test/import.sh`, the editor check or the export check must exit without `EditorSettings not instantiated`. The test project's runnable Android preset triggers that error whenever JavaScript still holds an editor object at exit.
 - **Scripts run as written.** Scenes attach `.ts` files directly, and `make test` only type-checks them.
 - **Web differences** use `onTarget` (`test/src/check.ts`) where platforms differ by design, testing what every browser guarantees rather than one browser's error wording. Skipped web checks must match `test/web/expected-skips.txt` (`[needs gc] ` checks run in Chrome via `--expose-gc` and skip in Firefox and WebKit).
+
+### ThreadSanitizer
+
+`test/threads/run_tsan.sh` runs the threads runner, 10 stress rounds, `worker-suite.tscn`, and both worker runners under ThreadSanitizer. It first deletes `test/.godot` and re-imports `test/` with `make -s godot-path` because `make test`'s editor check leaves deleted scratch paths in `declarations.json` and `TSAN_GODOT` is a template build that cannot run `--import`. Because it requires Godot 4.7.2 compiled from source with `use_tsan=yes`, CI does not run it:
+
+```sh
+TSAN_GODOT=<Godot built with use_tsan=yes> test/threads/run_tsan.sh
+```
+
+- **Zero extension races.** `test/threads/tsan_reports.py` fails the run if any TSan report contains a stack frame in `libtypescript` or `libnative_bridge_peer`.
+- **`--positive-control`** builds the `tsan-control` preset (`TYPESCRIPT_TSAN_POSITIVE_CONTROL`), which intentionally omits `placeholder_mutex` on recorded property writes and adds unlocked counters across both sides of the shared-memory bridge. It passes only when `tsan_reports.py --positive-control` observes races in `language.cpp` or `placeholders.cpp` plus top-frame races in both `shared_memory_bridge.cpp` and `native_bridge_peer.cpp` (exit-time `SIGABRT`s in control runs after TSan reporting are ignored).
 
 ### The hello game
 
@@ -240,7 +255,8 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. I
 2. If godot-cpp needs a newer commit for that API, lock its GitHub archive with `node_modules/.bin/stellar-build lock`, update `GODOT_CPP_ENTRY` in `CMakeLists.txt`, and remove the old entry.
 3. Run `make` to dump the new editor's API (upgrade `stellar-build` first if its strict schemas reject a new API field), then review the diff of `generator/extension_api.exceptions.txt` for newly skipped methods or missing `bigint` IDs.
 4. Update `tools/install-emscripten.sh` to the Emscripten version the new web templates print (`Build configuration: Emscripten …`).
-5. Run every test target, plus `make test-device` on a device.
+5. Lock the wslay commit vendored by the new Godot (`thirdparty/README.md`, "wslay") and update `WSLAY_ENTRY` in `cmake/engine_v8.cmake`. If upstream `WSLPeer` preserves incoming messages received alongside a close frame and `StreamPeerTLS` preserves decrypted bytes read ahead of `close_notify`, evaluate switching worker `WebSocket`s to `WebSocketPeer` ([design.md](design.md#websockets-off-the-main-thread)).
+6. Run every test target, plus `make test-device` on a device.
 
 ### V8 and ICU
 
@@ -275,4 +291,6 @@ The workflow builds all four platforms, runs the Linux tests, merges the artifac
 
 Godot 4.7.2 crashes with exit code 134 as it exits from the first `--import` or export that discovers an extension unless `.godot/extension_list.cfg` already lists it. stellar-build's [docs/godot.md, "Extension list and Godot 4.7.2's exit crash"](https://github.com/besuperstellar/stellar-build/blob/main/docs/godot.md#extension-list-and-godot-472s-exit-crash) explains the cause.
 
-`test/import.sh` and `test/export/run-export.ts` write that list through stellar-build before each import, and `test/run.sh` deletes `test/.godot` first so every run tests a first import. Godot 4.8-rc1 (checked 2 December 2026) fixes the crash, so this workaround can leave these scripts, the README and [game-setup.md](game-setup.md) once the pin moves to 4.8.
+`test/import.sh` and `test/export/run-export.ts` write that list through stellar-build before each import, and `test/run.sh` deletes `test/.godot` first so every run tests a first import.
+
+Godot 4.8-stable fixes that crash only when an extension fails to load; an unlisted extension that loads cleanly still crashes the first `--import` with exit code 134 (checked 11 December 2026), so keep `.godot/extension_list.cfg` pre-registration in these scripts, the README and [game-setup.md](game-setup.md) when upgrading to 4.8.

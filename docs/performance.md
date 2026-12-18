@@ -135,6 +135,21 @@ These are the costs of placing scripts made off the main thread, measured on the
 - **Setting up a background load's scripts** (`test/threads/bench.sh`) took 0.57 ms for 200 and 3.68 ms for 2,000, about 1.1–1.8 µs each.
 - **Reading the declarations file** took 0.86–0.91 ms for the test project's 40 scripts, once a process.
 
+### Workers
+
+Measured on the M5 Max in a Release build (2026-12-16):
+
+- **Starting a worker** takes about 0.5 ms (1.0 ms for the first worker in a run), and its V8 isolate adds about 2.5 MB before script allocations.
+- **A 4 MiB pthread stack** reserves virtual address space up front while committing physical pages only as deep calls touch them.
+- **Development-mode worker type stripping** runs on the main thread inside `new Worker`. For a worker importing a 759 KB bundle of zod 4.6.7 with amaro already warm, the first `new Worker` took 24.8–26.2 ms (2026-12-17, three runs). Repeat `new Worker` calls took 4.9–5.7 ms because unchanged files hit `Runtime::strip_worker_module`'s SHA-256 cache (still reading, hashing, and scanning imports). Exported builds skip stripping altogether.
+- **Transferring an `ArrayBuffer` copies zero bytes** regardless of buffer size. Because native workers deliver replies at the end of `Runtime::frame`, a main-thread round trip spans at least one frame.
+- **An idle worker without open sockets blocks on its wake semaphore,** measuring 0.004% of one core over a 60 s idle window.
+- **An idle open `wss:` WebSocket uses 0.7% of one core** due to 5 ms polling (2026-12-17, worker thread CPU time across two 60 s runs, dominated by `StreamPeerTLS::poll`'s non-blocking `recv`). Incoming server frames wait up to 5 ms for the next poll, whereas `send`, `postMessage`, and shared-region notifications wake the worker immediately.
+- **WebSocket buffers scale with active payloads.** Sockets allocate no fixed receive buffer, holding incoming bytes only until `onmessage` runs and outgoing bytes only until flushed.
+- **Shared-region notifications** reach a worker's `onnotify` callback in ~13 µs (12.6–13.5 µs median and 17–20 µs p95 across four 400-notification runs).
+
+Web builds run the browser's `Worker` directly, so these numbers don't apply.
+
 ### Type stripping
 
 A development run (the editor, `godot --path`) strips each `.ts` as it loads it. An export holds stripped JavaScript, and pays none of this.
@@ -226,6 +241,7 @@ for (const [type, start_usec, duration_usec] of statistics.collections
 - **`release`** reports cumulative `released` count and `release_usec`, current `queue` length, and `queue_max` since the last drain.
 - **`function_callables`** counts JavaScript callbacks currently retained by the engine as `Callable`s (steady growth indicates an undisconnected signal).
 - **`heap`** reports `used`, `total` and `limit` in bytes where available, and **`collections`** (V8 only) reports cumulative `by_type` totals plus per-pause `events` timed on `Time.get_ticks_usec`'s clock.
+- **`workers`** (V8 only) reports current `active` workers, `active_sockets` (connecting, open, or closing), `shared_regions` (open regions created by other extensions), `open_region_mappings` (unclosed worker mappings), and `pending_events` (worker messages and errors awaiting end-of-frame delivery), alongside cumulative `started`, `terminated` (`terminate()` or `self.close()`), `errors`, and `socket_polls`. Because `pending_events` is neither capped nor dropped while frames are paused (such as when Android backgrounds an app), steady growth indicates workers producing events while the main loop is suspended.
 - **`drain = true`** clears `collections.events` and resets `release.queue_max`.
 
 `TypeScript.collect_garbage()` forces a full GC (~4 ms on the M5 Max) for tests and benchmarks.

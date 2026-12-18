@@ -400,7 +400,7 @@ export default class Trap extends script(Area2D, {}) {
 - **`===` checks object identity, not value equality.** Use `a.equals(b)`, or `a.is_equal_approx(b)` after floating-point math.
 - **JavaScript has one `number` type.** Wrap integer inspector defaults in `inspect(int(3))`.
 - **Static module graphs forbid top-level `await`.** Godot instantiates scripts synchronously on load. Await inside methods, or load async modules dynamically with `import()`.
-- **JavaScript runs on the main thread only.** Calling a JavaScript callback from a `WorkerThreadPool` thread logs an error and skips the call (on the single-threaded web build, `WorkerThreadPool` runs on the main thread).
+- **Scene scripts and Godot calls run on the main thread.** Calling a JavaScript callback from a `WorkerThreadPool` thread logs an error and skips the call (on the single-threaded web build, `WorkerThreadPool` runs on the main thread). To run TypeScript on a background thread, start a `Worker` ([Run code in a worker](#run-code-in-a-worker)).
 - **Background-loaded resources construct their JS instances on the main thread** when `ResourceLoader.load_threaded_get` returns in TypeScript, or on first main-thread access. Until then, property queries return scene values or declared defaults.
 - **Script fields can't shadow native base properties** such as `velocity` on `CharacterBody2D` (`tsc` reports TS2610).
 - **Don't duplicate an `inspect()` default with a class field initializer.** Writing `speed = 5` beside `speed: inspect(120)` overrides the value on every instance while the inspector still displays `120` (Godot warns once).
@@ -501,7 +501,7 @@ import settings from "#game/settings"; // mapped in typescript/imports
 ```
 
 - **`import()`** loads modules lazily and permits top-level `await` inside the dynamically loaded module.
-- **`import.meta.url`** resolves to the `res://` path natively and the module's HTTP URL on the web.
+- **`import.meta.url`** is the module's `res://` path natively and its HTTP URL on the web. **`import.meta.resolve(specifier)`** returns the `res://` path or URL that `specifier` resolves to from the current module, such as `import.meta.resolve("./workers/listener.worker.ts")` for `new Worker(...)`.
 - **Bundle npm packages into a `.ts` file** your script imports, since the runtime does not resolve `node_modules/`.
 - **Godot tracks static imports as resource dependencies** in `ResourceLoader.get_dependencies` and in the editor's deletion and dependency dialogs.
 
@@ -513,6 +513,7 @@ Moving, renaming or duplicating `.ts` files or folders in Godot's FileSystem doc
 
 - **All `.ts` and `.d.ts` files** (including excluded `.ts` files and moved files' relative imports, plus `import type`) update while preserving relative vs `res://` form and quote style.
 - **`typescript/imports` entries** update their target paths in `project.godot` while callers keep their `#alias` specifiers, and duplicating a folder points the copies at each other.
+- **`import.meta.resolve("…")` string literals** pointing to moved `.ts` or `.worker.ts` files update too.
 - **Open script tabs** reload (prompting if unsaved). Dynamic `import()` calls and moves outside the editor (`git mv`) aren't rewritten.
 
 ### Evaluate modules before the scenes need them
@@ -574,6 +575,147 @@ export default class LevelLoader extends script(Node, {}) {
 
 - **Validation.** The call rejects without adding anything if the pack isn't mounted or if its main-module fingerprints don't match the running game ([game-setup.md](game-setup.md#when-the-game-refuses-a-pack)).
 - **Web requirements.** Web builds require `scripts_url` (relative to the page or absolute), and dynamic `import()` of a pack module on the web must use a relative path rather than `res://`.
+- **Worker modules in a pack** aren't evaluated when the pack mounts. Each one runs when you start it with `new Worker(...)`, loading on the web from `<pack>.workers/` beside `scripts_url` (or from `workers_url` if you pass it).
+
+## Run code in a worker
+
+Heavy math, procedural generation, parsing, or network streaming in a scene script blocks the main thread and drops frames. Put background work in a `*.worker.ts` file instead, and run it on another thread with `new Worker(...)`.
+
+First, write the worker in `game/workers/listener.worker.ts`:
+
+```ts
+// game/workers/listener.worker.ts
+import { loudness } from "./audio-math.ts"; // pure TypeScript helper (no "godot" import)
+
+self.onmessage = (event: MessageEvent<{ samples: ArrayBuffer }>) => {
+  postMessage(loudness(new Float32Array(event.data.samples)));
+};
+```
+
+Then start it from your scene script and exchange messages:
+
+```ts
+// game/listener.ts
+import { Node, script, Worker } from "godot";
+
+export default class Listener extends script(Node, {}) {
+  worker: Worker | null = null;
+
+  override _ready(): void {
+    const worker = new Worker(import.meta.resolve("./workers/listener.worker.ts"));
+    worker.onmessage = (event) => console.log(`loudness ${event.data}`);
+    worker.onerror = (event) => {
+      event.preventDefault(); // handled here, so Godot doesn't also log an engine error
+      console.warn(`${event.filename}:${event.lineno}: ${event.message}`);
+    };
+    const samples = new Float32Array(16_000);
+    // Transferring samples.buffer moves its bytes without copying and empties samples here.
+    worker.postMessage({ samples: samples.buffer }, [samples.buffer]);
+    this.worker = worker;
+  }
+
+  override _exit_tree(): void {
+    this.worker?.terminate(); // stops the worker immediately, even inside a loop
+  }
+}
+```
+
+To type-check worker files, exclude `**/*.worker.ts` from your root `tsconfig.json` and give `game/workers/` a separate `tsconfig.json` that includes `addons/typescript/types/godot-worker.d.ts` ([game-setup.md](game-setup.md#type-check-worker-modules)).
+
+- **Name worker entry files `*.worker.ts`.** Godot won't attach them to nodes or evaluate them at startup, and other modules can't `import` them. Pass `import.meta.resolve("./workers/listener.worker.ts")` to `new Worker(...)` so it resolves to a `res://` path natively and a URL on the web.
+- **Workers can't import `"godot"`.** Engine objects live only on the main thread, so send plain data in messages instead. If a worker or anything it imports reaches `"godot"` (or another `.worker.ts` file), `new Worker(...)` throws a `TypeError` naming the import chain, and exports fail.
+- **Use static `import` inside workers.** Workers can import `.ts` helpers by relative path, `res://` path, or `typescript/imports` alias, and get an isolated copy of each module. Native workers reject dynamic `import()`. Browser workers support `import()`, but web exports copy only static imports into `workers/`. To use an npm package, bundle it into your `.worker.ts` file.
+- **`postMessage` copies values unless you transfer them.** Messages use structured clone, throwing `DataCloneError` for functions or (natively) Godot objects. Pass `[buffer]` or `{ transfer: [buffer] }` to move `ArrayBuffer`s without copying. Web builds can also transfer a `MessagePort` ([game-setup.md](game-setup.md#share-memory-from-another-extension)), while native builds throw `DataCloneError` for ports.
+- **Native worker messages arrive at the end of each frame,** like code after `await`. On the web, messages arrive whenever the browser dispatches them.
+- **Uncaught errors and unhandled rejections reach `worker.onerror`** with `.ts` filename, line, and stack trace. Call `event.preventDefault()` if you handle the error yourself, or Godot also logs an engine error and breaks in the editor's Debugger panel. Inside the worker, returning `true` from `self.onerror` (or calling `preventDefault()` in an `"error"` listener) keeps an uncaught exception local to the worker.
+- **`self.close()` stops the worker after the current task.** `worker.terminate()` interrupts JavaScript immediately and discards undelivered messages.
+- **`--inspect` debugs the main thread only.** Breakpoints don't pause native workers, though uncaught worker errors still appear in Godot's Debugger panel.
+
+### What a worker has
+
+Workers include standard JavaScript built-ins (including `Intl`) plus these globals:
+
+| Global | What it provides |
+| --- | --- |
+| `self`, `postMessage`, `onmessage`, `onerror`, `addEventListener`, `removeEventListener`, `close` | messaging, error handling, and lifecycle inside the worker |
+| `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`, `performance` | timers, microtasks, `performance.now()`, and `performance.timeOrigin` |
+| `console` | `log`, `info`, and `debug` print to Godot output (`adb logcat` on Android), while `warn` and `error` push Godot warnings and errors |
+| `atob`, `btoa`, `Blob`, `TextEncoder`, `TextDecoder` | base64, binary blobs, and UTF-8 encoding and decoding |
+| `WebSocket` | browser-compatible WebSocket client ([Open a WebSocket in a worker](#open-a-websocket-in-a-worker)) |
+| `self.openSharedMemory` | zero-copy `SharedArrayBuffer` shared with a native GDExtension ([Share memory with another extension](#share-memory-with-another-extension)) |
+
+### Open a WebSocket in a worker
+
+Workers provide a browser-compatible `WebSocket` global so you can stream audio or game traffic off the main thread with the same code on native platforms and the web:
+
+```ts
+// game/workers/speech.worker.ts
+self.onmessage = (event: MessageEvent<{ token: string }>) => {
+  const socket = new WebSocket("wss://speech.example.com/listen", ["json.v1"]);
+  socket.binaryType = "arraybuffer"; // receive binary frames as ArrayBuffers instead of Blobs
+  socket.onopen = () => socket.send(JSON.stringify({ token: event.data.token }));
+  socket.onmessage = (message) => {
+    if (message.data instanceof ArrayBuffer) postMessage(message.data, [message.data]);
+  };
+  socket.onclose = (closed) => postMessage({ code: closed.code, clean: closed.wasClean });
+};
+```
+
+- **Messages have no fixed size cap.** `send` accepts strings, `ArrayBuffer`s, typed arrays, and `Blob`s of any size, and `bufferedAmount` tracks bytes not yet written to the connection. Natively, an incoming message too large to allocate or hold in a V8 string or `ArrayBuffer` closes the socket with code `1009`.
+- **Final server messages arrive before `onclose`.** Messages sent right before a server's close frame reach `onmessage` first, followed by a clean `onclose` (`wasClean: true`) with the server's code and reason. If a connection fails or drops without a close frame (or a close handshake times out after 5 s, or `close()` runs while still connecting), `onerror` fires before an unclean `onclose` with code `1006`.
+- **Idle workers stop polling once sockets close.** Native workers poll every 5 ms while any socket is connecting, open, or closing, and sleep without polling otherwise ([performance.md](performance.md#workers)).
+- **Call `self.close()` to close sockets cleanly on exit.** `self.close()` sends close code `1001` and waits up to 250 ms for open sockets to finish their close handshakes, whereas `worker.terminate()` drops connections immediately.
+- **Trust a local `wss:` test server in debug builds** by setting `TYPESCRIPT_WORKER_TEST_CA_PEM` to its PEM certificate authority. Release builds ignore that variable and trust only Godot's default CA bundle.
+
+### Share memory with another extension
+
+If your game includes a native C or C++ GDExtension (such as real-time audio capture or DSP), it can publish a named memory region that a worker maps directly as a `SharedArrayBuffer`, with no copy and no main-thread hop ([game-setup.md](game-setup.md#share-memory-from-another-extension)):
+
+```ts
+// game/workers/audio.worker.ts
+const region = self.openSharedMemory?.("speech-audio"); // undefined on the web
+if (region !== undefined) {
+  const counters = new Int32Array(region.buffer, 0, 16);
+  region.onnotify = () => {
+    const written = Atomics.load(counters, 0); // frames the C++ extension wrote
+    Atomics.store(counters, 1, written); // frames this worker consumed
+    region.notify(); // calls the extension's on_worker_notify on this thread
+  };
+}
+```
+
+- **Access it as `self.openSharedMemory`.** Shared regions exist only in native builds (`undefined` on the web), so `godot-worker.d.ts` declares `openSharedMemory` as an optional property on `self`, and a bare `openSharedMemory` call fails `tsc`. Calling `self.openSharedMemory(name)` throws a `TypeError` when no open region has that name.
+- **Coordinate reads and writes on `region.buffer` with `Atomics`,** since the worker and the C++ extension access the same memory concurrently.
+- **`region.onnotify` coalesces native notifications.** One or more `notify_shared_region` calls wake the worker and run `onnotify` once as a task (after any `postMessage` deliveries in the same turn). Do not wait on C++ writes with `Atomics.waitAsync`: native stores and `notify_shared_region` do not wake V8's internal `Atomics` waiter list, though `Atomics.notify` from another worker isolate does.
+- **`region.notify()` invokes the extension's `on_worker_notify` synchronously** on the worker thread, and does nothing after the extension closes the region.
+- **`region.close()` stops `onnotify` and frees the mapping slot.** Calling `close()` twice is safe, and `region.buffer` stays valid memory while the worker holds references to it.
+- **A region allows up to 16 concurrent mappings** across all workers. A 17th `openSharedMemory` call throws a `TypeError` naming the limit until a mapping calls `close()` or its worker exits.
+
+### Trace a worker
+
+Pass `--verbose` to Godot to log worker startups, WebSocket transitions, and shared-region mappings:
+
+```text
+TypeScript: shared region 64 'speech-audio' created, 330240 bytes
+TypeScript: worker 1 started res://game/workers/speech.worker.ts (1 module read in 0.21 ms)
+TypeScript: worker 1 WebSocket 1 connecting to wss://speech.example.com/listen
+TypeScript: worker 1 WebSocket 1 connecting to 203.0.113.7 port 443
+TypeScript: worker 1 WebSocket 1 securing the connection to speech.example.com
+TypeScript: worker 1 WebSocket 1 asking speech.example.com to upgrade /listen
+TypeScript: worker 1 WebSocket 1 open, with protocol json.v1
+TypeScript: worker 1 mapped shared region 64 'speech-audio', 330240 bytes
+TypeScript: shared region 64 'speech-audio' closed, its memory kept while 1 worker maps it
+TypeScript: worker 1 WebSocket 1 closing with 1001, with its worker
+TypeScript: worker 1 WebSocket 1 closed with its worker
+TypeScript: worker 1 unmapped shared region 64 'speech-audio', with its worker
+TypeScript: worker 1 (res://game/workers/speech.worker.ts) closed itself
+```
+
+- **Keep tokens out of WebSocket URLs and subprotocol names** if you collect `--verbose` logs, because `--verbose` prints both verbatim (send credentials in a message after `onopen`, as in the example above).
+- **Socket close lines show the close code and failure reason,** such as `closed with 1000` or `closed with 1006, failed: the connection ended with no close frame`.
+- **Lines ending `, with its worker` trace worker-exit cleanup.** `self.close()` logs `closing with 1001, with its worker` and `closed with its worker`, whereas `worker.terminate()` logs `terminated` and `dropped unclosed with its worker`.
+- **Shared-region IDs start at 64 and never repeat,** so a recreated region always logs a new ID.
+- **`TypeScript.runtime_statistics().workers`** exposes live counts of workers, sockets, shared regions, and queued main-thread events ([performance.md](performance.md#runtime-statistics)).
 
 ## Write an editor plugin
 
